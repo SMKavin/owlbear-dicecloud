@@ -331,9 +331,14 @@ export class CharacterStore {
   // Changes
   // -------------------------------------------------------------------------
 
-  /** Apply the state changes produced by rolling an action or check. */
-  apply(changes: StateChange[]) {
-    if (!this.char || !this.editable || !changes.length) return;
+  /**
+   * Apply the state changes produced by rolling an action or check. Returns
+   * the names of things only DiceCloud can apply (buffs, buff removers) when
+   * we can't write to DiceCloud, so the sheet can say so.
+   */
+  apply(changes: StateChange[]): string[] {
+    const needsDiceCloud: string[] = [];
+    if (!this.char || !this.editable || !changes.length) return needsDiceCloud;
     for (const change of changes) {
       switch (change.kind) {
         case "attribute":
@@ -346,7 +351,7 @@ export class CharacterStore {
         }
         case "itemQuantity": {
           const prop = this.prop(change.propId);
-          if (prop) this.setQuantity(prop, (Number(prop.quantity) || 0) + change.delta, false);
+          if (prop) this.adjustQuantity(prop, change.delta, false);
           break;
         }
         case "health":
@@ -354,7 +359,12 @@ export class CharacterStore {
           break;
         case "applyProp": {
           const prop = this.char.byId.get(change.propId);
-          if (prop) this.write([prop._id], change.title, () => this.live().applyProperty(this.id, prop, this.token));
+          if (!prop) break;
+          if (this.canWrite) {
+            this.write([prop._id], change.title, () => this.live().doAction(this.id, prop._id, this.token));
+          } else {
+            needsDiceCloud.push(change.title);
+          }
           break;
         }
         case "event":
@@ -363,6 +373,7 @@ export class CharacterStore {
       }
     }
     this.saveState();
+    return needsDiceCloud;
   }
 
   /** Damage (positive), restore (negative) or set an attribute. */
@@ -374,15 +385,12 @@ export class CharacterStore {
     if (!result) return;
     if (operation === "increment" && result.applied === 0) return;
     this.setAttrDamage(prop, result.damage);
-    const server = this.char.byId.get(propId)!;
     if (operation === "increment") {
       this.write([propId], title || propTitle(prop), () =>
-        this.live().damageAttribute(this.id, server, "increment", result.applied, this.token, title),
+        this.live().damageAttribute(propId, "increment", result.applied, this.token),
       );
     } else {
-      this.write([propId], title || propTitle(prop), () =>
-        this.live().damageAttribute(this.id, server, "set", result.value, this.token, title),
-      );
+      this.write([propId], title || propTitle(prop), () => this.live().damageAttribute(propId, "set", result.value, this.token));
     }
     if (save) this.saveState();
   }
@@ -418,11 +426,28 @@ export class CharacterStore {
     if (save) this.saveState();
   }
 
+  /** Set an item's quantity (the gear counters). */
   setQuantity(prop: DCProp, quantity: number, save = true) {
     if (!this.char || !this.editable) return;
     const q = Math.max(0, Math.round(quantity));
+    const delta = q - (Number(prop.quantity) || 0);
+    if (!delta) return;
+    this.adjustQuantity(prop, delta, save);
+  }
+
+  /**
+   * Change an item's quantity by `delta` (ammunition, thrown weapons...).
+   * DiceCloud gets the change rather than the total, so it adds up correctly
+   * even if the item changed in DiceCloud meanwhile.
+   */
+  adjustQuantity(prop: DCProp, delta: number, save = true) {
+    if (!this.char || !this.editable || !delta) return;
+    const current = Number(prop.quantity) || 0;
+    const q = Math.max(0, Math.round(current + delta));
+    const applied = q - current;
+    if (!applied) return;
     this.setItemQty(prop, q);
-    this.write([prop._id], `${propTitle(prop)} quantity`, () => this.live().setQuantity(prop._id, q, this.token));
+    this.write([prop._id], `${propTitle(prop)} quantity`, () => this.live().adjustQuantity(prop._id, applied, this.token));
     if (save) this.saveState();
   }
 
@@ -437,11 +462,15 @@ export class CharacterStore {
     let hitDiceTargets: { prop: DCProp; value: number }[] = [];
     if (eventName === "longRest") hitDiceTargets = this.hitDiceRecovery();
 
+    const resetTargets: { kind: "attribute" | "uses"; id: string; amount: number; title: string }[] = [];
     for (const raw of char.props) {
+      if (raw.inactive) continue;
       const prop = this.view(raw);
       if (prop.type === "attribute" && matches(prop.reset) && (Number(prop.damage) || 0) !== 0) {
+        resetTargets.push({ kind: "attribute", id: prop._id, amount: Number(prop.damage) || 0, title: propTitle(prop) });
         this.setAttrDamage(prop, 0);
       } else if ((prop.type === "action" || prop.type === "spell") && matches(prop.reset) && (Number(prop.usesUsed) || 0) !== 0) {
+        resetTargets.push({ kind: "uses", id: prop._id, amount: Number(prop.usesUsed) || 0, title: `${propTitle(prop)} uses` });
         this.setUsesUsed(prop, 0);
       }
     }
@@ -452,15 +481,24 @@ export class CharacterStore {
     if (eventName === "longRest") this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
 
     if (this.canWrite) {
-      const affected = char.props.filter((p) => matches(p.reset)).map((p) => p._id);
-      const hd = hitDiceTargets;
-      this.write([...affected, ...hd.map((h) => h.prop._id)], eventName === "longRest" ? "the long rest" : eventName === "shortRest" ? "the short rest" : eventName, async () => {
-        await this.live().reset(this.id, eventName, this.token);
-        // DiceCloud's reset doesn't reliably restore hit dice; set them explicitly (idempotent)
-        for (const { prop, value } of hd) {
-          await this.live().damageAttribute(this.id, char.byId.get(prop._id)!, "set", value, this.token, "Long rest");
+      if (eventName === "shortRest" || eventName === "longRest") {
+        // DiceCloud's own rest also recovers hit dice and runs rest triggers
+        const affected = char.props.filter((p) => matches(p.reset)).map((p) => p._id);
+        this.write(
+          [...affected, ...hitDiceTargets.map((h) => h.prop._id)],
+          eventName === "longRest" ? "the long rest" : "the short rest",
+          () => this.live().rest(this.id, eventName as "shortRest" | "longRest", this.token),
+        );
+      } else {
+        // A custom event (an "event" action): reset what's tied to it, as DiceCloud does
+        for (const target of resetTargets) {
+          if (target.kind === "attribute") {
+            this.write([target.id], target.title, () => this.live().damageAttribute(target.id, "increment", -target.amount, this.token));
+          } else {
+            this.write([target.id], target.title, () => this.live().updateProperty(target.id, ["usesUsed"], 0, this.token));
+          }
         }
-      });
+      }
     }
     if (save) this.saveState();
   }

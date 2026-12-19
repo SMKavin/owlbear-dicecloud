@@ -53,23 +53,71 @@ function startMockDiceCloud() {
               reply({ id: userId, token: "good-token", tokenExpires: { $date: 1900000000000 } });
             } else fail("403", "You've been logged out by the server. Please log in again.");
             break;
-          case "actions.insertAction":
-            if (!userId) return fail("permission-denied", "Not logged in");
-            reply("action1");
-            break;
-          case "actions.runAction": {
-            const insert = [...calls].reverse().find((c) => c.method === "actions.insertAction")!;
-            const task = insert.params[0].action.task;
-            if (task.subtaskFn === "damageProp") {
-              const prop = props.get(task.params.targetProp._id);
-              const damage = task.params.operation === "set" ? prop.total - task.params.value : (prop.damage || 0) + task.params.value;
-              changed(prop, { damage, value: prop.total - damage });
+          // The methods dicecloud.com (DiceCloud 2.0.55) has, with its rules
+          case "creatureProperties.damage": {
+            if (!userId) return fail("403", "Permission denied");
+            const { _id, operation, value } = msg.params[0];
+            const prop = props.get(_id);
+            if (!prop) return fail("Damage property failed", "Property doesn't exist");
+            const total = prop.total || 0;
+            let damage: number;
+            if (operation === "set") {
+              damage = Math.min(Math.max(total - value, 0), total);
+            } else {
+              let increment = value;
+              if (increment > (prop.value || 0)) increment = prop.value || 0;
+              if (-increment > (prop.damage || 0)) increment = -(prop.damage || 0);
+              damage = (prop.damage || 0) + increment;
             }
+            changed(prop, { damage, value: total - damage });
+            reply(undefined);
+            break;
+          }
+          case "creature.methods.rest": {
+            if (!userId) return fail("403", "Permission denied");
+            const { restType } = msg.params[0];
+            const resets = restType === "longRest" ? ["shortRest", "longRest"] : ["shortRest"];
+            for (const prop of props.values()) {
+              if (prop.inactive || !resets.includes(prop.reset)) continue;
+              if (prop.type === "attribute" && prop.damage) changed(prop, { damage: 0, value: prop.total });
+              if ((prop.type === "action" || prop.type === "spell") && prop.usesUsed) changed(prop, { usesUsed: 0 });
+            }
+            reply(undefined);
+            break;
+          }
+          case "creatureProperties.doAction": {
+            if (!userId) return fail("403", "Permission denied");
+            const { actionId } = msg.params[0];
+            const prop = props.get(actionId);
+            if (!prop) return fail("500", "Internal server error");
+            if (prop.type === "buff") {
+              // DiceCloud copies the buff onto the character as an active property
+              const copy = { ...prop, _id: `applied${prop._id}`.slice(0, 17), inactive: false, deactivatedByAncestor: false, parentId: undefined, parent: { collection: "creatures", id: "TestCreature12345" } };
+              props.set(copy._id, copy);
+              const { _id: cid, ...cfields } = copy;
+              send({ msg: "added", collection: "creatureProperties", id: cid, fields: cfields });
+            }
+            reply(undefined);
+            break;
+          }
+          case "creatureProperties.flipToggle": {
+            const prop = props.get(msg.params[0]._id);
+            if (!prop || (!prop.enabled && !prop.disabled)) return fail("Computed toggle", "Can't flip a toggle that is computed");
+            changed(prop, { enabled: !prop.enabled, disabled: !prop.disabled });
+            reply(undefined);
+            break;
+          }
+          case "creatureProperties.softRemove": {
+            const prop = props.get(msg.params[0]._id);
+            changed(prop, { removed: true });
             reply(undefined);
             break;
           }
           case "creatureProperties.update": {
             const { _id, path, value } = msg.params[0];
+            if (["type", "order", "parent", "ancestors", "damage"].includes(path[0])) {
+              return fail("Permission denied", "This property can't be updated directly");
+            }
             changed(props.get(_id), { [path[0]]: value });
             reply(undefined);
             break;
@@ -79,8 +127,11 @@ function startMockDiceCloud() {
               rateLimitOnce = false;
               return fail("too-many-requests", "Error, too many requests. Please slow down.", { timeToReset: 50 });
             }
-            const { _id, value } = msg.params[0];
-            changed(props.get(_id), { quantity: value });
+            const { _id, operation, value } = msg.params[0];
+            const prop = props.get(_id);
+            // "increment" takes the amount to remove, like DiceCloud
+            const quantity = operation === "set" ? value : Math.max(0, (prop.quantity || 0) - value);
+            changed(prop, { quantity });
             reply(undefined);
             break;
           }
@@ -132,17 +183,12 @@ describe("DiceCloud live connection (DDP)", () => {
     expect(first.creature.lastComputedAt).toBe(1700000000000);
     expect(first.variables.strength._propId).toBeTruthy();
 
-    // Damage the hit points through DiceCloud's action engine
+    // Damage the hit points with DiceCloud's damage method
     const hp = first.props.find((p) => p.variableName === "hitPoints")!;
-    await live.damageAttribute("TestCreature12345", hp, "increment", 5, "good-token", "Damage");
-    const insert = server.calls.find((c) => c.method === "actions.insertAction")!;
-    expect(insert.userId).toBe("ownerUserIdxxxxxx");
-    expect(insert.params[0].action).toMatchObject({
-      creatureId: "TestCreature12345",
-      results: [],
-      task: { subtaskFn: "damageProp", targetIds: ["TestCreature12345"], params: { operation: "increment", value: 5, title: "Damage" } },
-    });
-    expect(server.calls.find((c) => c.method === "actions.runAction")!.params[0]).toEqual({ actionId: "action1", decisions: [] });
+    await live.damageAttribute(hp._id, "increment", 5, "good-token");
+    const call = server.calls.find((c) => c.method === "creatureProperties.damage")!;
+    expect(call.userId).toBe("ownerUserIdxxxxxx");
+    expect(call.params[0]).toEqual({ _id: hp._id, operation: "increment", value: 5 });
     await waitFor(() => normalizeCharacter(updates[updates.length - 1]).byId.get(hp._id)!.damage === 15);
     stop();
   });
@@ -151,18 +197,18 @@ describe("DiceCloud live connection (DDP)", () => {
     server = startMockDiceCloud();
     live = new DiceCloudLive(server.url);
     const arrows = [...server.props.values()].find((p) => p.name === "Arrow");
-    await live.setQuantity(arrows._id, 12, "good-token");
+    await live.adjustQuantity(arrows._id, -3, "good-token");
     const attempts = server.calls.filter((c) => c.method === "creatureProperties.adjustQuantity");
     expect(attempts.length).toBe(2);
-    expect(attempts[1].params[0]).toEqual({ _id: arrows._id, operation: "set", value: 12 });
-    expect(server.props.get(arrows._id).quantity).toBe(12);
+    expect(attempts[1].params[0]).toEqual({ _id: arrows._id, operation: "increment", value: 3 });
+    expect(server.props.get(arrows._id).quantity).toBe(17);
   });
 
   it("rejects writes with a bad token", async () => {
     server = startMockDiceCloud();
     live = new DiceCloudLive(server.url);
     const hp = [...server.props.values()].find((p) => p.variableName === "hitPoints");
-    await expect(live.damageAttribute("TestCreature12345", hp, "increment", 1, "bad-token")).rejects.toThrow(/logged out/);
+    await expect(live.damageAttribute(hp._id, "increment", 1, "bad-token")).rejects.toThrow(/logged out/);
   });
 
   it("reconnects, logs back in and resubscribes after the connection drops", async () => {
@@ -180,6 +226,26 @@ describe("DiceCloud live connection (DDP)", () => {
     const sw = [...server.props.values()].find((p) => p.name === "Second Wind");
     await live.updateProperty(sw._id, ["usesUsed"], 1, "good-token");
     expect(server.props.get(sw._id).usesUsed).toBe(1);
+  });
+
+  it("uses only methods that dicecloud.com has", async () => {
+    server = startMockDiceCloud();
+    live = new DiceCloudLive(server.url);
+    const updates: ApiCreatureResponse[] = [];
+    await live.watch("TestCreature12345", (d) => updates.push(d), { token: "good-token" });
+    await waitFor(() => updates.length > 0);
+    const props = [...server.props.values()];
+    const rage = props.find((p) => p.type === "buff")!;
+    await live.doAction("TestCreature12345", rage._id, "good-token");
+    expect(server.calls.find((c) => c.method === "creatureProperties.doAction")!.params[0]).toEqual({
+      actionId: rage._id,
+      targetIds: ["TestCreature12345"],
+    });
+    await waitFor(() => normalizeCharacter(updates[updates.length - 1]).props.some((p) => p.type === "buff" && !p.inactive && p.name === rage.name));
+    await live.rest("TestCreature12345", "longRest", "good-token");
+    expect(server.calls.find((c) => c.method === "creature.methods.rest")!.params[0]).toEqual({ creatureId: "TestCreature12345", restType: "longRest" });
+    // nothing was sent to methods the live server doesn't have
+    expect(server.calls.filter((c) => c.method !== "login" && !c.method.startsWith("creatureProperties.") && c.method !== "creature.methods.rest")).toEqual([]);
   });
 
   it("fails cleanly when there's no live server", async () => {

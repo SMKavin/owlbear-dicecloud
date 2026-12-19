@@ -22,6 +22,8 @@ export interface RollEnvironment {
   settings: Settings;
   visibility: Visibility;
   choose: (options: ChoiceOption[], title: string, quantity: [number, number]) => Promise<string[]>;
+  /** Called with things only DiceCloud can apply (e.g. Rage's buff) when we can't write to it. */
+  onNeedsDiceCloud?: (names: string[]) => void;
 }
 
 async function pickRoller(env: RollEnvironment): Promise<DiceRoller> {
@@ -60,7 +62,10 @@ export async function performRoll(env: RollEnvironment, request: RollRequest): P
   } catch (err) {
     exec.entries.push({ kind: "error", text: (err as Error)?.message || String(err) });
   }
-  if (store.editable) store.apply(exec.changes);
+  if (store.editable) {
+    const needsDiceCloud = store.apply(exec.changes);
+    if (needsDiceCloud.length) env.onNeedsDiceCloud?.(needsDiceCloud);
+  }
   const card: RollCard = {
     v: 1,
     id: newCardId(),

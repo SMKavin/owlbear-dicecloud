@@ -3,7 +3,7 @@
  * subscribes to a character for real-time updates and sends changes back.
  */
 import { DdpClient, DdpError, DdpStatus } from "./ddp";
-import type { ApiCreatureResponse, DCProp } from "./types";
+import type { ApiCreatureResponse } from "./types";
 import { DEFAULT_DICECLOUD_URL } from "./api";
 
 function wsUrl(httpUrl: string) {
@@ -92,8 +92,9 @@ export class DiceCloudLive {
     const creatureVariables = [...this.ddp.collection("creatureVariables").values()].filter(
       (v) => v._creatureId === creatureId,
     );
+    const v3 = creatureProperties.some((p) => typeof p.parentId === "string" || p.root);
     return {
-      meta: { schemaVersion: 3 },
+      meta: { schemaVersion: v3 ? 3 : 2 },
       creatures: creatures as any,
       creatureProperties,
       creatureVariables,
@@ -127,83 +128,71 @@ export class DiceCloudLive {
     }
   }
 
-  /** Run a task through DiceCloud's action engine (damage an attribute, rest...). */
-  runTask(creatureId: string, task: Record<string, unknown>, token: string): Promise<void> {
+  /**
+   * Call a DiceCloud method as the logged-in user. Calls are queued one at a
+   * time: dicecloud.com allows only 5 calls per 5 seconds for most methods,
+   * and changes should land in the order they were made.
+   */
+  call(method: string, params: Record<string, unknown>, token: string): Promise<any> {
     return this.enqueue(async () => {
       await this.ensureLogin(token);
-      const actionId = await this.callWithRetry("actions.insertAction", {
-        action: { creatureId, task, results: [], taskCount: 0, _decisions: [] },
-      });
-      if (!actionId) throw new Error("DiceCloud didn't create the action");
-      await this.callWithRetry("actions.runAction", { actionId, decisions: [] });
+      return this.callWithRetry(method, params);
     });
   }
 
-  damageAttribute(
-    creatureId: string,
-    prop: DCProp,
-    operation: "increment" | "set",
-    value: number,
-    token: string,
-    title?: string,
-  ) {
-    return this.runTask(
-      creatureId,
-      {
-        subtaskFn: "damageProp",
-        targetIds: [creatureId],
-        params: { title: title || prop.name || "Attribute", operation, value, targetProp: prop },
-      },
+  /**
+   * Damage (positive), heal (negative) or set an attribute: HP, a resource, a
+   * spell slot, hit dice... Same rules as DiceCloud's own damage buttons.
+   */
+  damageAttribute(propId: string, operation: "increment" | "set", value: number, token: string) {
+    return this.call("creatureProperties.damage", { _id: propId, operation, value }, token);
+  }
+
+  /** DiceCloud's own short or long rest: resets, hit dice and rest triggers. */
+  rest(creatureId: string, restType: "shortRest" | "longRest", token: string) {
+    return this.call("creature.methods.rest", { creatureId, restType }, token);
+  }
+
+  /**
+   * Run a property through DiceCloud's action engine. Used for buffs and buff
+   * removers, so DiceCloud applies or removes the buff and recomputes the
+   * sheet. The character is passed as the target so buffs aimed at "the
+   * target" land on it too.
+   */
+  doAction(creatureId: string, propId: string, token: string) {
+    return this.call("creatureProperties.doAction", { actionId: propId, targetIds: [creatureId] }, token);
+  }
+
+  updateProperty(propId: string, path: string[], value: unknown, token: string) {
+    return this.call("creatureProperties.update", { _id: propId, path, value }, token);
+  }
+
+  /** Change an item's quantity by `delta` (DiceCloud clamps it at 0). */
+  adjustQuantity(propId: string, delta: number, token: string) {
+    // DiceCloud's "increment" takes the amount to remove
+    return this.call("creatureProperties.adjustQuantity", { _id: propId, operation: "increment", value: -delta }, token);
+  }
+
+  setQuantity(propId: string, quantity: number, token: string) {
+    return this.call(
+      "creatureProperties.adjustQuantity",
+      { _id: propId, operation: "set", value: Math.max(0, Math.round(quantity)) },
       token,
     );
   }
 
-  reset(creatureId: string, eventName: string, token: string) {
-    return this.runTask(creatureId, { subtaskFn: "reset", eventName, targetIds: [creatureId] }, token);
-  }
-
-  applyProperty(creatureId: string, prop: DCProp, token: string) {
-    return this.runTask(creatureId, { prop, targetIds: [creatureId] }, token);
-  }
-
-  updateProperty(propId: string, path: string[], value: unknown, token: string) {
-    return this.enqueue(async () => {
-      await this.ensureLogin(token);
-      await this.callWithRetry("creatureProperties.update", { _id: propId, path, value });
-    });
-  }
-
-  setQuantity(propId: string, quantity: number, token: string) {
-    return this.enqueue(async () => {
-      await this.ensureLogin(token);
-      await this.callWithRetry("creatureProperties.adjustQuantity", {
-        _id: propId,
-        operation: "set",
-        value: Math.max(0, Math.round(quantity)),
-      });
-    });
-  }
-
+  /** Flip a manual toggle (DiceCloud refuses toggles that are worked out from a condition). */
   flipToggle(propId: string, token: string) {
-    return this.enqueue(async () => {
-      await this.ensureLogin(token);
-      await this.callWithRetry("creatureProperties.flipToggle", { _id: propId });
-    });
+    return this.call("creatureProperties.flipToggle", { _id: propId }, token);
   }
 
   equip(propId: string, equipped: boolean, token: string) {
-    return this.enqueue(async () => {
-      await this.ensureLogin(token);
-      await this.callWithRetry("creatureProperties.equip", { _id: propId, equipped });
-    });
+    return this.call("creatureProperties.equip", { _id: propId, equipped }, token);
   }
 
   /** Soft-remove a property (DiceCloud keeps it restorable), e.g. to end a buff. */
   removeProperty(propId: string, token: string) {
-    return this.enqueue(async () => {
-      await this.ensureLogin(token);
-      await this.callWithRetry("creatureProperties.softRemove", { _id: propId });
-    });
+    return this.call("creatureProperties.softRemove", { _id: propId }, token);
   }
 
   close() {

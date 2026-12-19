@@ -155,7 +155,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRolling(true);
       try {
         const card = await performRoll(
-          { store, player, settings, visibility, choose },
+          {
+            store,
+            player,
+            settings,
+            visibility,
+            choose,
+            onNeedsDiceCloud: (names) => {
+              const what = [...new Set(names)].join(", ");
+              showToast(
+                store.loggedIn
+                  ? `${what} wasn't applied: your DiceCloud account can't edit this character.`
+                  : `${what} only takes effect in DiceCloud. Sign in under Settings → DiceCloud account so Owlbear can apply it.`,
+                "error",
+              );
+            },
+          },
           { ...request, advantage },
         );
         if (card) setLastCard(card);
