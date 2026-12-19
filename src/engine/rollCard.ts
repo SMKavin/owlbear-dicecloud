@@ -40,6 +40,8 @@ export interface RollCard {
   v: 1;
   id: string;
   time: number;
+  /** A roll (default), a chat message, or a description shared to the log. */
+  kind?: "chat" | "share";
   title: string;
   subtitle?: string;
   character: { id?: string; name: string; color?: string };
@@ -48,6 +50,8 @@ export interface RollCard {
   entries: RollEntry[];
   /** True when the dice were rolled as 3D dice by another extension. */
   physical?: boolean;
+  /** Chat message text (markdown). */
+  text?: string;
 }
 
 export function newCardId(): string {
@@ -82,6 +86,14 @@ export function compactCard(card: RollCard, maxBytes = 15000): RollCard {
   const json = JSON.stringify(card);
   if (json.length <= maxBytes) return card;
   const copy: RollCard = JSON.parse(json);
+  if (copy.text && copy.text.length > 3000) copy.text = copy.text.slice(0, 3000) + "…";
+  // A shared description is the point of the card: shorten it, don't drop it
+  if (copy.kind === "share") {
+    for (let limit = 6000; JSON.stringify(copy).length > maxBytes && limit >= 200; limit = Math.floor(limit * 0.7)) {
+      for (const e of copy.entries) if (e.text && e.text.length > limit) e.text = e.text.slice(0, limit) + "…";
+    }
+    return copy;
+  }
   // Shorten long texts first
   for (const e of copy.entries) {
     if (e.text && e.text.length > 600) e.text = e.text.slice(0, 600) + "…";

@@ -4,6 +4,7 @@ import { propTitle } from "../../dicecloud/normalize";
 import { tidyNumber } from "../../engine/format";
 import { Collapsible, Counter, Empty, Section } from "../components";
 import { Markdown } from "../Markdown";
+import { ShareButton } from "../ShareButton";
 
 function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCProp; depth?: number }) {
   const quantity = Number(item.quantity) || 0;
@@ -53,6 +54,7 @@ function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCPr
     >
       {description ? <Markdown text={description} /> : null}
       {item.value ? <p className="muted small">Value: {tidyNumber(item.value)} gp each</p> : null}
+      {description ? <ShareButton store={store} prop={item} /> : null}
     </Collapsible>
   );
 }

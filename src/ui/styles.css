@@ -1336,3 +1336,146 @@ input[type="checkbox"] {
 .equip-toggle.attune {
   margin-left: 8px;
 }
+
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+/* ---------- table log: chat and shared descriptions ---------- */
+.chat-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.chat-form textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 40px;
+  max-height: 160px;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+}
+.chat-form textarea:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
+}
+.chat-form select {
+  font-size: 12px;
+}
+.log-tools {
+  margin: 4px 0 6px;
+}
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.segmented button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.segmented button.selected {
+  background: var(--chip);
+  color: var(--text);
+  font-weight: 600;
+}
+.chat-card {
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--primary);
+  border-radius: var(--radius);
+  background: var(--card);
+  margin: 8px 0;
+  padding: 6px 10px 8px;
+}
+.chat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+.chat-text p {
+  margin: 2px 0;
+}
+.share-card .roll-card-body .entry-note-block {
+  max-height: 320px;
+  overflow-y: auto;
+}
+.share-btn {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.log-screen,
+.party-view {
+  padding: 10px 12px 16px;
+}
+.import-links {
+  margin: 4px 0 10px;
+}
+.import-links button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- party (GM) ---------- */
+.party-member h3 {
+  font-size: 13px;
+  margin: 14px 0 6px;
+  padding-left: 8px;
+  border-left: 4px solid var(--primary);
+}
+.party-char {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.party-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.party-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.concentration-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--warn);
+}
+
+/* ---------- concentration ---------- */
+.chip.concentration {
+  border-color: var(--warn);
+  color: var(--warn);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.banner.warn {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--text);
+}

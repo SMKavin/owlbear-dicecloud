@@ -57,6 +57,8 @@ export async function loadSnapshot(id: string): Promise<{ data: ApiCreatureRespo
 export async function saveSnapshot(id: string, data: ApiCreatureResponse, fetchedAt: number) {
   try {
     await set(`char:${id}`, { data, fetchedAt }, store());
+    // Lets the background page (another frame) know a fresh copy is in
+    writeJSON(`fetched.${id}`, fetchedAt);
   } catch (err) {
     console.warn("Couldn't cache the character", err);
   }
@@ -65,6 +67,7 @@ export async function saveSnapshot(id: string, data: ApiCreatureResponse, fetche
 export async function deleteSnapshot(id: string) {
   try {
     await del(`char:${id}`, store());
+    removeKey(`fetched.${id}`);
   } catch {
     /* ignore */
   }

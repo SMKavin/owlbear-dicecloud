@@ -5,7 +5,7 @@ import { RollCard, Visibility, Advantage, newCardId } from "../engine/rollCard";
 import type { CharacterStore } from "../sheet/store";
 import type { PlayerInfo } from "../obr/env";
 import { DicePlusRoller, isDicePlusReady } from "../obr/dicePlus";
-import { publishRoll } from "../obr/rollLog";
+import { publishCard } from "../obr/rollLog";
 import type { Settings } from "../storage";
 
 export interface RollRequest {
@@ -78,6 +78,6 @@ export async function performRoll(env: RollEnvironment, request: RollRequest): P
     entries: exec.entries,
     physical: exec.physical || undefined,
   };
-  await publishRoll(card, env.player);
+  await publishCard(card, env.player);
   return card;
 }

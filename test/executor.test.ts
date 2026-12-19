@@ -166,9 +166,20 @@ describe("spells", () => {
   it("casts a ritual without a slot", async () => {
     const char = loadFixture();
     const { exec } = makeExecutor(char, {});
-    await exec.castSpell(propByName(char, "Detect Magic", "spell"), { ritual: true });
-    expect(exec.changes).toEqual([]);
+    const spell = propByName(char, "Detect Magic", "spell");
+    await exec.castSpell(spell, { ritual: true });
+    // No slot is spent; Detect Magic is a concentration spell
+    expect(exec.changes).toEqual([{ kind: "concentration", name: "Detect Magic", propId: spell._id }]);
     expect(exec.entries[0].text).toContain("Ritual");
+    expect(exec.entries.some((e) => e.text === "Concentrating on Detect Magic")).toBe(true);
+  });
+
+  it("doesn't start concentrating when the spell can't be cast", async () => {
+    const char = loadFixture();
+    const spell = { ...propByName(char, "Detect Magic", "spell"), uses: { value: 1 }, usesLeft: 0 } as any;
+    const { exec } = makeExecutor(char, {}, { view: (p) => (p._id === spell._id ? spell : p) });
+    await exec.castSpell(spell, { ritual: true });
+    expect(exec.changes.find((c) => c.kind === "concentration")).toBeUndefined();
   });
 });
 

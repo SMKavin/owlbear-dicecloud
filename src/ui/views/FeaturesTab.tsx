@@ -2,6 +2,7 @@ import type { CharacterStore } from "../../sheet/store";
 import { propTitle } from "../../dicecloud/normalize";
 import { Collapsible, Empty, Section } from "../components";
 import { Markdown } from "../Markdown";
+import { ShareButton } from "../ShareButton";
 
 export function FeaturesTab({ store }: { store: CharacterStore }) {
   const sheet = store.sheet!;
@@ -33,6 +34,7 @@ export function FeaturesTab({ store }: { store: CharacterStore }) {
               >
                 {summary && summary.length > 120 ? <Markdown text={summary} /> : null}
                 {description ? <Markdown text={description} className={summary ? "muted-md" : ""} /> : null}
+                <ShareButton store={store} prop={f} />
               </Collapsible>
             );
           })
@@ -45,6 +47,7 @@ export function FeaturesTab({ store }: { store: CharacterStore }) {
           {sheet.buffs.map((b) => (
             <Collapsible key={b._id} className="feature-row" header={<span className="action-name">{propTitle(b)}</span>}>
               <Markdown text={b.description?.value || b.description?.text || "No description."} />
+              <ShareButton store={store} prop={b} />
             </Collapsible>
           ))}
         </Section>
@@ -82,6 +85,7 @@ export function NotesTab({ store }: { store: CharacterStore }) {
               <Collapsible key={n._id} className="feature-row" defaultOpen={sheet.notes.length <= 2} header={<span className="action-name">{propTitle(n)}</span>}>
                 {summary ? <Markdown text={summary} /> : null}
                 {description ? <Markdown text={description} /> : null}
+                <ShareButton store={store} prop={n} />
               </Collapsible>
             );
           })

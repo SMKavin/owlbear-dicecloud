@@ -15,12 +15,28 @@ export interface Override {
   base: number;
 }
 
+export interface ConcentrationCheck {
+  /** Constitution save DC: half the damage taken, at least 10. */
+  dc: number;
+  damage: number;
+  at: number;
+}
+
 export interface LocalState {
   attrDamage: Record<string, Override>;
   usesUsed: Record<string, Override>;
   itemQty: Record<string, Override>;
   deathSaves: { successes: number; failures: number };
+  /** The spell being concentrated on (DiceCloud doesn't track this). */
+  concentration?: { name: string; propId?: string; since: number };
+  /** Concentration saves still to roll, one per time damage was taken. */
+  concentrationChecks?: ConcentrationCheck[];
   updatedAt: number;
+}
+
+/** DC of the Constitution save to keep concentrating after taking damage. */
+export function concentrationDC(damage: number): number {
+  return Math.max(10, Math.floor(damage / 2));
 }
 
 export function emptyState(): LocalState {

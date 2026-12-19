@@ -9,6 +9,7 @@
  */
 import type { CalcField, CharacterData, DCProp, InlineCalcField } from "../dicecloud/types";
 import { childrenOf, propTitle } from "../dicecloud/normalize";
+import { eventTriggers, triggerMatchTags } from "../dicecloud/triggers";
 import {
   EvalContext,
   ParseNode,
@@ -44,7 +45,9 @@ export type StateChange =
   /** Apply a buff (or buff remover) property to the character itself. */
   | { kind: "applyProp"; propId: string; title: string }
   /** Reset properties tied to a custom event (actionType "event"). */
-  | { kind: "event"; eventName: string };
+  | { kind: "event"; eventName: string }
+  /** Start concentrating on a spell. */
+  | { kind: "concentration"; name: string; propId: string };
 
 export interface ChoiceOption {
   id: string;
@@ -93,7 +96,11 @@ export class ActionExecutor {
   action = new ActionScope();
   scope: CharacterScope;
   private taskCount = 0;
+  /** Triggers that are firing now, so one can't set itself off again. */
+  private firing = new Set<string>();
   physical = false;
+  /** Set when an action couldn't be used (no uses left, missing resources). */
+  blocked = false;
 
   constructor(private opts: ExecutorOptions) {
     this.scope = new CharacterScope(opts.char, opts.view, this.action);
@@ -280,7 +287,12 @@ export class ActionExecutor {
     this.push({ kind: "info", text: message });
     this.action.push("~slotLevel", { value: slotLevel });
     this.action.push("slotLevel", { value: slotLevel });
+    this.blocked = false;
     await this.applyTask(spell, NO_TARGET);
+    if (spell.concentration && !this.blocked) {
+      this.changes.push({ kind: "concentration", name: propTitle(spell), propId: spell._id });
+      this.push({ kind: "info", text: `Concentrating on ${propTitle(spell)}` });
+    }
   }
 
   private async applyAction(prop: DCProp, targets: Targets) {
@@ -296,11 +308,13 @@ export class ActionExecutor {
 
     if (prop.usesLeft !== undefined && prop.uses && Number(prop.usesLeft) <= 0) {
       this.push({ kind: "error", label: "No uses left", text: `${propTitle(prop)} does not have enough uses left` });
+      this.blocked = true;
       return;
     }
     const shortfall = this.resourceShortfall(prop);
     if (shortfall) {
       this.push({ kind: "error", label: "Not enough resources", text: shortfall });
+      this.blocked = true;
       return;
     }
 
@@ -830,7 +844,9 @@ export class ActionExecutor {
   }
 
   private async applyBuffRemover(prop: DCProp, targets: Targets) {
-    const removerTargets = prop.target === "self" ? SELF : targets;
+    // "Remove parent buff" always acts on the buff it sits in, on this
+    // character, whatever its target says (DiceCloud ignores it there too)
+    const removerTargets = prop.targetParentBuff || prop.target === "self" ? SELF : targets;
     if (removerTargets.self) this.changes.push({ kind: "applyProp", propId: prop._id, title: propTitle(prop) });
     this.push({ kind: "info", label: propTitle(prop) }, prop);
     return this.afterTasks(prop, removerTargets, true);
@@ -856,9 +872,30 @@ export class ActionExecutor {
   }
 
   private async applyTrigger(prop: DCProp, targets: Targets) {
-    const description = this.inlineText(prop.description, prop);
-    this.push({ kind: "note", label: propTitle(prop), text: description }, prop);
-    return this.afterTasks(prop, targets);
+    // As DiceCloud does: inactive triggers and triggers whose condition is
+    // false don't fire, and a trigger can't set itself off again
+    if (prop.inactive || this.firing.has(prop._id)) return;
+    if (prop.condition?.calculation && !truthyCalc(prop.condition, this.scope.withProp(prop), this.ctx())) return;
+    this.firing.add(prop._id);
+    try {
+      const description = this.inlineText(prop.description, prop);
+      // DiceCloud logs the trigger's name; only worth a line here when it says something
+      if (description) this.push({ kind: "note", label: propTitle(prop), text: description }, prop);
+      await this.afterTasks(prop, targets);
+    } finally {
+      this.firing.delete(prop._id);
+    }
+  }
+
+  /**
+   * Fire the triggers for a sheet event (rolling a check) whose tags match the
+   * property, e.g. Guidance ending itself after an ability check.
+   */
+  async fireEventTriggers(event: "check", timing: "before" | "after", prop: DCProp) {
+    for (const trigger of eventTriggers(this.char.props, event, timing)) {
+      if (!triggerMatchTags(trigger, prop)) continue;
+      await this.applyTask(trigger, SELF);
+    }
   }
 
   // -------------------------------------------------------------------------

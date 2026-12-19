@@ -23,6 +23,7 @@ import {
 import { Sheet, buildSheet } from "./model";
 import {
   LocalState,
+  concentrationDC,
   computeAttributeDamage,
   distributeHealth,
   emptyState,
@@ -45,6 +46,8 @@ export interface StoreStatus {
   pendingWrites: number;
   syncError?: string;
   lastFetched?: number;
+  /** GM view: the data is a copy the owner's browser sent, not from DiceCloud. */
+  sharedFrom?: string;
 }
 
 export interface Vitals {
@@ -174,6 +177,17 @@ export class CharacterStore {
     this.bump();
   }
 
+  /**
+   * GM view of a character DiceCloud won't show the GM: use the copy the
+   * owner's browser sent. Later DiceCloud refreshes still win if they work.
+   */
+  setSharedData(data: ApiCreatureResponse, fetchedAt: number, ownerName: string) {
+    if (this.disposed) return;
+    this.status = { ...this.status, error: undefined, refreshError: undefined, sharedFrom: ownerName };
+    this.setData(data, fetchedAt);
+    void saveSnapshot(this.id, data, fetchedAt);
+  }
+
   /** Fetch fresh data over REST. */
   async refresh() {
     try {
@@ -182,7 +196,7 @@ export class CharacterStore {
       const now = Date.now();
       this.setData(data, now);
       void saveSnapshot(this.id, data, now);
-      this.setStatus({ refreshError: undefined });
+      this.setStatus({ refreshError: undefined, sharedFrom: undefined });
     } catch (err) {
       const message = err instanceof DiceCloudError ? err.message : (err as Error)?.message || String(err);
       if (this.char) this.setStatus({ loading: false, refreshError: message });
@@ -370,6 +384,13 @@ export class CharacterStore {
         case "event":
           this.rest(change.eventName, false);
           break;
+        case "concentration":
+          this.state = {
+            ...this.state,
+            concentration: { name: change.name, propId: change.propId, since: Date.now() },
+            concentrationChecks: [],
+          };
+          break;
       }
     }
     this.saveState();
@@ -407,7 +428,52 @@ export class CharacterStore {
     if (amount < 0 && this.state.deathSaves.successes + this.state.deathSaves.failures > 0) {
       this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
     }
+    if (amount > 0) this.tookDamage(amount);
     if (save) this.saveState();
+  }
+
+  /** Damage while concentrating calls for a Constitution save; dropping to 0 HP ends it. */
+  private tookDamage(damage: number) {
+    if (!this.state.concentration || damage <= 0) return;
+    this.cached = undefined;
+    const hp = this.sheet?.hp;
+    if (hp && (Number(hp.value) || 0) <= 0) {
+      this.state = { ...this.state, concentration: undefined, concentrationChecks: [] };
+      return;
+    }
+    const checks = [...(this.state.concentrationChecks ?? []), { dc: concentrationDC(damage), damage, at: Date.now() }];
+    this.state = { ...this.state, concentrationChecks: checks.slice(-5) };
+  }
+
+  /** Stop concentrating (the spell ends, or the save failed). */
+  endConcentration() {
+    if (!this.editable || !this.state.concentration) return;
+    this.state = { ...this.state, concentration: undefined, concentrationChecks: [] };
+    this.saveState();
+  }
+
+  /** Record the result of the oldest pending concentration save. */
+  resolveConcentrationCheck(kept: boolean) {
+    if (!this.editable) return;
+    const [, ...rest] = this.state.concentrationChecks ?? [];
+    this.state = kept
+      ? { ...this.state, concentrationChecks: rest }
+      : { ...this.state, concentration: undefined, concentrationChecks: [] };
+    this.saveState();
+  }
+
+  /**
+   * Viewer mode (the GM looking at a player's character): show the state the
+   * player's browser published instead of anything stored here.
+   */
+  setExternalState(state: Partial<LocalState> | undefined) {
+    if (this.editable) return;
+    this.stopStorage?.();
+    this.stopStorage = undefined;
+    this.state = { ...emptyState(), ...(state ?? {}) };
+    this.cached = undefined;
+    if (this.char) this.state = reconcileState(this.state, this.char);
+    this.bump();
   }
 
   /** Set an attribute's current value directly. */
@@ -560,9 +626,44 @@ export class CharacterStore {
     this.saveState();
   }
 
+  /** Changes tracked in Owlbear that DiceCloud doesn't have (e.g. made before logging in). */
+  get unsavedChanges(): number {
+    const { attrDamage, usesUsed, itemQty } = this.state;
+    let n = 0;
+    for (const id of [...Object.keys(attrDamage), ...Object.keys(usesUsed), ...Object.keys(itemQty)]) {
+      if (!this.pending.has(id)) n++;
+    }
+    return n;
+  }
+
+  /** Send the changes tracked in Owlbear to DiceCloud (after logging in, or after a failed save). */
+  saveLocalChanges() {
+    if (!this.char || !this.canWrite) return;
+    const char = this.char;
+    this.setStatus({ syncError: undefined });
+    for (const [id, o] of Object.entries(this.state.attrDamage)) {
+      const prop = char.byId.get(id);
+      if (!prop || this.pending.has(id)) continue;
+      const total = Number(prop.total) || 0;
+      this.write([id], propTitle(prop), () => this.live().damageAttribute(id, "set", total - o.value, this.token));
+    }
+    for (const [id, o] of Object.entries(this.state.usesUsed)) {
+      const prop = char.byId.get(id);
+      if (!prop || this.pending.has(id)) continue;
+      this.write([id], `${propTitle(prop)} uses`, () => this.live().updateProperty(id, ["usesUsed"], o.value, this.token));
+    }
+    for (const [id, o] of Object.entries(this.state.itemQty)) {
+      const prop = char.byId.get(id);
+      if (!prop || this.pending.has(id)) continue;
+      const delta = o.value - (Number(prop.quantity) || 0);
+      if (delta) this.write([id], `${propTitle(prop)} quantity`, () => this.live().adjustQuantity(id, delta, this.token));
+    }
+  }
+
   /** Throw away everything tracked in Owlbear and show DiceCloud's values. */
   clearLocalChanges() {
     this.state = { ...emptyState(), deathSaves: this.state.deathSaves };
+    this.status = { ...this.status, syncError: undefined };
     this.saveState();
   }
 
@@ -581,12 +682,16 @@ export class CharacterStore {
   setVitals(v: { hp?: number; tempHp?: number }) {
     const sheet = this.sheet;
     if (!sheet || !this.editable) return;
+    let damage = 0;
     if (v.hp !== undefined && sheet.hp && v.hp !== Number(sheet.hp.value)) {
+      damage += Math.max(0, (Number(sheet.hp.value) || 0) - v.hp);
       this.changeAttribute(sheet.hp._id, "set", v.hp, "Hit points", false);
     }
     if (v.tempHp !== undefined && sheet.tempHp && v.tempHp !== Number(sheet.tempHp.value)) {
+      damage += Math.max(0, (Number(sheet.tempHp.value) || 0) - v.tempHp);
       this.changeAttribute(sheet.tempHp._id, "set", v.tempHp, "Temporary hit points", false);
     }
+    if (damage > 0) this.tookDamage(damage);
     this.saveState();
   }
 }

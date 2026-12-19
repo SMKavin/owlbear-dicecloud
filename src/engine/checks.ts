@@ -26,6 +26,8 @@ async function d20Check(
   exec: ActionExecutor,
   opts: { label: string; bonus: number; advantage: Advantage; kind: "check" | "save"; prop?: DCProp },
 ) {
+  // DiceCloud fires "Roll check" triggers around checks, e.g. Guidance ends itself after one
+  if (opts.prop) await exec.fireEventTriggers("check", "before", opts.prop);
   const r = await exec.rollD20(opts.advantage, opts.bonus, opts.label);
   exec.entries.push({
     kind: opts.kind,
@@ -43,6 +45,7 @@ async function d20Check(
     }
     const conditionals = conditionalTexts(exec, opts.prop);
     if (conditionals.length) exec.entries.push({ kind: "note", label: "Conditional", text: conditionals.join("\n\n") });
+    await exec.fireEventTriggers("check", "after", opts.prop);
   }
   return r;
 }

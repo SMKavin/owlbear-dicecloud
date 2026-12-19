@@ -9,6 +9,7 @@ import { useApp } from "../context";
 import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { actionPreview, resourceInfo, UsesPips } from "./ActionsTab";
+import { ShareButton } from "../ShareButton";
 
 function levelLabel(level: number) {
   return level === 0 ? "Cantrips" : `${ordinal(level)} level`;
@@ -194,6 +195,7 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
       </p>
       {summary ? <Markdown text={summary} /> : null}
       {description && description !== summary ? <Markdown text={description} className="muted-md" /> : null}
+      <ShareButton store={store} prop={spell} />
     </Collapsible>
   );
 }

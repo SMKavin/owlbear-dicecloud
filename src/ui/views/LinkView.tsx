@@ -44,7 +44,7 @@ export function LinkView({ itemId }: { itemId: string }) {
         <p className="muted">Import a character first: open DiceCloud Sheets from the toolbar and paste your character's link.</p>
       )}
       {error ? <p className="error-text">{error}</p> : null}
-      <p className="hint">Linked tokens show the character's HP and AC, and anyone can open the sheet from the token.</p>
+      <p className="hint">Linked tokens show the character's HP and AC. You and the GM can open the sheet from the token.</p>
       <button type="button" className="ghost" onClick={close}>
         Cancel
       </button>

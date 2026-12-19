@@ -4,6 +4,12 @@ export const PLUGIN_ID = "com.dicecloud-sheets";
 export const pluginId = (path: string) => `${PLUGIN_ID}/${path}`;
 
 export const ROLL_CHANNEL = pluginId("roll");
+/** Log history for players who join late, and "clear for everyone". */
+export const HISTORY_CHANNEL = pluginId("history");
+/** The GM asking a player's browser for a copy of a sheet DiceCloud won't show the GM. */
+export const SHEET_CHANNEL = pluginId("sheet");
+/** Player metadata: the characters a player has, with their session state (read by the GM). */
+export const PARTY_KEY = pluginId("party");
 export const LINK_KEY = pluginId("link");
 export const VITALS_KEY = pluginId("vitals");
 

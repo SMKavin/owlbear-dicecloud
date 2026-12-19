@@ -119,11 +119,46 @@ function EntryView({ entry }: { entry: RollEntry }) {
   }
 }
 
-export function RollCardView({ card, compact, onClose }: { card: RollCard; compact?: boolean; onClose?: () => void }) {
-  const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
-  const entries = compact && rolled.length ? rolled : card.entries;
+function VisibilityBadge({ card }: { card: RollCard }) {
+  if (card.visibility === "public") return null;
   return (
-    <article className={`roll-card ${compact ? "compact" : ""}`} style={{ borderColor: card.player.color }}>
+    <span className="vis-badge" title={card.visibility === "gm" ? "Shown to the GM only" : "Only you can see this"}>
+      <Icon name={card.visibility === "gm" ? "gm" : "private"} size={14} />
+    </span>
+  );
+}
+
+function ChatCardView({ card, onClose }: { card: RollCard; onClose?: () => void }) {
+  const asCharacter = card.character.name && card.character.name !== card.player.name;
+  return (
+    <article className="chat-card" style={{ borderColor: card.player.color }}>
+      <header className="chat-head">
+        <span>
+          <b>{asCharacter ? card.character.name : card.player.name}</b>
+          {asCharacter ? <span className="muted"> · {card.player.name}</span> : null}
+          {card.visibility === "gm" ? <span className="muted"> · to the GM</span> : null}
+        </span>
+        <span className="roll-card-meta">
+          <VisibilityBadge card={card} />
+          <span className="muted small">{timeAgo(card.time)}</span>
+          {onClose ? (
+            <button type="button" className="icon-btn small" aria-label="Dismiss" onClick={onClose}>
+              <Icon name="close" size={14} />
+            </button>
+          ) : null}
+        </span>
+      </header>
+      <Markdown text={card.text ?? ""} className="small chat-text" />
+    </article>
+  );
+}
+
+export function RollCardView({ card, compact, onClose }: { card: RollCard; compact?: boolean; onClose?: () => void }) {
+  if (card.kind === "chat") return <ChatCardView card={card} onClose={onClose} />;
+  const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
+  const entries = compact && rolled.length && card.kind !== "share" ? rolled : card.entries;
+  return (
+    <article className={`roll-card ${compact ? "compact" : ""} ${card.kind === "share" ? "share-card" : ""}`} style={{ borderColor: card.player.color }}>
       <header className="roll-card-head">
         <div>
           <div className="roll-card-title">{card.title}</div>
@@ -134,11 +169,7 @@ export function RollCardView({ card, compact, onClose }: { card: RollCard; compa
           </div>
         </div>
         <div className="roll-card-meta">
-          {card.visibility !== "public" ? (
-            <span className="vis-badge" title={card.visibility === "gm" ? "Shown to the GM only" : "Only you can see this"}>
-              <Icon name={card.visibility === "gm" ? "gm" : "private"} size={14} />
-            </span>
-          ) : null}
+          <VisibilityBadge card={card} />
           {card.physical ? (
             <span className="vis-badge" title="Rolled with 3D dice">
               <Icon name="d20" size={14} />

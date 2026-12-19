@@ -27,6 +27,9 @@ const PATHS: Record<string, string> = {
     "M19.4 10A7.5 7.5 0 0 0 8.5 4.7l1.5 1.4A5.5 5.5 0 0 1 17.5 11v.5H19a3 3 0 0 1 1.9 5.3l1.4 1.4A5 5 0 0 0 19.4 10ZM3 5.3l2.8 2.7A6 6 0 0 0 6 20h11.7l2 2 1.3-1.3L4.3 4 3 5.3ZM7.7 10l8 8H6a4 4 0 0 1 0-8h1.7Z",
   token: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6Zm0 14.2a7.2 7.2 0 0 1-6-3.2c0-2 4-3.1 6-3.1s6 1.1 6 3.1a7.2 7.2 0 0 1-6 3.2Z",
   bolt: "M7 2v11h3v9l7-12h-4l4-8H7Z",
+  send: "M2 21 23 12 2 3v7l15 2-15 2v7Z",
+  share: "M14 9V5l7 7-7 7v-4.1c-5 0-8.5 1.6-11 5.1 1-5 4-10 11-11Z",
+  focus: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm-7 7H3v4a2 2 0 0 0 2 2h4v-2H5v-4ZM5 5h4V3H5a2 2 0 0 0-2 2v4h2V5Zm14-2h-4v2h4v4h2V5a2 2 0 0 0-2-2Zm0 16h-4v2h4a2 2 0 0 0 2-2v-4h-2v4Z",
 };
 
 export function Icon({ name, size = 18, title }: { name: keyof typeof PATHS | string; size?: number; title?: string }) {

@@ -1,17 +1,21 @@
 /**
  * Background page: always running while the room is open.
- *  - receives rolls from other players and logs/notifies them
+ *  - keeps the table log: receives rolls and messages, shares history
  *  - adds the token context menu (link, open sheet, unlink)
  *  - keeps linked tokens' HP/AC in sync with the sheet, both ways
+ *  - publishes this player's characters so the GM can see their sheets
  */
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, PlayerInfo, whenReady, notify } from "./obr/env";
-import { startRollReceiver } from "./obr/rollLog";
+import { startTableLog } from "./obr/rollLog";
 import { onFrameMessage } from "./obr/frames";
 import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, readBubbles, unlinkTokens, writeInitiative, writeVitalsToTokens } from "./obr/tokens";
-import { loadAccount, loadCharacters, loadSettings } from "./storage";
-import { CharacterStore } from "./sheet/store";
+import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
+import { startSheetSharing } from "./obr/sheetShare";
+import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
+import { CharacterStore, Vitals } from "./sheet/store";
+import type { LocalState } from "./sheet/state";
 
 let player: PlayerInfo | undefined;
 
@@ -39,7 +43,10 @@ function ownsLink(item: Item): boolean {
   return !!link && !!player && link.ownerId === player.id;
 }
 
-async function setupContextMenu() {
+async function setupContextMenu(me: PlayerInfo) {
+  const linked = { key: ["metadata", LINK_KEY], value: undefined, operator: "!=" as const };
+  const mine = { key: ["metadata", LINK_KEY, "ownerId"], value: me.id };
+
   await OBR.contextMenu.create({
     id: pluginId("menu/link"),
     icons: [
@@ -68,16 +75,19 @@ async function setupContextMenu() {
     },
   });
 
+  // The GM can open any linked token's sheet; players only their own
   await OBR.contextMenu.create({
     id: pluginId("menu/open"),
     icons: [
       {
         icon: extensionPath("icons/sheet.svg"),
         label: "Open DiceCloud sheet",
-        filter: {
-          every: [{ key: ["metadata", LINK_KEY], value: undefined, operator: "!=" }],
-          max: 1,
-        },
+        filter: { roles: ["GM"], every: [linked], max: 1 },
+      },
+      {
+        icon: extensionPath("icons/sheet.svg"),
+        label: "Open DiceCloud sheet",
+        filter: { roles: ["PLAYER"], every: [linked, mine], max: 1 },
       },
     ],
     onClick(context) {
@@ -87,7 +97,7 @@ async function setupContextMenu() {
       void OBR.modal.open({
         id: pluginId("sheet-modal"),
         url: extensionPath(
-          `index.html?view=sheet&char=${encodeURIComponent(link.characterId)}&item=${encodeURIComponent(item.id)}`,
+          `index.html?view=sheet&char=${encodeURIComponent(link.characterId)}&item=${encodeURIComponent(item.id)}&owner=${encodeURIComponent(link.ownerId)}`,
         ),
         width: 860,
         height: 900,
@@ -101,10 +111,12 @@ async function setupContextMenu() {
       {
         icon: extensionPath("icons/unlink.svg"),
         label: "Unlink DiceCloud character",
-        filter: {
-          every: [{ key: ["metadata", LINK_KEY], value: undefined, operator: "!=" }],
-          max: 1,
-        },
+        filter: { roles: ["GM"], every: [linked], max: 1 },
+      },
+      {
+        icon: extensionPath("icons/unlink.svg"),
+        label: "Unlink DiceCloud character",
+        filter: { roles: ["PLAYER"], every: [linked, mine], max: 1 },
       },
     ],
     async onClick(context) {
@@ -121,7 +133,63 @@ async function setupContextMenu() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Party info for the GM
+// ---------------------------------------------------------------------------
+
+/** Latest HP/AC of each of this player's characters. */
+const vitalsCache = new Map<string, Vitals>();
+let partyTimer: ReturnType<typeof setTimeout> | undefined;
+
+function schedulePartyPublish(delay = 700) {
+  if (partyTimer) clearTimeout(partyTimer);
+  partyTimer = setTimeout(() => {
+    partyTimer = undefined;
+    void publishPartyNow();
+  }, delay);
+}
+
+async function publishPartyNow() {
+  const characters: PartyCharacter[] = [];
+  for (const c of loadCharacters().slice(0, 8)) {
+    const state = readJSON<Partial<LocalState>>(`state.${c.id}`, {});
+    let vitals = vitalsCache.get(c.id);
+    if (!vitals) {
+      const store = await storeFor(c.id);
+      vitals = store?.sheet ? store.vitals() : undefined;
+      if (vitals) vitalsCache.set(c.id, vitals);
+    }
+    const snap = await loadSnapshot(c.id);
+    characters.push({
+      id: c.id,
+      name: c.name,
+      summary: c.summary,
+      picture: c.picture,
+      ...vitals,
+      concentration: state.concentration?.name,
+      state: {
+        attrDamage: state.attrDamage,
+        usesUsed: state.usesUsed,
+        itemQty: state.itemQty,
+        deathSaves: state.deathSaves,
+        concentration: state.concentration,
+        concentrationChecks: state.concentrationChecks,
+      },
+      fetchedAt: snap?.fetchedAt,
+      updatedAt: state.updatedAt || c.addedAt || 0,
+    });
+  }
+  const info: PartyInfo = { v: 1, characters, updatedAt: Date.now() };
+  try {
+    await publishParty(info);
+  } catch (err) {
+    console.warn("Couldn't share characters with the GM", err);
+  }
+}
+
 async function handleVitals(characterId: string, vitals: { hp?: number; maxHp?: number; tempHp?: number; ac?: number }) {
+  vitalsCache.set(characterId, vitals);
+  schedulePartyPublish();
   const settings = loadSettings();
   const tokens = (await linkedTokens(characterId)).filter(ownsLink);
   if (!tokens.length) return;
@@ -175,7 +243,18 @@ async function handleItemsChange(items: Item[]) {
     lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
     const store = await storeFor(link.characterId);
     if (!store?.sheet) continue;
+    const checksBefore = store.state.concentrationChecks?.length ?? 0;
     store.setVitals({ hp: hpChanged ? b.hp : undefined, tempHp: tempChanged ? b.tempHp : undefined });
+    vitalsCache.set(link.characterId, store.vitals());
+    schedulePartyPublish();
+    const checks = store.state.concentrationChecks ?? [];
+    if (checks.length > checksBefore && store.state.concentration) {
+      const check = checks[checks.length - 1];
+      void notify(
+        `${store.sheet.name} took ${check.damage} damage: DC ${check.dc} Constitution save to keep concentrating on ${store.state.concentration.name}. Roll it from the sheet.`,
+        "WARNING",
+      );
+    }
   }
 }
 
@@ -186,8 +265,18 @@ async function main() {
     if (player) player = { ...player, name: p.name, color: p.color, role: p.role };
   });
 
-  startRollReceiver(() => player);
-  await setupContextMenu();
+  startTableLog(() => player);
+  startSheetSharing(() => player);
+  await setupContextMenu(player);
+
+  // Share this player's characters with the GM, and keep it current
+  schedulePartyPublish(1500);
+  window.addEventListener("storage", (e) => {
+    if (!e.key) return;
+    if (e.key === "dcs.characters" || e.key.startsWith("dcs.state.") || e.key.startsWith("dcs.fetched.")) {
+      schedulePartyPublish();
+    }
+  });
 
   onFrameMessage((message) => {
     if (message.type === "vitals") {

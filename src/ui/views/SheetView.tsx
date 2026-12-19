@@ -5,7 +5,7 @@ import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
-import { rollDeathSave, rollFormula, rollInitiative } from "../../engine/checks";
+import { rollAbilityCheck, rollDeathSave, rollFormula, rollInitiative, rollSkill } from "../../engine/checks";
 import { signed } from "../../engine/format";
 import type { Visibility } from "../../engine/rollCard";
 import { inOwlbear } from "../../obr/env";
@@ -40,14 +40,23 @@ export function SheetView({
   tokenVitals,
   onSwitch,
   onSettings,
+  onParty,
   onClose,
+  ownerName,
+  sharing,
 }: {
   store: CharacterStore;
   mode: "popover" | "modal";
   tokenVitals?: TokenVitals;
   onSwitch?: () => void;
   onSettings?: () => void;
+  /** GM only: open the party list. */
+  onParty?: () => void;
   onClose?: () => void;
+  /** Whose character this is, when viewing someone else's. */
+  ownerName?: string;
+  /** GM view: getting a copy from the owner's browser when DiceCloud won't show it. */
+  sharing?: { state: "asking" | "failed"; error?: string; retry: () => void };
 }) {
   useStore(store);
   const app = useApp();
@@ -75,7 +84,28 @@ export function SheetView({
   if (!sheet) {
     return (
       <div className="center-box">
-        {status.error ? (
+        {sharing?.state === "asking" ? (
+          <>
+            <Spinner />
+            <p className="muted">
+              DiceCloud doesn't show this character to your account. Getting it from {ownerName || "the player"}'s browser…
+            </p>
+          </>
+        ) : sharing?.state === "failed" ? (
+          <>
+            <p className="error-text">{status.error}</p>
+            <p className="error-text">
+              Couldn't get it from {ownerName || "the player"}'s browser either: {sharing.error}
+            </p>
+            <p className="muted small">
+              To see it straight from DiceCloud, they can share the character with your DiceCloud account (or make it
+              viewable by link), and you can sign in under Settings → DiceCloud account.
+            </p>
+            <button type="button" onClick={sharing.retry}>
+              Try again
+            </button>
+          </>
+        ) : status.error ? (
           <>
             <p className="error-text">{status.error}</p>
             <div className="row gap">
@@ -156,6 +186,39 @@ export function SheetView({
     }
   }
 
+  const concentration = store.state.concentration;
+  const concentrationCheck = store.state.concentrationChecks?.[0];
+
+  async function doConcentrationSave(e: React.MouseEvent) {
+    if (!concentration || !concentrationCheck) return;
+    const dc = concentrationCheck.dc;
+    const conSave = sheet!.saves.find((p) => p.variableName === "constitutionSave" || p.ability === "constitution");
+    const con = sheet!.abilities.find((p) => p.variableName === "constitution");
+    let kept: boolean | undefined;
+    await roll(
+      store,
+      {
+        title: `Concentration (${concentration.name})`,
+        subtitle: `DC ${dc} Constitution save`,
+        run: async (exec) => {
+          const adv = (e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : app.nextAdvantage) as -1 | 0 | 1;
+          if (conSave) await rollSkill(exec, conSave, adv);
+          else if (con) await rollAbilityCheck(exec, con, adv);
+          else await rollFormula(exec, "1d20", "Constitution save");
+          const entry = exec.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
+          if (entry && typeof entry.total === "number") {
+            kept = entry.total >= dc;
+            entry.dc = dc;
+            entry.success = kept;
+            exec.entries.push({ kind: kept ? "info" : "error", text: kept ? `Keeps concentrating on ${concentration.name}` : `Loses concentration on ${concentration.name}` });
+          }
+        },
+      },
+      e,
+    );
+    if (kept !== undefined) store.resolveConcentrationCheck(kept);
+  }
+
   const liveIcon =
     status.pendingWrites > 0 ? (
       <Spinner />
@@ -211,6 +274,7 @@ export function SheetView({
               }
             />
           ) : null}
+          {onParty ? <IconButton icon="token" label="Party: every player's characters" onClick={onParty} /> : null}
           {onSettings ? <IconButton icon="settings" label="Settings" onClick={onSettings} /> : null}
           {onClose ? <IconButton icon="close" label="Close" onClick={onClose} /> : null}
         </div>
@@ -219,12 +283,52 @@ export function SheetView({
       {status.syncError ? (
         <div className="banner error">
           {status.syncError}
-          <button type="button" className="link-btn" onClick={() => store.clearLocalChanges()}>
-            Discard local changes
-          </button>
+          <span className="banner-actions">
+            {store.canWrite && store.unsavedChanges ? (
+              <button type="button" className="link-btn" onClick={() => store.saveLocalChanges()}>
+                Try again
+              </button>
+            ) : null}
+            <button type="button" className="link-btn" onClick={() => store.clearLocalChanges()}>
+              Use DiceCloud's values
+            </button>
+          </span>
+        </div>
+      ) : store.canWrite && store.unsavedChanges && !status.pendingWrites ? (
+        <div className="banner">
+          {store.unsavedChanges === 1 ? "1 change" : `${store.unsavedChanges} changes`} made in Owlbear{" "}
+          {store.unsavedChanges === 1 ? "isn't" : "aren't"} in DiceCloud yet.
+          <span className="banner-actions">
+            <button type="button" className="link-btn" onClick={() => store.saveLocalChanges()}>
+              Save to DiceCloud
+            </button>
+            <button type="button" className="link-btn" onClick={() => store.clearLocalChanges()}>
+              Use DiceCloud's values
+            </button>
+          </span>
         </div>
       ) : null}
-      {viewer ? <div className="banner">You're viewing this sheet. HP shown comes from the token.</div> : null}
+      {viewer ? (
+        <div className="banner">
+          {ownerName ? `${ownerName}'s character, read-only.` : "Read-only view."} Their HP, slots and uses show as their sheet has them.
+          {status.sharedFrom ? (
+            <> This copy came from {status.sharedFrom}'s browser, because DiceCloud doesn't show this character to your account.</>
+          ) : null}
+        </div>
+      ) : null}
+      {!viewer && concentration && concentrationCheck ? (
+        <div className="banner warn">
+          Took {concentrationCheck.damage} damage while concentrating on <b>{concentration.name}</b>: DC {concentrationCheck.dc} Constitution save.
+          <span className="banner-actions">
+            <button type="button" className="primary small" onClick={(e) => void doConcentrationSave(e)}>
+              Roll the save
+            </button>
+            <button type="button" className="link-btn" onClick={() => store.resolveConcentrationCheck(false)}>
+              Lose concentration
+            </button>
+          </span>
+        </div>
+      ) : null}
 
       <div className="vitals">
         {hp ? (
@@ -298,8 +402,20 @@ export function SheetView({
         </div>
       ) : null}
 
-      {sheet.toggles.length || sheet.buffs.length ? (
+      {sheet.toggles.length || sheet.buffs.length || concentration ? (
         <div className="chips-row">
+          {concentration ? (
+            <button
+              type="button"
+              className="chip concentration"
+              disabled={viewer}
+              onClick={() => store.endConcentration()}
+              title={viewer ? `Concentrating on ${concentration.name}` : `Concentrating on ${concentration.name}. Click to end it.`}
+            >
+              <Icon name="focus" size={12} /> {concentration.name}
+              {viewer ? null : <Icon name="close" size={12} />}
+            </button>
+          ) : null}
           {sheet.toggles.map((t) => {
             const on = t.enabled ? true : t.disabled ? false : !!t.condition?.value;
             const flippable = !!t.enabled || !!t.disabled;
@@ -339,7 +455,9 @@ export function SheetView({
         {tab === "gear" ? <GearTab store={store} /> : null}
         {tab === "features" ? <FeaturesTab store={store} /> : null}
         {tab === "notes" ? <NotesTab store={store} /> : null}
-        {tab === "log" ? <LogTab onFormula={() => setFormulaOpen(true)} /> : null}
+        {tab === "log" ? (
+          <LogTab onFormula={() => setFormulaOpen(true)} character={viewer ? undefined : { id: store.id, name: sheet.name, color: sheet.color }} />
+        ) : null}
         <p className="footer-link">
           <a href={characterUrl(store.id, app.settings.dicecloudUrl)} target="_blank" rel="noopener noreferrer">
             Open in DiceCloud

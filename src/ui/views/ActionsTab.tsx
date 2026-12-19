@@ -11,6 +11,7 @@ import { signed } from "../../engine/format";
 import { useApp } from "../context";
 import { Collapsible, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
+import { ShareButton } from "../ShareButton";
 
 /** Damage, save and roll children shown as a preview on an action. */
 export function actionPreview(char: CharacterData, prop: DCProp, view: PropView = (p) => p) {
@@ -210,6 +211,7 @@ export function ActionRow({ store, prop }: { store: CharacterStore; prop: DCProp
         </>
       ) : null}
       {shortfall ? <p className="error-text small">{shortfall}</p> : null}
+      <ShareButton store={store} prop={prop} />
     </Collapsible>
   );
 }

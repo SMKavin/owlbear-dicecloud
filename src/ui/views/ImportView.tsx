@@ -20,11 +20,15 @@ export function ImportView({
   onImported,
   onOpen,
   onSettings,
+  onLog,
+  onParty,
   onCancel,
 }: {
   onImported: (id: string) => void;
   onOpen: (id: string) => void;
   onSettings: () => void;
+  onLog?: () => void;
+  onParty?: () => void;
   onCancel?: () => void;
 }) {
   const { characters, setCharacters, account, settings } = useApp();
@@ -107,6 +111,21 @@ export function ImportView({
           </>
         )}
       </p>
+
+      {onLog || onParty ? (
+        <div className="row gap import-links">
+          {onLog ? (
+            <button type="button" onClick={onLog}>
+              <Icon name="log" size={16} /> Table log
+            </button>
+          ) : null}
+          {onParty ? (
+            <button type="button" onClick={onParty}>
+              <Icon name="public" size={16} /> Party
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       {characters.length ? (
         <div className="saved-list">

@@ -1,3 +1,4 @@
+import { linkTriggers } from "./triggers";
 import type { ApiCreatureResponse, CharacterData, DCCreature, DCProp } from "./types";
 
 /**
@@ -25,6 +26,8 @@ export function normalizeCharacter(
     props.push(normalizeProp(raw, id));
   }
   props.sort((a, b) => a.left - b.left);
+  // dicecloud.com doesn't store which triggers fire on which property
+  linkTriggers(props);
 
   const byId = new Map<string, DCProp>();
   for (const p of props) byId.set(p._id, p);
