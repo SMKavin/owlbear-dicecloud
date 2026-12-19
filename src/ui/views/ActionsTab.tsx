@@ -4,7 +4,7 @@ import { childrenOf, propTitle } from "../../dicecloud/normalize";
 import { ACTION_TYPE_LABELS, ACTION_TYPE_ORDER } from "../../sheet/model";
 import { ActionExecutor } from "../../engine/executor";
 import { localRoller } from "../../engine/dice";
-import { ActionScope, CharacterScope, PropView, compiledCalc, referencesAny } from "../../engine/scope";
+import { ActionScope, CharacterScope, PropView, compiledCalc, needsActionScope, truthyCalc } from "../../engine/scope";
 import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
@@ -22,32 +22,62 @@ export function actionPreview(char: CharacterData, prop: DCProp, view: PropView 
     action.push("~slotLevel", { value: prop.level ?? 0 });
   }
   const scope = new CharacterScope(char, view, action);
-  const formulaFor = (calc: DCProp["amount"], owner: DCProp): string => {
-    if (!calc) return "";
-    if (referencesAny(calc, ["slotLevel", "~slotLevel"])) {
-      try {
-        const node = compiledCalc(calc, scope.withProp(owner), new EvalContext({ dice: new RandomDice() }));
-        if (node) return toString(node);
-      } catch {
-        /* fall back to the raw formula */
-      }
-      return String(calc.calculation ?? calc.value ?? "");
-    }
-    return String(calc.value ?? calc.calculation ?? "");
-  };
-  const saves: { dc: number | string; stat: string }[] = [];
+
+  // Children of this action, not of actions nested inside it
+  const parts: DCProp[] = [];
   const stack = [...childrenOf(char, prop._id)];
   let guard = 0;
   while (stack.length && guard++ < 200) {
     const p = stack.shift()!;
     if (p.type === "action" || p.type === "spell") continue;
+    // Skip "if" branches that can't apply to this character (e.g. another class's feature)
+    if (p.type === "branch" && p.branchType === "if" && p.condition) {
+      const owned = scope.withProp(p);
+      if (!needsActionScope(p.condition, owned) && !truthyCalc(p.condition, owned, new EvalContext({ dice: new RandomDice() }))) continue;
+    }
+    parts.push(p);
+    stack.unshift(...childrenOf(char, p._id));
+  }
+
+  /** The formula as it will roll, or DiceCloud's text if it needs things only known mid-action. */
+  const formulaFor = (calc: DCProp["amount"], owner: DCProp): string => {
+    if (!calc) return "";
+    const owned = scope.withProp(owner);
+    const missing: string[] = [];
+    const probe: CharacterScope = Object.create(owned);
+    probe.get = (name: string) => {
+      const value = owned.get(name);
+      if (value === undefined) missing.push(name);
+      return value;
+    };
+    try {
+      const node = compiledCalc(calc, probe, new EvalContext({ dice: new RandomDice() }));
+      if (node && !missing.length) return toString(node);
+    } catch {
+      /* fall back to the stored formula */
+    }
+    return String(calc.value ?? calc.calculation ?? "");
+  };
+
+  // Roll properties set variables (e.g. sacredFlameDamage) that later damage uses
+  for (const p of parts) {
+    if (p.type !== "roll" || !p.variableName || !p.roll) continue;
+    try {
+      const node = compiledCalc(p.roll, scope.withProp(p), new EvalContext({ dice: new RandomDice() }));
+      if (node) action.push(p.variableName, { valueNode: node });
+    } catch {
+      /* leave it undefined */
+    }
+  }
+
+  const saves: { dc: number | string; stat: string }[] = [];
+  for (const p of parts) {
     if (p.type === "damage" && p.amount) {
       const formula = formulaFor(p.amount, p);
       if (formula) damages.push({ formula, type: p.damageType === "healing" ? "healing" : p.damageType || "" });
       if (p.save?.stat) saves.push({ dc: p.save.dc?.value ?? "?", stat: shortStat(p.save.stat) });
     }
     if (p.type === "savingThrow" && p.stat) saves.push({ dc: p.dc?.value ?? "?", stat: shortStat(p.stat) });
-    stack.unshift(...childrenOf(char, p._id));
   }
   return { damages: damages.slice(0, 4), saves: saves.slice(0, 2) };
 }
@@ -76,7 +106,14 @@ export function resourceInfo(store: CharacterStore, prop: DCProp) {
   for (const item of prop.resources?.itemsConsumed ?? []) {
     const q = item.quantity?.value;
     if (!q) continue;
-    const linked = item.itemId ? store.prop(item.itemId) : undefined;
+    let linked = item.itemId ? store.prop(item.itemId) : undefined;
+    if (!linked && item.tag) {
+      // No item picked in DiceCloud: the roll uses the only item with this tag
+      const tagged = store.char!.props.filter(
+        (p) => p.type === "item" && !p.removed && !p.inactive && Array.isArray(p.tags) && p.tags.includes(item.tag!),
+      );
+      if (tagged.length === 1) linked = store.view(tagged[0]);
+    }
     const name = linked ? propTitle(linked) : item.itemName || item.tag || "ammo";
     costs.push(`${q} ${name}${linked ? ` (${linked.quantity} left)` : ""}`);
   }

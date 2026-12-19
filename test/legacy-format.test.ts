@@ -216,6 +216,55 @@ describe("dicecloud.com's calculation format", () => {
     expect(exec.entries.find((e) => e.kind === "error")?.text).toMatch(/needs handaxe, and you have none/);
   });
 
+  it("reads ~target as the character itself and its roll results", async () => {
+    const raw = legacyCharacter();
+    raw.creatureProperties.push(
+      {
+        _id: "tollAction000001",
+        type: "action",
+        actionType: "action",
+        name: "Toll the Dead",
+        target: "singleTarget",
+        parent: parent(),
+        ancestors: anc(),
+        order: 20,
+        tags: [],
+      } as any,
+      {
+        _id: "tollRoll00000001",
+        type: "roll",
+        name: "Toll the Dead Damage",
+        variableName: "tollTheDeadDamage",
+        roll: calc("(floor((~target.level+1)/6)+1)d8", "(floor((~target.level + 1) / 6) + 1)d8"),
+        parent: parent("tollAction000001"),
+        ancestors: anc("tollAction000001"),
+        order: 21,
+        tags: [],
+        inactive: true,
+      } as any,
+      {
+        _id: "tollDamage000001",
+        type: "damage",
+        damageType: "necrotic",
+        target: "target",
+        amount: calc("~target.tollTheDeadDamage", "~target.tollTheDeadDamage"),
+        parent: parent("tollAction000001"),
+        ancestors: anc("tollAction000001"),
+        order: 22,
+        tags: [],
+        inactive: true,
+      } as any,
+    );
+    (raw.creatureVariables as any)[0].level = { _id: "levelConst000001", type: "constant", value: { parseType: "constant", valueType: "number", value: 5 } };
+    (raw.creatureVariables as any)[0]["~target"] = {};
+    const char = normalizeCharacter(raw);
+    const { exec } = makeExecutor(char, { 8: [6, 3] });
+    await exec.useAction(char.byId.get("tollAction000001")!);
+    const roll = exec.entries.find((e) => e.kind === "roll")!;
+    expect(roll.breakdown).toBe("2d8 [6, 3]"); // level 5 cantrip scaling
+    expect(exec.entries.find((e) => e.kind === "damage")?.total).toBe(9);
+  });
+
   it("finds temporary hit points even while the library hides them", () => {
     const char = normalizeCharacter(legacyCharacter());
     const sheet = buildSheet(char, (p) => p);

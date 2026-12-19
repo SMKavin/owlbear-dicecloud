@@ -68,6 +68,7 @@ export class CharacterScope implements ScopeLike {
     if (this.action?.has(name)) {
       return this.unlink(this.action.get(name));
     }
+    if (name === "~target") return this.selfAsTarget();
     if (name.startsWith("#") && this.forProp) {
       const type = name.slice(1);
       const ancestor = ancestors(this.char, this.forProp).find((p) => p.type === type);
@@ -75,8 +76,26 @@ export class CharacterScope implements ScopeLike {
       return undefined;
     }
     const raw = this.char.variables[name];
-    if (raw === undefined) return undefined;
+    // DiceCloud stores {} for names it couldn't find
+    if (raw === undefined || isEmptyPlaceholder(raw)) return undefined;
     return this.unlink(raw);
+  }
+
+  /**
+   * No targets are picked in Owlbear, so `~target.x` means the acting creature:
+   * libraries use it for cantrip scaling (`~target.level`) and to read back a
+   * roll made earlier in the same action (`~target.tollTheDeadDamage`).
+   */
+  private selfAsTarget(): unknown {
+    const scope = this;
+    return new Proxy(
+      {},
+      {
+        get(_target, key) {
+          return typeof key === "string" && key !== "~target" ? scope.get(key) : undefined;
+        },
+      },
+    );
   }
 
   /** Follow {_propId} links and prefer the live property over stale copies. */
@@ -97,6 +116,10 @@ export class CharacterScope implements ScopeLike {
     }
     return raw;
   }
+}
+
+function isEmptyPlaceholder(raw: unknown): boolean {
+  return !!raw && typeof raw === "object" && !Array.isArray(raw) && Object.keys(raw as object).length === 0;
 }
 
 /**
@@ -254,6 +277,9 @@ export function aggregateInlineEffects(node: ParseNode, calc: CalcField): ParseN
   for (const effect of effects) {
     const op = effect?.operation;
     if (op !== "base" && op !== "add" && op !== "mul" && op !== "min" && op !== "max" && op !== "set") continue;
+    // Adding 0 or multiplying by 1 changes nothing, and would show up as "+ 0"
+    const raw = effect.amount?.value;
+    if ((op === "add" && raw === 0) || (op === "mul" && raw === 1)) continue;
     const amountNode = inlineAmountNode(effect);
     if (amountNode) (agg[op] ??= []).push(amountNode);
   }
