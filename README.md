@@ -26,8 +26,10 @@ Owlbear Rodeo loads extensions from a web address, so the files need to be hoste
 ### Option B: GitHub Pages (easy updates)
 
 1. Create a new GitHub repository, for example `owlbear-dicecloud`, and upload everything from the source zip. Don't upload `node_modules` or `dist`.
-2. In the repository, open **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. The included workflow (`.github/workflows/deploy.yml`) tests, builds and publishes the extension. Your install link is `https://YOUR-NAME.github.io/owlbear-dicecloud/manifest.json`.
+2. The included workflow (`.github/workflows/deploy.yml`) tests and builds the extension on every push to `main`, then publishes it to the `gh-pages` branch. GitHub usually turns on Pages for that branch by itself. If it doesn't, open **Settings → Pages**, choose **Deploy from a branch**, and pick `gh-pages` and `/ (root)`.
+3. Your install link is `https://YOUR-NAME.github.io/owlbear-dicecloud/manifest.json`.
+
+This copy is published at <https://smkavin.github.io/owlbear-dicecloud/manifest.json>.
 
 Any static host works if it serves the files over HTTPS and sends `Access-Control-Allow-Origin: *`.
 
