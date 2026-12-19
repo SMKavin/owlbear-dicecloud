@@ -92,11 +92,24 @@ export class CharacterScope implements ScopeLike {
         return this.view(prop);
       }
       if (typeof raw._id === "string" && raw.type && this.char.byId.has(raw._id)) {
-        return this.view(this.char.byId.get(raw._id)!);
+        return mergeVariableCopy(raw, this.view(this.char.byId.get(raw._id)!));
       }
     }
     return raw;
   }
+}
+
+/**
+ * DiceCloud's variables document holds copies of properties with their
+ * computed fields. Some of those (a constant's value, for example) never reach
+ * the property itself, so keep them unless the live property has its own.
+ */
+export function mergeVariableCopy(copy: any, live: DCProp): DCProp {
+  const merged: any = { ...copy };
+  for (const [key, value] of Object.entries(live)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged as DCProp;
 }
 
 /** Parse tree for a calculation, parsing the raw text if the API didn't send one. */
@@ -156,17 +169,7 @@ export function aggregateEffects(node: ParseNode, calc: CalcField, char: Charact
         break;
     }
   }
-  if (agg.set) return agg.set[agg.set.length - 1];
-  let value = node;
-  if (agg.base) value = { parseType: "call", functionName: "max", args: [value, ...agg.base] };
-  for (const add of agg.add ?? []) value = { parseType: "operator", left: value, right: add, operator: "+" };
-  if (agg.mul) {
-    if (value.parseType === "operator") value = { parseType: "parenthesis", content: value };
-    for (const mul of agg.mul) value = { parseType: "operator", left: value, right: mul, operator: "*" };
-  }
-  if (agg.min) value = { parseType: "call", functionName: "max", args: [value, ...agg.min] };
-  if (agg.max) value = { parseType: "call", functionName: "min", args: [value, ...agg.max] };
-  return value;
+  return combineEffects(node, agg);
 }
 
 /** Add the best proficiency bonus that targets this calculation. */
@@ -220,8 +223,63 @@ export function recalculate(
   }
   let node = resolve(level, parseNode, scope, ctx);
   node = aggregateEffects(node, calc, scope.char);
+  node = aggregateInlineEffects(node, calc);
   node = aggregateProficiencies(node, calc, scope.char, proficiencyBonus(scope));
+  node = aggregateInlineProficiency(node, calc);
   return resolve(level, node, scope, ctx);
+}
+
+interface InlineEffect {
+  operation?: string;
+  amount?: { value?: unknown; calculation?: string };
+}
+
+function inlineAmountNode(effect: InlineEffect): ParseNode | undefined {
+  const value = effect.amount?.value;
+  if (typeof value === "number" || typeof value === "boolean") return constant(value);
+  if (typeof value === "string" && value.trim()) return tryParseFormula(value) ?? constant(value);
+  if (typeof effect.amount?.calculation === "string") return tryParseFormula(effect.amount.calculation);
+  return undefined;
+}
+
+/**
+ * Effects listed inside the calculation itself, the format dicecloud.com
+ * sends (`effects: [{operation, amount: {value}}]`). DiceCloud folds them into
+ * numeric values but adds them again whenever it rolls, so do the same.
+ */
+export function aggregateInlineEffects(node: ParseNode, calc: CalcField): ParseNode {
+  const effects = (calc as { effects?: InlineEffect[] }).effects;
+  if (!Array.isArray(effects) || !effects.length || calc.effectIds?.length) return node;
+  const agg: Record<string, ParseNode[]> = {};
+  for (const effect of effects) {
+    const op = effect?.operation;
+    if (op !== "base" && op !== "add" && op !== "mul" && op !== "min" && op !== "max" && op !== "set") continue;
+    const amountNode = inlineAmountNode(effect);
+    if (amountNode) (agg[op] ??= []).push(amountNode);
+  }
+  return combineEffects(node, agg);
+}
+
+/** The proficiency bonus DiceCloud already worked out for this calculation. */
+export function aggregateInlineProficiency(node: ParseNode, calc: CalcField): ParseNode {
+  if (calc.proficiencyIds?.length) return node;
+  const bonus = Number((calc as { proficiencyBonus?: unknown }).proficiencyBonus);
+  if (!Number.isFinite(bonus) || bonus === 0) return node;
+  return { parseType: "operator", left: node, right: constant(bonus), operator: "+" };
+}
+
+function combineEffects(node: ParseNode, agg: Record<string, ParseNode[]>): ParseNode {
+  if (agg.set) return agg.set[agg.set.length - 1];
+  let value = node;
+  if (agg.base) value = { parseType: "call", functionName: "max", args: [value, ...agg.base] };
+  for (const add of agg.add ?? []) value = { parseType: "operator", left: value, right: add, operator: "+" };
+  if (agg.mul) {
+    if (value.parseType === "operator") value = { parseType: "parenthesis", content: value };
+    for (const mul of agg.mul) value = { parseType: "operator", left: value, right: mul, operator: "*" };
+  }
+  if (agg.min) value = { parseType: "call", functionName: "max", args: [value, ...agg.min] };
+  if (agg.max) value = { parseType: "call", functionName: "min", args: [value, ...agg.max] };
+  return value;
 }
 
 /**

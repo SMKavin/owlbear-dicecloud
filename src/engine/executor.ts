@@ -338,7 +338,15 @@ export class ActionExecutor {
       const quantity = numberFromCalc(itemConsumed.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
       if (quantity <= 0) continue;
       if (!itemConsumed.itemId) {
-        problems.push(`no ammunition selected${itemConsumed.tag ? ` (${itemConsumed.tag})` : ""}`);
+        // No item picked in DiceCloud: any item with the right tag will do.
+        const candidates = this.ammoCandidates(itemConsumed);
+        const tag = itemConsumed.tag ? ` ${itemConsumed.tag}` : " ammunition";
+        if (!candidates.length) {
+          problems.push(`needs${tag}, and you have none`);
+          continue;
+        }
+        const most = Math.max(...candidates.map((c) => Number(c.quantity) || 0));
+        if (most < quantity) problems.push(`needs ${quantity}${tag}, has ${most}`);
         continue;
       }
       const item = this.char.byId.get(itemConsumed.itemId);
@@ -378,8 +386,10 @@ export class ActionExecutor {
     }
     for (const itemConsumed of prop.resources?.itemsConsumed ?? []) {
       const quantity = numberFromCalc(itemConsumed.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
-      if (!quantity || !itemConsumed.itemId) continue;
-      const item = this.char.byId.get(itemConsumed.itemId);
+      if (!quantity) continue;
+      const item = itemConsumed.itemId
+        ? this.char.byId.get(itemConsumed.itemId)
+        : await this.pickAmmo(itemConsumed, quantity, prop);
       if (!item) continue;
       const effective = this.view(item);
       this.changes.push({ kind: "itemQuantity", propId: item._id, delta: -quantity });
@@ -395,6 +405,27 @@ export class ActionExecutor {
       await this.afterTriggersOfAmmo(item, targets, isAncestor);
       this.action.pop("~ammoConsumed");
     }
+  }
+
+  /** Items carrying the tag an unpicked `itemsConsumed` entry asks for. */
+  private ammoCandidates(itemConsumed: { tag?: string }): DCProp[] {
+    const tag = itemConsumed?.tag;
+    if (!tag) return [];
+    return this.char.props
+      .filter((p) => p.type === "item" && !p.removed && !p.inactive && Array.isArray(p.tags) && p.tags.includes(tag))
+      .map((p) => this.view(p));
+  }
+
+  /** Use the only matching item, or ask which one when there are several. */
+  private async pickAmmo(itemConsumed: { tag?: string }, quantity: number, prop: DCProp): Promise<DCProp | undefined> {
+    const usable = this.ammoCandidates(itemConsumed).filter((c) => (Number(c.quantity) || 0) >= quantity);
+    if (usable.length <= 1) return usable[0];
+    const chosen = await this.opts.input.choose(
+      usable.map((c) => ({ id: c._id, label: `${propTitle(c)} (${Number(c.quantity) || 0})` })),
+      `Which ${itemConsumed.tag || "ammunition"} for ${propTitle(prop)}?`,
+      [1, 1],
+    );
+    return usable.find((c) => c._id === chosen[0]) ?? usable[0];
   }
 
   private async afterTriggersOfAmmo(item: DCProp, targets: Targets, skipChildren: boolean) {

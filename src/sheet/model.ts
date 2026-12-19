@@ -4,7 +4,7 @@
  */
 import type { CharacterData, DCProp } from "../dicecloud/types";
 import { ancestors, descendants } from "../dicecloud/normalize";
-import type { PropView } from "../engine/scope";
+import { mergeVariableCopy, type PropView } from "../engine/scope";
 
 export const CORE_ABILITIES = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
 
@@ -94,11 +94,13 @@ function numberVar(char: CharacterData, view: PropView, name: string): number | 
       const prop = char.byId.get(String(raw._propId).split("_")[0]);
       value = prop ? view(prop).value : undefined;
     } else if (raw._id && char.byId.has(raw._id)) {
-      value = view(char.byId.get(raw._id)!).value;
+      value = mergeVariableCopy(raw, view(char.byId.get(raw._id)!)).value;
     } else {
       value = raw.value;
     }
   }
+  // Constants keep their value as a parse node: {parseType: "constant", value}
+  if (value && typeof value === "object" && "value" in value) value = (value as { value: unknown }).value;
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
 }
@@ -110,7 +112,7 @@ export function propFromVariable(char: CharacterData, view: PropView, name: stri
     const prop = char.byId.get(String(raw._propId).split("_")[0]);
     return prop ? view(prop) : undefined;
   }
-  if (raw._id && char.byId.has(raw._id)) return view(char.byId.get(raw._id)!);
+  if (raw._id && char.byId.has(raw._id)) return mergeVariableCopy(raw, view(char.byId.get(raw._id)!));
   return undefined;
 }
 
@@ -164,11 +166,15 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
   const skills = bySkillType("skill").sort((a, b) => (a.name ?? "").localeCompare(b.name ?? ""));
 
   const healthBars = byAttributeType("healthBar");
+  // Hidden bars still count here: libraries hide temporary hit points while they're 0.
+  const activeHealthBars = props.filter(
+    (p) => p.type === "attribute" && p.attributeType === "healthBar" && !p.inactive && !p.overridden && !p.removed,
+  );
   const hp =
-    healthBars.find((p) => p.variableName === "hitPoints") ??
-    healthBars.find((p) => /^(hit ?points|hp)$/i.test(p.name ?? "")) ??
+    activeHealthBars.find((p) => p.variableName === "hitPoints") ??
+    activeHealthBars.find((p) => /^(hit ?points|hp)$/i.test(p.name ?? "")) ??
     healthBars.find((p) => !/temp/i.test(`${p.name} ${p.variableName}`));
-  const tempHp = healthBars.find((p) => p !== hp && /temp/i.test(`${p.name} ${p.variableName}`));
+  const tempHp = activeHealthBars.find((p) => p !== hp && /temp/i.test(`${p.name} ${p.variableName}`));
 
   // Classes
   const classes: Sheet["classes"] = [];
