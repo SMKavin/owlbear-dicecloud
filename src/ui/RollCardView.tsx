@@ -1,0 +1,160 @@
+import type { RollCard, RollEntry } from "../engine/rollCard";
+import { Breakdown, Markdown } from "./Markdown";
+import { Icon } from "./Icon";
+
+function timeAgo(time: number): string {
+  const s = Math.round((Date.now() - time) / 1000);
+  if (s < 10) return "just now";
+  if (s < 60) return `${s}s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return new Date(time).toLocaleDateString();
+}
+
+function EntryView({ entry }: { entry: RollEntry }) {
+  const total = entry.total;
+  switch (entry.kind) {
+    case "attack":
+    case "check":
+    case "save": {
+      const cls = entry.crit ? "crit" : entry.fumble ? "fumble" : "";
+      return (
+        <div className={`entry entry-roll ${cls}`}>
+          <div className="entry-main">
+            <span className="entry-label">
+              {entry.label || (entry.kind === "attack" ? "To Hit" : entry.kind === "save" ? "Save" : "Check")}
+              {entry.advantage === 1 && entry.label !== "Advantage" ? <span className="adv-badge">ADV</span> : null}
+              {entry.advantage === -1 && entry.label !== "Disadvantage" ? <span className="adv-badge dis">DIS</span> : null}
+              {entry.dc !== undefined ? <span className="muted"> vs DC {entry.dc}</span> : null}
+            </span>
+            <span className="entry-total">{total}</span>
+          </div>
+          <div className="entry-detail">
+            <Breakdown text={entry.breakdown} />
+          </div>
+        </div>
+      );
+    }
+    case "damage":
+    case "healing":
+      return (
+        <div className={`entry entry-roll ${entry.kind} ${entry.crit ? "crit" : ""}`}>
+          <div className="entry-main">
+            <span className="entry-label">
+              {entry.label}
+              {entry.damageType ? <span className="dmg-type"> {entry.damageType}</span> : null}
+            </span>
+            <span className="entry-total">{total}</span>
+          </div>
+          {entry.breakdown ? (
+            <div className="entry-detail">
+              <Breakdown text={entry.breakdown} />
+            </div>
+          ) : null}
+          {entry.dc !== undefined || entry.saveNote ? (
+            <div className="entry-note">
+              {entry.dc !== undefined ? `DC ${entry.dc} ${entry.stat ?? ""} save` : ""}
+              {entry.saveNote ? `${entry.dc !== undefined ? ", " : ""}${entry.saveNote}` : ""}
+            </div>
+          ) : null}
+          {entry.text ? <div className="entry-note">{entry.text}</div> : null}
+        </div>
+      );
+    case "roll":
+      return (
+        <div className="entry entry-roll">
+          <div className="entry-main">
+            <span className="entry-label">{entry.label}</span>
+            <span className="entry-total">{total}</span>
+          </div>
+          {entry.breakdown ? (
+            <div className="entry-detail">
+              <Breakdown text={entry.breakdown} />
+            </div>
+          ) : null}
+        </div>
+      );
+    case "dc":
+      return (
+        <div className="entry entry-dc">
+          <span className="entry-label">{entry.label || `${entry.stat} save`}</span>
+          <span className="dc-badge">DC {entry.dc}</span>
+        </div>
+      );
+    case "resource":
+      return (
+        <div className="entry entry-resource">
+          <span className="entry-label">{entry.label}</span>
+          <span>
+            {entry.breakdown ? <Breakdown text={entry.breakdown} /> : null} {entry.text ?? (entry.total !== undefined ? entry.total : "")}
+          </span>
+        </div>
+      );
+    case "branch":
+      return <div className="entry entry-branch">{entry.label}</div>;
+    case "error":
+      return (
+        <div className="entry entry-error">
+          {entry.label ? <b>{entry.label}: </b> : null}
+          {entry.text}
+        </div>
+      );
+    case "info":
+      return (
+        <div className="entry entry-info">
+          {entry.label ? <div className="entry-label">{entry.label}</div> : null}
+          {entry.text ? <Markdown text={entry.text} className="small" /> : null}
+        </div>
+      );
+    case "note":
+    default:
+      return (
+        <div className="entry entry-note-block">
+          {entry.label ? <div className="entry-label">{entry.label}</div> : null}
+          {entry.text ? <Markdown text={entry.text} className="small" /> : null}
+        </div>
+      );
+  }
+}
+
+export function RollCardView({ card, compact, onClose }: { card: RollCard; compact?: boolean; onClose?: () => void }) {
+  const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
+  const entries = compact && rolled.length ? rolled : card.entries;
+  return (
+    <article className={`roll-card ${compact ? "compact" : ""}`} style={{ borderColor: card.player.color }}>
+      <header className="roll-card-head">
+        <div>
+          <div className="roll-card-title">{card.title}</div>
+          <div className="roll-card-sub">
+            {card.character.name}
+            {card.subtitle ? ` · ${card.subtitle}` : ""}
+            {card.player.name && card.player.name !== card.character.name ? <span className="muted"> · {card.player.name}</span> : null}
+          </div>
+        </div>
+        <div className="roll-card-meta">
+          {card.visibility !== "public" ? (
+            <span className="vis-badge" title={card.visibility === "gm" ? "Shown to the GM only" : "Only you can see this"}>
+              <Icon name={card.visibility === "gm" ? "gm" : "private"} size={14} />
+            </span>
+          ) : null}
+          {card.physical ? (
+            <span className="vis-badge" title="Rolled with 3D dice">
+              <Icon name="d20" size={14} />
+            </span>
+          ) : null}
+          <span className="muted small">{timeAgo(card.time)}</span>
+          {onClose ? (
+            <button type="button" className="icon-btn small" aria-label="Dismiss" onClick={onClose}>
+              <Icon name="close" size={14} />
+            </button>
+          ) : null}
+        </div>
+      </header>
+      <div className="roll-card-body">
+        {entries.length ? entries.map((e, i) => <EntryView key={i} entry={e} />) : <div className="muted small">Used {card.title}.</div>}
+      </div>
+    </article>
+  );
+}

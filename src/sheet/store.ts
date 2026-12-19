@@ -1,0 +1,554 @@
+/**
+ * Holds one character: DiceCloud data (cached, fetched, optionally live),
+ * the session state tracked in Owlbear, and the logic that applies changes
+ * locally and, when logged in with edit rights, back to DiceCloud.
+ */
+import { DiceCloudError, fetchCreature } from "../dicecloud/api";
+import { getLive } from "../dicecloud/live";
+import { normalizeCharacter, propTitle } from "../dicecloud/normalize";
+import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
+import type { StateChange } from "../engine/executor";
+import type { PropView } from "../engine/scope";
+import {
+  Account,
+  Settings,
+  loadAccount,
+  loadSettings,
+  loadSnapshot,
+  onStorageKey,
+  readJSON,
+  saveSnapshot,
+  writeJSON,
+} from "../storage";
+import { Sheet, buildSheet } from "./model";
+import {
+  LocalState,
+  computeAttributeDamage,
+  distributeHealth,
+  emptyState,
+  makeView,
+  reconcileState,
+  serverDamage,
+  serverQuantity,
+  serverUsesUsed,
+} from "./state";
+
+export type LiveStatus = "off" | "connecting" | "live" | "unavailable";
+
+export interface StoreStatus {
+  loading: boolean;
+  /** Error loading the character at all. */
+  error?: string;
+  /** Error refreshing (we still have cached data). */
+  refreshError?: string;
+  live: LiveStatus;
+  pendingWrites: number;
+  syncError?: string;
+  lastFetched?: number;
+}
+
+export interface Vitals {
+  hp?: number;
+  maxHp?: number;
+  tempHp?: number;
+  ac?: number;
+}
+
+type Listener = () => void;
+
+export class CharacterStore {
+  char?: CharacterData;
+  state: LocalState;
+  status: StoreStatus = { loading: true, live: "off", pendingWrites: 0 };
+  private settings: Settings;
+  private account?: Account;
+  private listeners = new Set<Listener>();
+  private version = 0;
+  private cached?: { version: number; view: PropView; sheet?: Sheet };
+  private pending = new Map<string, number>();
+  private stopLive?: () => void;
+  private stopStorage?: () => void;
+  private refreshTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
+
+  constructor(
+    public readonly id: string,
+    opts: { editable?: boolean; settings?: Settings; account?: Account } = {},
+  ) {
+    this.editable = opts.editable ?? true;
+    this.settings = opts.settings ?? loadSettings();
+    this.account = opts.account ?? loadAccount();
+    this.state = { ...emptyState(), ...readJSON<Partial<LocalState>>(`state.${id}`, {}) };
+    this.stopStorage = onStorageKey(`state.${id}`, () => {
+      this.state = { ...emptyState(), ...readJSON<Partial<LocalState>>(`state.${id}`, {}) };
+      this.bump();
+    });
+  }
+
+  /** Whether HP/resources can be tracked (false for sheets viewed from someone else's token). */
+  readonly editable: boolean;
+
+  // -------------------------------------------------------------------------
+  // Subscription (React useSyncExternalStore)
+  // -------------------------------------------------------------------------
+
+  subscribe = (listener: Listener) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getVersion = () => this.version;
+
+  private bump() {
+    this.version += 1;
+    this.listeners.forEach((l) => l());
+  }
+
+  private setStatus(patch: Partial<StoreStatus>) {
+    this.status = { ...this.status, ...patch };
+    this.bump();
+  }
+
+  get view(): PropView {
+    if (!this.cached || this.cached.version !== this.version) {
+      this.cached = { version: this.version, view: makeView(this.state) };
+    }
+    return this.cached.view;
+  }
+
+  get sheet(): Sheet | undefined {
+    if (!this.char) return undefined;
+    const view = this.view;
+    if (!this.cached!.sheet) this.cached!.sheet = buildSheet(this.char, view);
+    return this.cached!.sheet;
+  }
+
+  /** Effective version of a property (with tracked changes applied). */
+  prop(id: string): DCProp | undefined {
+    const p = this.char?.byId.get(id);
+    return p ? this.view(p) : undefined;
+  }
+
+  updateSettings(settings: Settings) {
+    this.settings = settings;
+    this.bump();
+  }
+
+  updateAccount(account: Account | undefined) {
+    this.account = account;
+    this.bump();
+  }
+
+  get canWrite(): boolean {
+    if (!this.editable || !this.settings.writeBack || !this.account || !this.char) return false;
+    const c = this.char.creature;
+    return c.owner === this.account.userId || (c.writers ?? []).includes(this.account.userId);
+  }
+
+  get loggedIn(): boolean {
+    return !!this.account;
+  }
+
+  // -------------------------------------------------------------------------
+  // Loading
+  // -------------------------------------------------------------------------
+
+  async load(opts: { live?: boolean } = {}) {
+    const snap = await loadSnapshot(this.id);
+    if (snap && !this.char) {
+      try {
+        this.setData(snap.data, snap.fetchedAt);
+      } catch (err) {
+        console.warn("Cached character couldn't be read", err);
+      }
+    }
+    await this.refresh();
+    if (opts.live && !this.disposed) void this.startLive();
+  }
+
+  private setData(data: ApiCreatureResponse, fetchedAt: number) {
+    const char = normalizeCharacter(data, { creatureId: this.id, fetchedAt });
+    this.char = char;
+    this.reconcile();
+    this.status = { ...this.status, loading: false, error: undefined, lastFetched: fetchedAt };
+    this.bump();
+  }
+
+  /** Fetch fresh data over REST. */
+  async refresh() {
+    try {
+      const data = await fetchCreature(this.id, { token: this.account?.token, url: this.settings.dicecloudUrl });
+      if (this.disposed) return;
+      const now = Date.now();
+      this.setData(data, now);
+      void saveSnapshot(this.id, data, now);
+      this.setStatus({ refreshError: undefined });
+    } catch (err) {
+      const message = err instanceof DiceCloudError ? err.message : (err as Error)?.message || String(err);
+      if (this.char) this.setStatus({ loading: false, refreshError: message });
+      else this.setStatus({ loading: false, error: message });
+    }
+  }
+
+  private scheduleRefresh(delay = 1500) {
+    if (this.status.live === "live") return;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      void this.refresh();
+    }, delay);
+  }
+
+  async startLive() {
+    if (this.stopLive || this.disposed) return;
+    this.setStatus({ live: "connecting" });
+    try {
+      const live = getLive(this.settings.dicecloudUrl);
+      this.stopLive = await live.watch(
+        this.id,
+        (data) => {
+          if (this.disposed) return;
+          const now = Date.now();
+          this.setData(data, now);
+          void saveSnapshot(this.id, data, now);
+          if (this.status.live !== "live") this.setStatus({ live: "live" });
+        },
+        { token: this.account?.token },
+      );
+      if (this.status.live === "connecting") this.setStatus({ live: "live" });
+    } catch (err) {
+      console.warn("DiceCloud live updates unavailable", err);
+      this.stopLive = undefined;
+      this.setStatus({ live: "unavailable" });
+    }
+  }
+
+  stopLiveUpdates() {
+    this.stopLive?.();
+    this.stopLive = undefined;
+    this.setStatus({ live: "off" });
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.stopLive?.();
+    this.stopStorage?.();
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.listeners.clear();
+  }
+
+  // -------------------------------------------------------------------------
+  // Local state
+  // -------------------------------------------------------------------------
+
+  private saveState() {
+    this.cached = undefined;
+    this.state = { ...this.state, updatedAt: Date.now() };
+    writeJSON(`state.${this.id}`, this.state);
+    this.bump();
+  }
+
+  /** Drop local overrides DiceCloud has caught up with (unless a write is still in flight). */
+  private reconcile() {
+    if (!this.char) return;
+    const reconciled = reconcileState(this.state, this.char);
+    // Keep overrides that still have writes in flight
+    for (const [id, count] of this.pending) {
+      if (count <= 0) continue;
+      if (this.state.attrDamage[id]) reconciled.attrDamage[id] = this.state.attrDamage[id];
+      if (this.state.usesUsed[id]) reconciled.usesUsed[id] = this.state.usesUsed[id];
+      if (this.state.itemQty[id]) reconciled.itemQty[id] = this.state.itemQty[id];
+    }
+    const changed =
+      JSON.stringify(reconciled.attrDamage) !== JSON.stringify(this.state.attrDamage) ||
+      JSON.stringify(reconciled.usesUsed) !== JSON.stringify(this.state.usesUsed) ||
+      JSON.stringify(reconciled.itemQty) !== JSON.stringify(this.state.itemQty);
+    if (changed) {
+      this.state = reconciled;
+      writeJSON(`state.${this.id}`, this.state);
+    }
+  }
+
+  private setAttrDamage(prop: DCProp, damage: number) {
+    const existing = this.state.attrDamage[prop._id];
+    const base = existing?.base ?? serverDamage(this.char!.byId.get(prop._id) ?? prop);
+    this.state = { ...this.state, attrDamage: { ...this.state.attrDamage, [prop._id]: { value: damage, base } } };
+    this.cached = undefined;
+  }
+
+  private setUsesUsed(prop: DCProp, usesUsed: number) {
+    const existing = this.state.usesUsed[prop._id];
+    const base = existing?.base ?? serverUsesUsed(this.char!.byId.get(prop._id) ?? prop);
+    this.state = { ...this.state, usesUsed: { ...this.state.usesUsed, [prop._id]: { value: usesUsed, base } } };
+    this.cached = undefined;
+  }
+
+  private setItemQty(prop: DCProp, quantity: number) {
+    const existing = this.state.itemQty[prop._id];
+    const base = existing?.base ?? serverQuantity(this.char!.byId.get(prop._id) ?? prop);
+    this.state = { ...this.state, itemQty: { ...this.state.itemQty, [prop._id]: { value: quantity, base } } };
+    this.cached = undefined;
+  }
+
+  // -------------------------------------------------------------------------
+  // Writing back to DiceCloud
+  // -------------------------------------------------------------------------
+
+  private write(propIds: string[], label: string, fn: () => Promise<void>) {
+    if (!this.canWrite) return;
+    for (const id of propIds) this.pending.set(id, (this.pending.get(id) ?? 0) + 1);
+    this.setStatus({ pendingWrites: this.status.pendingWrites + 1 });
+    fn()
+      .then(() => {
+        if (this.status.syncError) this.setStatus({ syncError: undefined });
+      })
+      .catch((err) => {
+        console.warn(`DiceCloud write failed (${label})`, err);
+        this.setStatus({
+          syncError: `Couldn't save ${label} to DiceCloud (${(err as Error)?.message || err}). The change is kept in Owlbear.`,
+        });
+      })
+      .finally(() => {
+        for (const id of propIds) {
+          const n = (this.pending.get(id) ?? 1) - 1;
+          if (n <= 0) this.pending.delete(id);
+          else this.pending.set(id, n);
+        }
+        this.setStatus({ pendingWrites: Math.max(0, this.status.pendingWrites - 1) });
+        this.scheduleRefresh();
+      });
+  }
+
+  private get token() {
+    return this.account?.token ?? "";
+  }
+
+  private live() {
+    return getLive(this.settings.dicecloudUrl);
+  }
+
+  // -------------------------------------------------------------------------
+  // Changes
+  // -------------------------------------------------------------------------
+
+  /** Apply the state changes produced by rolling an action or check. */
+  apply(changes: StateChange[]) {
+    if (!this.char || !this.editable || !changes.length) return;
+    for (const change of changes) {
+      switch (change.kind) {
+        case "attribute":
+          this.changeAttribute(change.propId, change.operation, change.value, change.title, false);
+          break;
+        case "uses": {
+          const prop = this.prop(change.propId);
+          if (prop) this.setUses(prop, (Number(prop.usesUsed) || 0) + change.delta, false);
+          break;
+        }
+        case "itemQuantity": {
+          const prop = this.prop(change.propId);
+          if (prop) this.setQuantity(prop, (Number(prop.quantity) || 0) + change.delta, false);
+          break;
+        }
+        case "health":
+          this.changeHealth(change.amount, false);
+          break;
+        case "applyProp": {
+          const prop = this.char.byId.get(change.propId);
+          if (prop) this.write([prop._id], change.title, () => this.live().applyProperty(this.id, prop, this.token));
+          break;
+        }
+        case "event":
+          this.rest(change.eventName, false);
+          break;
+      }
+    }
+    this.saveState();
+  }
+
+  /** Damage (positive), restore (negative) or set an attribute. */
+  changeAttribute(propId: string, operation: "increment" | "set", value: number, title?: string, save = true) {
+    if (!this.char || !this.editable) return;
+    const prop = this.prop(propId);
+    if (!prop) return;
+    const result = computeAttributeDamage(prop, operation, value);
+    if (!result) return;
+    if (operation === "increment" && result.applied === 0) return;
+    this.setAttrDamage(prop, result.damage);
+    const server = this.char.byId.get(propId)!;
+    if (operation === "increment") {
+      this.write([propId], title || propTitle(prop), () =>
+        this.live().damageAttribute(this.id, server, "increment", result.applied, this.token, title),
+      );
+    } else {
+      this.write([propId], title || propTitle(prop), () =>
+        this.live().damageAttribute(this.id, server, "set", result.value, this.token, title),
+      );
+    }
+    if (save) this.saveState();
+  }
+
+  /** Damage (positive) or heal (negative) through the health bars, temp HP first. */
+  changeHealth(amount: number, save = true) {
+    if (!this.char || !this.editable || !amount) return;
+    const parts = distributeHealth(this.char, this.view, amount);
+    for (const part of parts) {
+      this.changeAttribute(part.propId, "increment", part.increment, amount > 0 ? "Damage" : "Healing", false);
+      // later parts must see this part's result
+      this.cached = undefined;
+    }
+    if (amount < 0 && this.state.deathSaves.successes + this.state.deathSaves.failures > 0) {
+      this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
+    }
+    if (save) this.saveState();
+  }
+
+  /** Set an attribute's current value directly. */
+  setAttributeValue(propId: string, value: number) {
+    this.changeAttribute(propId, "set", value);
+  }
+
+  setUses(prop: DCProp, usesUsed: number, save = true) {
+    if (!this.char || !this.editable) return;
+    const uses = Number(prop.uses?.value);
+    const clamped = Math.max(0, Number.isFinite(uses) ? Math.min(usesUsed, uses) : usesUsed);
+    this.setUsesUsed(prop, clamped);
+    this.write([prop._id], `${propTitle(prop)} uses`, () =>
+      this.live().updateProperty(prop._id, ["usesUsed"], clamped, this.token),
+    );
+    if (save) this.saveState();
+  }
+
+  setQuantity(prop: DCProp, quantity: number, save = true) {
+    if (!this.char || !this.editable) return;
+    const q = Math.max(0, Math.round(quantity));
+    this.setItemQty(prop, q);
+    this.write([prop._id], `${propTitle(prop)} quantity`, () => this.live().setQuantity(prop._id, q, this.token));
+    if (save) this.saveState();
+  }
+
+  /** Short rest, long rest, or a custom event: reset everything tied to it. */
+  rest(eventName: string, save = true) {
+    if (!this.char || !this.editable) return;
+    const char = this.char;
+    const matches = (reset: string | undefined) =>
+      eventName === "longRest" ? reset === "longRest" || reset === "shortRest" : reset === eventName;
+
+    // Hit dice to recover on a long rest, computed before anything changes
+    let hitDiceTargets: { prop: DCProp; value: number }[] = [];
+    if (eventName === "longRest") hitDiceTargets = this.hitDiceRecovery();
+
+    for (const raw of char.props) {
+      const prop = this.view(raw);
+      if (prop.type === "attribute" && matches(prop.reset) && (Number(prop.damage) || 0) !== 0) {
+        this.setAttrDamage(prop, 0);
+      } else if ((prop.type === "action" || prop.type === "spell") && matches(prop.reset) && (Number(prop.usesUsed) || 0) !== 0) {
+        this.setUsesUsed(prop, 0);
+      }
+    }
+    for (const { prop, value } of hitDiceTargets) {
+      const total = Number(prop.total) || 0;
+      this.setAttrDamage(prop, total - value);
+    }
+    if (eventName === "longRest") this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
+
+    if (this.canWrite) {
+      const affected = char.props.filter((p) => matches(p.reset)).map((p) => p._id);
+      const hd = hitDiceTargets;
+      this.write([...affected, ...hd.map((h) => h.prop._id)], eventName === "longRest" ? "the long rest" : eventName === "shortRest" ? "the short rest" : eventName, async () => {
+        await this.live().reset(this.id, eventName, this.token);
+        // DiceCloud's reset doesn't reliably restore hit dice; set them explicitly (idempotent)
+        for (const { prop, value } of hd) {
+          await this.live().damageAttribute(this.id, char.byId.get(prop._id)!, "set", value, this.token, "Long rest");
+        }
+      });
+    }
+    if (save) this.saveState();
+  }
+
+  /** On a long rest regain half your total hit dice (at least one), biggest dice first. */
+  private hitDiceRecovery(): { prop: DCProp; value: number }[] {
+    const sheet = this.sheet;
+    if (!sheet) return [];
+    const dice = sheet.hitDice.filter((d) => d.reset !== "longRest" && d.reset !== "shortRest").sort((a, b) => {
+      const size = (p: DCProp) => Number(String(p.hitDiceSize || "d0").replace(/^d/, "")) || 0;
+      return size(b) - size(a);
+    });
+    const totalHd = sheet.hitDice.reduce((sum, d) => sum + (Number(d.total) || 0), 0);
+    const multiplier = Number(this.char?.creature.settings?.hitDiceResetMultiplier) || 0.5;
+    let recoverable = Math.max(Math.floor(totalHd * multiplier), 1);
+    const out: { prop: DCProp; value: number }[] = [];
+    for (const d of dice) {
+      if (recoverable <= 0) break;
+      const damage = Number(d.damage) || 0;
+      const amount = Math.min(recoverable, damage);
+      if (amount <= 0) continue;
+      recoverable -= amount;
+      out.push({ prop: d, value: (Number(d.value) || 0) + amount });
+    }
+    return out;
+  }
+
+  flipToggle(prop: DCProp) {
+    if (!this.canWrite) return;
+    this.write([prop._id], propTitle(prop), () => this.live().flipToggle(prop._id, this.token));
+  }
+
+  /** End a buff (or remove any property) in DiceCloud. */
+  removeBuff(prop: DCProp) {
+    if (!this.canWrite) return;
+    this.write([prop._id], propTitle(prop), () => this.live().removeProperty(prop._id, this.token));
+  }
+
+  setAttuned(prop: DCProp, attuned: boolean) {
+    if (!this.canWrite) return;
+    this.write([prop._id], propTitle(prop), () => this.live().updateProperty(prop._id, ["attuned"], attuned, this.token));
+  }
+
+  equip(prop: DCProp, equipped: boolean) {
+    if (!this.canWrite) return;
+    this.write([prop._id], propTitle(prop), () => this.live().equip(prop._id, equipped, this.token));
+  }
+
+  // -------------------------------------------------------------------------
+  // Death saves (tracked in Owlbear only)
+  // -------------------------------------------------------------------------
+
+  setDeathSaves(successes: number, failures: number) {
+    if (!this.editable) return;
+    this.state = {
+      ...this.state,
+      deathSaves: { successes: Math.max(0, Math.min(3, successes)), failures: Math.max(0, Math.min(3, failures)) },
+    };
+    this.saveState();
+  }
+
+  /** Throw away everything tracked in Owlbear and show DiceCloud's values. */
+  clearLocalChanges() {
+    this.state = { ...emptyState(), deathSaves: this.state.deathSaves };
+    this.saveState();
+  }
+
+  vitals(): Vitals {
+    const sheet = this.sheet;
+    if (!sheet) return {};
+    return {
+      hp: sheet.hp ? Number(sheet.hp.value) || 0 : undefined,
+      maxHp: sheet.hp ? Number(sheet.hp.total) || 0 : undefined,
+      tempHp: sheet.tempHp ? Number(sheet.tempHp.value) || 0 : undefined,
+      ac: sheet.ac,
+    };
+  }
+
+  /** Set HP and temp HP to absolute values (used when a token's HP is edited). */
+  setVitals(v: { hp?: number; tempHp?: number }) {
+    const sheet = this.sheet;
+    if (!sheet || !this.editable) return;
+    if (v.hp !== undefined && sheet.hp && v.hp !== Number(sheet.hp.value)) {
+      this.changeAttribute(sheet.hp._id, "set", v.hp, "Hit points", false);
+    }
+    if (v.tempHp !== undefined && sheet.tempHp && v.tempHp !== Number(sheet.tempHp.value)) {
+      this.changeAttribute(sheet.tempHp._id, "set", v.tempHp, "Temporary hit points", false);
+    }
+    this.saveState();
+  }
+}

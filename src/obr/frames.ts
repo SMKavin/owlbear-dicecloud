@@ -1,0 +1,36 @@
+/**
+ * Messages between this extension's own frames (the sheet popover/modal and
+ * the background page). They share an origin, so a BroadcastChannel works.
+ */
+import { FRAME_CHANNEL } from "./ids";
+
+export type FrameMessage =
+  | { type: "vitals"; characterId: string; name: string; hp?: number; maxHp?: number; tempHp?: number; ac?: number }
+  | { type: "initiative"; characterId: string; total: number }
+  | { type: "linked"; itemId: string; characterId: string };
+
+let channel: BroadcastChannel | undefined;
+
+function getChannel(): BroadcastChannel | undefined {
+  if (typeof BroadcastChannel === "undefined") return undefined;
+  if (!channel) channel = new BroadcastChannel(FRAME_CHANNEL);
+  return channel;
+}
+
+export function postFrameMessage(message: FrameMessage) {
+  try {
+    getChannel()?.postMessage(message);
+  } catch (err) {
+    console.warn("Couldn't message the background page", err);
+  }
+}
+
+export function onFrameMessage(listener: (message: FrameMessage) => void): () => void {
+  const ch = getChannel();
+  if (!ch) return () => undefined;
+  const handler = (e: MessageEvent) => {
+    if (e.data && typeof e.data === "object" && typeof e.data.type === "string") listener(e.data as FrameMessage);
+  };
+  ch.addEventListener("message", handler);
+  return () => ch.removeEventListener("message", handler);
+}

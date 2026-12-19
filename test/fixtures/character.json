@@ -1,0 +1,2072 @@
+{
+ "meta": {
+  "schemaVersion": 3
+ },
+ "creatures": [
+  {
+   "_id": "TestCreature12345",
+   "name": "Thorin Testbeard",
+   "alignment": "Lawful Good",
+   "gender": "Male",
+   "owner": "ownerUserIdxxxxxx",
+   "writers": [],
+   "readers": [],
+   "public": true,
+   "settings": {
+    "hitDiceResetMultiplier": 0.5
+   },
+   "denormalizedStats": {
+    "xp": 6500
+   },
+   "color": "#8e44ad"
+  }
+ ],
+ "creatureProperties": [
+  {
+   "_id": "p0001xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 1,
+   "right": 2,
+   "name": "Strength",
+   "variableName": "strength",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "16"
+   },
+   "total": 16,
+   "value": 16,
+   "modifier": 3
+  },
+  {
+   "_id": "p0002xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 3,
+   "right": 4,
+   "name": "Dexterity",
+   "variableName": "dexterity",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "14"
+   },
+   "total": 14,
+   "value": 14,
+   "modifier": 2
+  },
+  {
+   "_id": "p0003xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 5,
+   "right": 6,
+   "name": "Constitution",
+   "variableName": "constitution",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "14"
+   },
+   "total": 14,
+   "value": 14,
+   "modifier": 2
+  },
+  {
+   "_id": "p0004xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 7,
+   "right": 8,
+   "name": "Intelligence",
+   "variableName": "intelligence",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "12"
+   },
+   "total": 12,
+   "value": 12,
+   "modifier": 1
+  },
+  {
+   "_id": "p0005xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 9,
+   "right": 10,
+   "name": "Wisdom",
+   "variableName": "wisdom",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "10"
+   },
+   "total": 10,
+   "value": 10,
+   "modifier": 0
+  },
+  {
+   "_id": "p0006xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 11,
+   "right": 12,
+   "name": "Charisma",
+   "variableName": "charisma",
+   "attributeType": "ability",
+   "baseValue": {
+    "calculation": "8"
+   },
+   "total": 8,
+   "value": 8,
+   "modifier": -1
+  },
+  {
+   "_id": "p0007xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 13,
+   "right": 14,
+   "name": "Hit Points",
+   "variableName": "hitPoints",
+   "attributeType": "healthBar",
+   "baseValue": {
+    "calculation": "44"
+   },
+   "total": 44,
+   "damage": 10,
+   "value": 34,
+   "reset": "longRest",
+   "healthBarDamageOrder": 1
+  },
+  {
+   "_id": "p0008xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 15,
+   "right": 16,
+   "name": "Temporary Hit Points",
+   "variableName": "tempHP",
+   "attributeType": "healthBar",
+   "baseValue": {
+    "calculation": "0"
+   },
+   "total": 0,
+   "damage": -5,
+   "value": 5,
+   "ignoreUpperLimit": true,
+   "healthBarNoHealing": true,
+   "healthBarDamageOrder": 0
+  },
+  {
+   "_id": "p0009xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 17,
+   "right": 18,
+   "name": "Armor Class",
+   "variableName": "armor",
+   "attributeType": "stat",
+   "baseValue": {
+    "calculation": "18"
+   },
+   "total": 18,
+   "value": 18
+  },
+  {
+   "_id": "p0010xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 19,
+   "right": 20,
+   "name": "Speed",
+   "variableName": "speed",
+   "attributeType": "stat",
+   "baseValue": {
+    "calculation": "30"
+   },
+   "total": 30,
+   "value": 30
+  },
+  {
+   "_id": "p0011xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 21,
+   "right": 22,
+   "name": "Proficiency Bonus",
+   "variableName": "proficiencyBonus",
+   "attributeType": "modifier",
+   "baseValue": {
+    "calculation": "3"
+   },
+   "total": 3,
+   "value": 3
+  },
+  {
+   "_id": "p0012xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 23,
+   "right": 24,
+   "name": "Initiative",
+   "variableName": "initiative",
+   "attributeType": "modifier",
+   "baseValue": {
+    "calculation": "dexterity.modifier"
+   },
+   "total": 2,
+   "value": 2
+  },
+  {
+   "_id": "p0013xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 25,
+   "right": 26,
+   "name": "Hit Dice",
+   "variableName": "d10HitDice",
+   "attributeType": "hitDice",
+   "hitDiceSize": "d10",
+   "baseValue": {
+    "calculation": "5"
+   },
+   "total": 5,
+   "damage": 3,
+   "value": 2,
+   "constitutionMod": 2
+  },
+  {
+   "_id": "p0014xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 27,
+   "right": 28,
+   "name": "Superiority Dice",
+   "variableName": "superiorityDice",
+   "attributeType": "resource",
+   "baseValue": {
+    "calculation": "4"
+   },
+   "total": 4,
+   "damage": 1,
+   "value": 3,
+   "reset": "shortRest"
+  },
+  {
+   "_id": "p0015xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 29,
+   "right": 30,
+   "name": "1st Level Spell Slots",
+   "variableName": "slotLevel1",
+   "attributeType": "spellSlot",
+   "spellSlotLevel": {
+    "calculation": "1",
+    "value": 1
+   },
+   "baseValue": {
+    "calculation": "3"
+   },
+   "total": 3,
+   "damage": 1,
+   "value": 2,
+   "reset": "longRest"
+  },
+  {
+   "_id": "p0016xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 31,
+   "right": 32,
+   "name": "2nd Level Spell Slots",
+   "variableName": "slotLevel2",
+   "attributeType": "spellSlot",
+   "spellSlotLevel": {
+    "calculation": "2",
+    "value": 2
+   },
+   "baseValue": {
+    "calculation": "1"
+   },
+   "total": 1,
+   "value": 1,
+   "reset": "longRest"
+  },
+  {
+   "_id": "p0017xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 33,
+   "right": 34,
+   "name": "3rd Level Spell Slots",
+   "variableName": "slotLevel3",
+   "attributeType": "spellSlot",
+   "spellSlotLevel": {
+    "calculation": "3",
+    "value": 3
+   },
+   "baseValue": {
+    "calculation": "0"
+   },
+   "total": 0,
+   "value": 0,
+   "hideWhenTotalZero": true,
+   "reset": "longRest"
+  },
+  {
+   "_id": "p0018xxxxxxxxxxx",
+   "type": "attribute",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 35,
+   "right": 36,
+   "name": "Carry Capacity",
+   "variableName": "carryCapacity",
+   "attributeType": "utility",
+   "baseValue": {
+    "calculation": "strength.value * 15"
+   },
+   "total": 240,
+   "value": 240
+  },
+  {
+   "_id": "p0019xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 37,
+   "right": 38,
+   "name": "Strength Save",
+   "variableName": "strengthSave",
+   "ability": "strength",
+   "skillType": "save",
+   "proficiency": 1,
+   "value": 6,
+   "abilityMod": 3
+  },
+  {
+   "_id": "p0020xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 39,
+   "right": 40,
+   "name": "Dexterity Save",
+   "variableName": "dexteritySave",
+   "ability": "dexterity",
+   "skillType": "save",
+   "proficiency": 0,
+   "value": 2,
+   "abilityMod": 2
+  },
+  {
+   "_id": "p0021xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 41,
+   "right": 42,
+   "name": "Constitution Save",
+   "variableName": "constitutionSave",
+   "ability": "constitution",
+   "skillType": "save",
+   "proficiency": 1,
+   "value": 5,
+   "abilityMod": 2
+  },
+  {
+   "_id": "p0022xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 43,
+   "right": 44,
+   "name": "Intelligence Save",
+   "variableName": "intelligenceSave",
+   "ability": "intelligence",
+   "skillType": "save",
+   "proficiency": 0,
+   "value": 1,
+   "abilityMod": 1
+  },
+  {
+   "_id": "p0023xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 45,
+   "right": 46,
+   "name": "Wisdom Save",
+   "variableName": "wisdomSave",
+   "ability": "wisdom",
+   "skillType": "save",
+   "proficiency": 0,
+   "value": 0,
+   "abilityMod": 0
+  },
+  {
+   "_id": "p0024xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 47,
+   "right": 48,
+   "name": "Charisma Save",
+   "variableName": "charismaSave",
+   "ability": "charisma",
+   "skillType": "save",
+   "proficiency": 0,
+   "value": -1,
+   "abilityMod": -1
+  },
+  {
+   "_id": "p0025xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 49,
+   "right": 50,
+   "name": "Athletics",
+   "variableName": "athletics",
+   "ability": "strength",
+   "skillType": "skill",
+   "proficiency": 1,
+   "value": 6,
+   "abilityMod": 3
+  },
+  {
+   "_id": "p0026xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 51,
+   "right": 52,
+   "name": "Acrobatics",
+   "variableName": "acrobatics",
+   "ability": "dexterity",
+   "skillType": "skill",
+   "proficiency": 0,
+   "value": 2,
+   "abilityMod": 2
+  },
+  {
+   "_id": "p0027xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 53,
+   "right": 54,
+   "name": "Perception",
+   "variableName": "perception",
+   "ability": "wisdom",
+   "skillType": "skill",
+   "proficiency": 1,
+   "value": 3,
+   "abilityMod": 0
+  },
+  {
+   "_id": "p0028xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 55,
+   "right": 56,
+   "name": "Stealth",
+   "variableName": "stealth",
+   "ability": "dexterity",
+   "skillType": "skill",
+   "proficiency": 2,
+   "value": 8,
+   "abilityMod": 2,
+   "advantage": -1
+  },
+  {
+   "_id": "p0029xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 57,
+   "right": 58,
+   "name": "Arcana",
+   "variableName": "arcana",
+   "ability": "intelligence",
+   "skillType": "skill",
+   "proficiency": 0.5,
+   "value": 3,
+   "abilityMod": 1
+  },
+  {
+   "_id": "p0030xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 59,
+   "right": 60,
+   "name": "Common",
+   "variableName": "common",
+   "skillType": "language",
+   "proficiency": 1,
+   "value": 3,
+   "abilityMod": 0
+  },
+  {
+   "_id": "p0031xxxxxxxxxxx",
+   "type": "skill",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 61,
+   "right": 62,
+   "name": "Smith's Tools",
+   "variableName": "smithsTools",
+   "ability": "strength",
+   "skillType": "tool",
+   "proficiency": 1,
+   "value": 6,
+   "abilityMod": 3
+  },
+  {
+   "_id": "p0032xxxxxxxxxxx",
+   "type": "class",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 63,
+   "right": 64,
+   "name": "Fighter",
+   "variableName": "fighter",
+   "level": 3
+  },
+  {
+   "_id": "p0033xxxxxxxxxxx",
+   "type": "class",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 65,
+   "right": 66,
+   "name": "Wizard",
+   "variableName": "wizard",
+   "level": 2
+  },
+  {
+   "_id": "p0034xxxxxxxxxxx",
+   "type": "folder",
+   "tags": [
+    "race"
+   ],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 67,
+   "right": 70,
+   "name": "Hill Dwarf"
+  },
+  {
+   "_id": "p0035xxxxxxxxxxx",
+   "type": "feature",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 68,
+   "right": 69,
+   "name": "Darkvision",
+   "summary": {
+    "text": "You can see in dim light within 60 feet.",
+    "value": "You can see in dim light within 60 feet."
+   },
+   "parentId": "p0034xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0036xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 71,
+   "right": 74,
+   "name": "Longsword",
+   "actionType": "attack",
+   "target": "singleTarget",
+   "attackRoll": {
+    "calculation": "strength.modifier + proficiencyBonus",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "accessor",
+      "name": "strength",
+      "path": [
+       "modifier"
+      ]
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "proficiencyBonus"
+     },
+     "operator": "+"
+    },
+    "effectIds": [
+     "p0072xxxxxxxxxxx"
+    ],
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 7
+    },
+    "value": 7
+   },
+   "summary": {
+    "text": "Melee weapon attack, reach 5 ft.",
+    "value": "Melee weapon attack, reach 5 ft."
+   },
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   }
+  },
+  {
+   "_id": "p0037xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 72,
+   "right": 73,
+   "amount": {
+    "calculation": "1d8 + strength.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      }
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "strength",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      }
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 3
+     },
+     "operator": "+"
+    },
+    "value": "d8 + 3"
+   },
+   "damageType": "slashing",
+   "target": "target",
+   "parentId": "p0036xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0038xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 75,
+   "right": 78,
+   "name": "Second Wind",
+   "actionType": "bonus",
+   "target": "self",
+   "uses": {
+    "calculation": "1",
+    "parseNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 1
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 1
+    },
+    "value": 1
+   },
+   "usesUsed": 0,
+   "usesLeft": 1,
+   "reset": "shortRest",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   }
+  },
+  {
+   "_id": "p0039xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 76,
+   "right": 77,
+   "amount": {
+    "calculation": "1d10 + level",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 10
+      }
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "level"
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 10
+      }
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 5
+     },
+     "operator": "+"
+    },
+    "value": "d10 + 5"
+   },
+   "damageType": "healing",
+   "target": "target",
+   "parentId": "p0038xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0040xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 79,
+   "right": 86,
+   "name": "Trip Attack",
+   "actionType": "free",
+   "target": "singleTarget",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": [
+     {
+      "_id": "ac1xxxxxxxxxxxxxx",
+      "variableName": "superiorityDice",
+      "quantity": {
+       "calculation": "1",
+       "parseNode": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 1
+       },
+       "valueNode": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 1
+       },
+       "value": 1
+      },
+      "statName": "Superiority Dice"
+     }
+    ]
+   }
+  },
+  {
+   "_id": "p0041xxxxxxxxxxx",
+   "type": "roll",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 80,
+   "right": 81,
+   "name": "Superiority die",
+   "variableName": "supDie",
+   "roll": {
+    "calculation": "1d8",
+    "parseNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 1
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 8
+     }
+    },
+    "valueNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 1
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 8
+     }
+    },
+    "value": "d8"
+   },
+   "parentId": "p0040xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0042xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 82,
+   "right": 83,
+   "amount": {
+    "calculation": "supDie",
+    "parseNode": {
+     "parseType": "accessor",
+     "name": "supDie"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 0,
+     "isUndefined": true
+    },
+    "value": 0
+   },
+   "damageType": "extra",
+   "target": "target",
+   "parentId": "p0040xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0043xxxxxxxxxxx",
+   "type": "savingThrow",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 84,
+   "right": 85,
+   "name": "Strength save",
+   "stat": "strengthSave",
+   "dc": {
+    "calculation": "8 + proficiencyBonus + strength.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "operator",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      },
+      "right": {
+       "parseType": "accessor",
+       "name": "proficiencyBonus"
+      },
+      "operator": "+"
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "strength",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 14
+    },
+    "value": 14
+   },
+   "target": "target",
+   "parentId": "p0040xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0044xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 87,
+   "right": 94,
+   "name": "Maneuver",
+   "actionType": "action",
+   "target": "singleTarget",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   }
+  },
+  {
+   "_id": "p0045xxxxxxxxxxx",
+   "type": "branch",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 88,
+   "right": 93,
+   "branchType": "choice",
+   "text": "Which maneuver?",
+   "parentId": "p0044xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0046xxxxxxxxxxx",
+   "type": "note",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 89,
+   "right": 90,
+   "name": "Push",
+   "summary": {
+    "text": "Push the target 15 feet away.",
+    "value": "Push the target 15 feet away."
+   },
+   "parentId": "p0045xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0047xxxxxxxxxxx",
+   "type": "note",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 91,
+   "right": 92,
+   "name": "Disarm",
+   "summary": {
+    "text": "The target drops an item.",
+    "value": "The target drops an item."
+   },
+   "parentId": "p0045xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0048xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 95,
+   "right": 96,
+   "name": "Dawn",
+   "variableName": "dawn",
+   "actionType": "event",
+   "target": "self",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   }
+  },
+  {
+   "_id": "p0049xxxxxxxxxxx",
+   "type": "folder",
+   "tags": [
+    "equipment"
+   ],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 97,
+   "right": 102,
+   "name": "Equipment"
+  },
+  {
+   "_id": "p0050xxxxxxxxxxx",
+   "type": "item",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 98,
+   "right": 99,
+   "name": "Longsword",
+   "quantity": 1,
+   "weight": 3,
+   "value": 15,
+   "equipped": true,
+   "parentId": "p0049xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0051xxxxxxxxxxx",
+   "type": "item",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 100,
+   "right": 101,
+   "name": "Chain Mail",
+   "quantity": 1,
+   "weight": 55,
+   "value": 75,
+   "equipped": true,
+   "parentId": "p0049xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0052xxxxxxxxxxx",
+   "type": "container",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 103,
+   "right": 110,
+   "name": "Backpack",
+   "carried": true,
+   "contentsWeight": 7,
+   "carriedWeight": 12
+  },
+  {
+   "_id": "p0053xxxxxxxxxxx",
+   "type": "item",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 104,
+   "right": 105,
+   "name": "Arrow",
+   "plural": "Arrows",
+   "quantity": 20,
+   "weight": 0.05,
+   "showIncrement": true,
+   "parentId": "p0052xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0054xxxxxxxxxxx",
+   "type": "item",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 106,
+   "right": 107,
+   "name": "Gold piece",
+   "plural": "Gold pieces",
+   "quantity": 25,
+   "weight": 0.02,
+   "parentId": "p0052xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0055xxxxxxxxxxx",
+   "type": "item",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 108,
+   "right": 109,
+   "name": "Potion of Healing",
+   "quantity": 2,
+   "weight": 0.5,
+   "showIncrement": true,
+   "parentId": "p0052xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0056xxxxxxxxxxx",
+   "type": "action",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 111,
+   "right": 116,
+   "name": "Longbow",
+   "actionType": "attack",
+   "target": "singleTarget",
+   "attackRoll": {
+    "calculation": "dexterity.modifier + proficiencyBonus",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "accessor",
+      "name": "dexterity",
+      "path": [
+       "modifier"
+      ]
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "proficiencyBonus"
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 5
+    },
+    "value": 5
+   },
+   "resources": {
+    "itemsConsumed": [
+     {
+      "_id": "ic1xxxxxxxxxxxxxx",
+      "itemId": "p0053xxxxxxxxxxx",
+      "quantity": {
+       "calculation": "1",
+       "parseNode": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 1
+       },
+       "valueNode": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 1
+       },
+       "value": 1
+      },
+      "itemName": "Arrow",
+      "available": 20
+     }
+    ],
+    "attributesConsumed": []
+   }
+  },
+  {
+   "_id": "p0057xxxxxxxxxxx",
+   "type": "branch",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 112,
+   "right": 115,
+   "branchType": "hit",
+   "parentId": "p0056xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0058xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 113,
+   "right": 114,
+   "amount": {
+    "calculation": "1d8 + dexterity.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      }
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "dexterity",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "roll",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 1
+      },
+      "right": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      }
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 2
+     },
+     "operator": "+"
+    },
+    "value": "d8 + 2"
+   },
+   "damageType": "piercing",
+   "target": "target",
+   "parentId": "p0057xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0059xxxxxxxxxxx",
+   "type": "spellList",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 117,
+   "right": 130,
+   "name": "Wizard Spells",
+   "ability": "intelligence",
+   "dc": {
+    "calculation": "8 + proficiencyBonus + intelligence.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "operator",
+      "left": {
+       "parseType": "constant",
+       "valueType": "number",
+       "value": 8
+      },
+      "right": {
+       "parseType": "accessor",
+       "name": "proficiencyBonus"
+      },
+      "operator": "+"
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "intelligence",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 12
+    },
+    "value": 12
+   },
+   "attackRollBonus": {
+    "calculation": "proficiencyBonus + intelligence.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "accessor",
+      "name": "proficiencyBonus"
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "intelligence",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 4
+    },
+    "value": 4
+   },
+   "maxPrepared": {
+    "calculation": "intelligence.modifier + 2",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "accessor",
+      "name": "intelligence",
+      "path": [
+       "modifier"
+      ]
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 2
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 3
+    },
+    "value": 3
+   }
+  },
+  {
+   "_id": "p0060xxxxxxxxxxx",
+   "type": "spell",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 118,
+   "right": 121,
+   "name": "Fire Bolt",
+   "level": 0,
+   "school": "evocation",
+   "castingTime": "action",
+   "range": "120 feet",
+   "duration": "Instantaneous",
+   "verbal": true,
+   "somatic": true,
+   "alwaysPrepared": true,
+   "target": "singleTarget",
+   "actionType": "action",
+   "attackRoll": {
+    "calculation": "proficiencyBonus + intelligence.modifier",
+    "parseNode": {
+     "parseType": "operator",
+     "left": {
+      "parseType": "accessor",
+      "name": "proficiencyBonus"
+     },
+     "right": {
+      "parseType": "accessor",
+      "name": "intelligence",
+      "path": [
+       "modifier"
+      ]
+     },
+     "operator": "+"
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 4
+    },
+    "value": 4
+   },
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   },
+   "parentId": "p0059xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0061xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 119,
+   "right": 120,
+   "amount": {
+    "calculation": "(1 + floor((level + 1) / 6))d10",
+    "parseNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "parenthesis",
+      "content": {
+       "parseType": "operator",
+       "left": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 1
+       },
+       "right": {
+        "parseType": "call",
+        "functionName": "floor",
+        "args": [
+         {
+          "parseType": "operator",
+          "left": {
+           "parseType": "parenthesis",
+           "content": {
+            "parseType": "operator",
+            "left": {
+             "parseType": "accessor",
+             "name": "level"
+            },
+            "right": {
+             "parseType": "constant",
+             "valueType": "number",
+             "value": 1
+            },
+            "operator": "+"
+           }
+          },
+          "right": {
+           "parseType": "constant",
+           "valueType": "number",
+           "value": 6
+          },
+          "operator": "/"
+         }
+        ]
+       },
+       "operator": "+"
+      }
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 10
+     }
+    },
+    "valueNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 2
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 10
+     }
+    },
+    "value": "2d10"
+   },
+   "damageType": "fire",
+   "target": "target",
+   "parentId": "p0060xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0062xxxxxxxxxxx",
+   "type": "spell",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 122,
+   "right": 125,
+   "name": "Burning Hands",
+   "level": 1,
+   "school": "evocation",
+   "castingTime": "action",
+   "range": "Self (15-foot cone)",
+   "duration": "Instantaneous",
+   "verbal": true,
+   "somatic": true,
+   "prepared": true,
+   "target": "multipleTargets",
+   "actionType": "action",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   },
+   "parentId": "p0059xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0063xxxxxxxxxxx",
+   "type": "damage",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 123,
+   "right": 124,
+   "amount": {
+    "calculation": "(slotLevel + 2)d6",
+    "parseNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "parenthesis",
+      "content": {
+       "parseType": "operator",
+       "left": {
+        "parseType": "accessor",
+        "name": "slotLevel"
+       },
+       "right": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 2
+       },
+       "operator": "+"
+      }
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 6
+     }
+    },
+    "valueNode": {
+     "parseType": "roll",
+     "left": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 2
+     },
+     "right": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 6
+     }
+    },
+    "value": "2d6"
+   },
+   "damageType": "fire",
+   "target": "target",
+   "save": {
+    "stat": "dexteritySave",
+    "dc": {
+     "calculation": "8 + proficiencyBonus + intelligence.modifier",
+     "parseNode": {
+      "parseType": "operator",
+      "left": {
+       "parseType": "operator",
+       "left": {
+        "parseType": "constant",
+        "valueType": "number",
+        "value": 8
+       },
+       "right": {
+        "parseType": "accessor",
+        "name": "proficiencyBonus"
+       },
+       "operator": "+"
+      },
+      "right": {
+       "parseType": "accessor",
+       "name": "intelligence",
+       "path": [
+        "modifier"
+       ]
+      },
+      "operator": "+"
+     },
+     "valueNode": {
+      "parseType": "constant",
+      "valueType": "number",
+      "value": 12
+     },
+     "value": 12
+    }
+   },
+   "parentId": "p0062xxxxxxxxxxx",
+   "inactive": true,
+   "deactivatedByAncestor": true
+  },
+  {
+   "_id": "p0064xxxxxxxxxxx",
+   "type": "spell",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 126,
+   "right": 127,
+   "name": "Shield",
+   "level": 1,
+   "school": "abjuration",
+   "castingTime": "reaction",
+   "range": "Self",
+   "duration": "1 round",
+   "verbal": true,
+   "somatic": true,
+   "prepared": false,
+   "inactive": true,
+   "deactivatedBySelf": true,
+   "target": "self",
+   "actionType": "reaction",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   },
+   "parentId": "p0059xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0065xxxxxxxxxxx",
+   "type": "spell",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 128,
+   "right": 129,
+   "name": "Detect Magic",
+   "level": 1,
+   "school": "divination",
+   "castingTime": "action",
+   "range": "Self",
+   "duration": "Concentration, up to 10 minutes",
+   "verbal": true,
+   "somatic": true,
+   "concentration": true,
+   "ritual": true,
+   "prepared": true,
+   "target": "self",
+   "actionType": "action",
+   "resources": {
+    "itemsConsumed": [],
+    "attributesConsumed": []
+   },
+   "parentId": "p0059xxxxxxxxxxx"
+  },
+  {
+   "_id": "p0066xxxxxxxxxxx",
+   "type": "feature",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 131,
+   "right": 132,
+   "name": "Fighting Style: Defense",
+   "summary": {
+    "text": "+1 AC while wearing armor.",
+    "value": "+1 AC while wearing armor."
+   }
+  },
+  {
+   "_id": "p0067xxxxxxxxxxx",
+   "type": "feature",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 133,
+   "right": 134,
+   "name": "Action Surge",
+   "description": {
+    "text": "Take one additional action.",
+    "value": "Take one additional action."
+   }
+  },
+  {
+   "_id": "p0068xxxxxxxxxxx",
+   "type": "note",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 135,
+   "right": 136,
+   "name": "Backstory",
+   "description": {
+    "text": "Grew up in the **Iron Hills**.",
+    "value": "Grew up in the **Iron Hills**."
+   }
+  },
+  {
+   "_id": "p0069xxxxxxxxxxx",
+   "type": "toggle",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 137,
+   "right": 138,
+   "name": "Raging",
+   "variableName": "raging",
+   "showUI": true,
+   "disabled": true
+  },
+  {
+   "_id": "p0070xxxxxxxxxxx",
+   "type": "buff",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 139,
+   "right": 140,
+   "name": "Blessed",
+   "description": {
+    "text": "Add 1d4 to attack rolls and saves.",
+    "value": "Add 1d4 to attack rolls and saves."
+   }
+  },
+  {
+   "_id": "p0071xxxxxxxxxxx",
+   "type": "damageMultiplier",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 141,
+   "right": 142,
+   "name": "Dwarven Resilience",
+   "damageTypes": [
+    "poison"
+   ],
+   "value": 0.5
+  },
+  {
+   "_id": "p0072xxxxxxxxxxx",
+   "type": "effect",
+   "tags": [],
+   "root": {
+    "id": "TestCreature12345",
+    "collection": "creatures"
+   },
+   "left": 143,
+   "right": 144,
+   "name": "+1 Weapon",
+   "operation": "add",
+   "amount": {
+    "calculation": "1",
+    "parseNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 1
+    },
+    "valueNode": {
+     "parseType": "constant",
+     "valueType": "number",
+     "value": 1
+    },
+    "value": 1
+   },
+   "stats": []
+  }
+ ],
+ "creatureVariables": {
+  "_id": "varsxxxxxxxxxxxxx",
+  "_creatureId": "TestCreature12345",
+  "level": {
+   "value": 5
+  },
+  "strength": {
+   "_propId": "p0001xxxxxxxxxxx"
+  },
+  "dexterity": {
+   "_propId": "p0002xxxxxxxxxxx"
+  },
+  "constitution": {
+   "_propId": "p0003xxxxxxxxxxx"
+  },
+  "intelligence": {
+   "_propId": "p0004xxxxxxxxxxx"
+  },
+  "wisdom": {
+   "_propId": "p0005xxxxxxxxxxx"
+  },
+  "charisma": {
+   "_propId": "p0006xxxxxxxxxxx"
+  },
+  "hitPoints": {
+   "_propId": "p0007xxxxxxxxxxx"
+  },
+  "tempHP": {
+   "_propId": "p0008xxxxxxxxxxx"
+  },
+  "armor": {
+   "_propId": "p0009xxxxxxxxxxx"
+  },
+  "speed": {
+   "_propId": "p0010xxxxxxxxxxx"
+  },
+  "proficiencyBonus": {
+   "_propId": "p0011xxxxxxxxxxx"
+  },
+  "initiative": {
+   "_propId": "p0012xxxxxxxxxxx"
+  },
+  "d10HitDice": {
+   "_propId": "p0013xxxxxxxxxxx"
+  },
+  "superiorityDice": {
+   "_propId": "p0014xxxxxxxxxxx"
+  },
+  "slotLevel1": {
+   "_propId": "p0015xxxxxxxxxxx"
+  },
+  "slotLevel2": {
+   "_propId": "p0016xxxxxxxxxxx"
+  },
+  "slotLevel3": {
+   "_propId": "p0017xxxxxxxxxxx"
+  },
+  "carryCapacity": {
+   "_propId": "p0018xxxxxxxxxxx"
+  },
+  "strengthSave": {
+   "_propId": "p0019xxxxxxxxxxx"
+  },
+  "dexteritySave": {
+   "_propId": "p0020xxxxxxxxxxx"
+  },
+  "constitutionSave": {
+   "_propId": "p0021xxxxxxxxxxx"
+  },
+  "intelligenceSave": {
+   "_propId": "p0022xxxxxxxxxxx"
+  },
+  "wisdomSave": {
+   "_propId": "p0023xxxxxxxxxxx"
+  },
+  "charismaSave": {
+   "_propId": "p0024xxxxxxxxxxx"
+  },
+  "athletics": {
+   "_propId": "p0025xxxxxxxxxxx"
+  },
+  "acrobatics": {
+   "_propId": "p0026xxxxxxxxxxx"
+  },
+  "perception": {
+   "_propId": "p0027xxxxxxxxxxx"
+  },
+  "stealth": {
+   "_propId": "p0028xxxxxxxxxxx"
+  },
+  "arcana": {
+   "_propId": "p0029xxxxxxxxxxx"
+  },
+  "common": {
+   "_propId": "p0030xxxxxxxxxxx"
+  },
+  "smithsTools": {
+   "_propId": "p0031xxxxxxxxxxx"
+  },
+  "fighter": {
+   "_propId": "p0032xxxxxxxxxxx"
+  },
+  "wizard": {
+   "_propId": "p0033xxxxxxxxxxx"
+  },
+  "supDie": {
+   "_propId": "p0041xxxxxxxxxxx"
+  },
+  "dawn": {
+   "_propId": "p0048xxxxxxxxxxx"
+  },
+  "raging": {
+   "_propId": "p0069xxxxxxxxxxx"
+  },
+  "poison": {
+   "resistance": true,
+   "resistances": [
+    {}
+   ]
+  }
+ }
+}

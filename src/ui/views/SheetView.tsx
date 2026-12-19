@@ -1,0 +1,481 @@
+import { useEffect, useMemo, useState } from "react";
+import OBR from "@owlbear-rodeo/sdk";
+import type { CharacterStore } from "../../sheet/store";
+import type { DCProp } from "../../dicecloud/types";
+import { propTitle } from "../../dicecloud/normalize";
+import { characterUrl } from "../../dicecloud/api";
+import { passiveScore } from "../../sheet/model";
+import { rollDeathSave, rollFormula, rollInitiative } from "../../engine/checks";
+import { signed } from "../../engine/format";
+import type { Visibility } from "../../engine/rollCard";
+import { inOwlbear } from "../../obr/env";
+import { extensionPath, pluginId, TokenVitals } from "../../obr/ids";
+import { postFrameMessage } from "../../obr/frames";
+import { useApp, useStore } from "../context";
+import { Avatar, Dialog, IconButton, Pips, Spinner } from "../components";
+import { Icon } from "../Icon";
+import { Markdown } from "../Markdown";
+import { RollCardView } from "../RollCardView";
+import { MainTab } from "./MainTab";
+import { ActionsTab } from "./ActionsTab";
+import { SpellsTab } from "./SpellsTab";
+import { GearTab } from "./GearTab";
+import { FeaturesTab, NotesTab } from "./FeaturesTab";
+import { LogTab } from "./LogTab";
+import { classSummary } from "./ImportView";
+
+type Tab = "main" | "actions" | "spells" | "gear" | "features" | "notes" | "log";
+
+const VIS_NEXT: Record<Visibility, Visibility> = { public: "gm", gm: "self", self: "public" };
+const VIS_LABEL: Record<Visibility, string> = {
+  public: "Rolls are shown to everyone",
+  gm: "Rolls are shown to you and the GM",
+  self: "Rolls are private",
+};
+const VIS_ICON: Record<Visibility, string> = { public: "public", gm: "gm", self: "private" };
+
+export function SheetView({
+  store,
+  mode,
+  tokenVitals,
+  onSwitch,
+  onSettings,
+  onClose,
+}: {
+  store: CharacterStore;
+  mode: "popover" | "modal";
+  tokenVitals?: TokenVitals;
+  onSwitch?: () => void;
+  onSettings?: () => void;
+  onClose?: () => void;
+}) {
+  useStore(store);
+  const app = useApp();
+  const [tab, setTab] = useState<Tab>("main");
+  const [hpOpen, setHpOpen] = useState(false);
+  const [formulaOpen, setFormulaOpen] = useState(false);
+  const [buff, setBuff] = useState<DCProp>();
+  const sheet = store.sheet;
+  const status = store.status;
+
+  useEffect(() => {
+    if (tab === "spells" && sheet && !sheet.hasSpells) setTab("main");
+  }, [tab, sheet]);
+
+  const tabs = useMemo(() => {
+    const list: { id: Tab; label: string }[] = [
+      { id: "main", label: "Main" },
+      { id: "actions", label: "Actions" },
+    ];
+    if (sheet?.hasSpells) list.push({ id: "spells", label: "Spells" });
+    list.push({ id: "gear", label: "Gear" }, { id: "features", label: "Features" }, { id: "notes", label: "Notes" }, { id: "log", label: "Log" });
+    return list;
+  }, [sheet?.hasSpells]);
+
+  if (!sheet) {
+    return (
+      <div className="center-box">
+        {status.error ? (
+          <>
+            <p className="error-text">{status.error}</p>
+            <div className="row gap">
+              <button type="button" onClick={() => void store.refresh()}>
+                Try again
+              </button>
+              {onSwitch ? (
+                <button type="button" onClick={onSwitch}>
+                  Other characters
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <>
+            <Spinner />
+            <p className="muted">Loading character from DiceCloud…</p>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const hp = sheet.hp;
+  const temp = sheet.tempHp;
+  const viewer = !store.editable;
+  const hpValue = viewer && tokenVitals?.hp !== undefined ? tokenVitals.hp : hp ? Number(hp.value) || 0 : undefined;
+  const hpMax = viewer && tokenVitals?.maxHp !== undefined ? tokenVitals.maxHp : hp ? Number(hp.total) || 0 : undefined;
+  const tempValue = viewer && tokenVitals?.tempHp !== undefined ? tokenVitals.tempHp : temp ? Number(temp.value) || 0 : 0;
+  const hpPct = hpMax ? Math.max(0, Math.min(100, ((hpValue ?? 0) / hpMax) * 100)) : 0;
+  const perception = sheet.skills.find((s) => s.variableName === "perception");
+  const dying = !!hp && (hpValue ?? 1) <= 0 && !viewer;
+
+  const roll = app.roll;
+
+  async function doInitiative(e: React.MouseEvent) {
+    const init = sheet!.initiative;
+    if (!init) return;
+    const card = await roll(
+      store,
+      {
+        title: "Initiative",
+        advantage: undefined,
+        run: async (exec) => {
+          const adv = (e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : app.nextAdvantage || init.advantage) as -1 | 0 | 1;
+          await rollInitiative(exec, init.bonus, adv > 0 ? 1 : adv < 0 ? -1 : 0);
+        },
+      },
+      e,
+    );
+    const total = card?.entries.find((x) => x.kind === "check")?.total;
+    if (typeof total === "number") postFrameMessage({ type: "initiative", characterId: store.id, total });
+  }
+
+  async function doDeathSave(e: React.MouseEvent) {
+    let result: { natural: number; success: boolean } | undefined;
+    await roll(
+      store,
+      {
+        title: "Death saving throw",
+        run: async (exec) => {
+          result = await rollDeathSave(exec, 0, 0);
+        },
+      },
+      e,
+    );
+    if (!result) return;
+    const ds = store.state.deathSaves;
+    if (result.natural === 20) {
+      store.setDeathSaves(0, 0);
+      store.changeHealth(-1);
+    } else if (result.natural === 1) {
+      store.setDeathSaves(ds.successes, ds.failures + 2);
+    } else if (result.success) {
+      store.setDeathSaves(ds.successes + 1, ds.failures);
+    } else {
+      store.setDeathSaves(ds.successes, ds.failures + 1);
+    }
+  }
+
+  const liveIcon =
+    status.pendingWrites > 0 ? (
+      <Spinner />
+    ) : (
+      <Icon name={status.live === "live" ? "cloud" : "cloudOff"} size={16} />
+    );
+  const liveTitle =
+    status.pendingWrites > 0
+      ? "Saving to DiceCloud…"
+      : status.live === "live"
+        ? store.canWrite
+          ? "Live: changes sync with DiceCloud both ways"
+          : "Live: updates from DiceCloud appear automatically"
+        : status.refreshError
+          ? `Couldn't refresh: ${status.refreshError}`
+          : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}. Click to refresh.`;
+
+  return (
+    <div className={`sheet sheet-${mode}`}>
+      <header className="sheet-head">
+        <button type="button" className="char-switch" onClick={onSwitch} disabled={!onSwitch} title={onSwitch ? "Switch character" : undefined}>
+          <Avatar src={sheet.picture} name={sheet.name} color={sheet.color} size={38} />
+          <span className="char-text">
+            <span className="char-name">{sheet.name}</span>
+            <span className="char-sub">{classSummary(sheet) || "DiceCloud character"}</span>
+          </span>
+        </button>
+        <div className="head-actions">
+          <button
+            type="button"
+            className={`adv-toggle ${app.nextAdvantage === 1 ? "adv" : app.nextAdvantage === -1 ? "dis" : ""}`}
+            title="Advantage for the next roll (or shift-click / ctrl-click a roll)"
+            onClick={() => app.setNextAdvantage(app.nextAdvantage === 0 ? 1 : app.nextAdvantage === 1 ? -1 : 0)}
+          >
+            {app.nextAdvantage === 1 ? "ADV" : app.nextAdvantage === -1 ? "DIS" : "NRM"}
+          </button>
+          <IconButton icon={VIS_ICON[app.visibility]} label={VIS_LABEL[app.visibility]} onClick={() => app.setVisibility(VIS_NEXT[app.visibility])} active={app.visibility !== "public"} />
+          <IconButton icon="d20" label="Roll a formula" onClick={() => setFormulaOpen(true)} />
+          <button type="button" className={`icon-btn live-${status.live}`} title={liveTitle} onClick={() => void store.refresh()}>
+            {liveIcon}
+          </button>
+          {mode === "popover" && inOwlbear ? (
+            <IconButton
+              icon="expand"
+              label="Open a bigger sheet"
+              onClick={() =>
+                void OBR.modal.open({
+                  id: pluginId("sheet-modal"),
+                  url: extensionPath(`index.html?view=sheet&char=${encodeURIComponent(store.id)}`),
+                  width: 860,
+                  height: 900,
+                })
+              }
+            />
+          ) : null}
+          {onSettings ? <IconButton icon="settings" label="Settings" onClick={onSettings} /> : null}
+          {onClose ? <IconButton icon="close" label="Close" onClick={onClose} /> : null}
+        </div>
+      </header>
+
+      {status.syncError ? (
+        <div className="banner error">
+          {status.syncError}
+          <button type="button" className="link-btn" onClick={() => store.clearLocalChanges()}>
+            Discard local changes
+          </button>
+        </div>
+      ) : null}
+      {viewer ? <div className="banner">You're viewing this sheet. HP shown comes from the token.</div> : null}
+
+      <div className="vitals">
+        {hp ? (
+          <button type="button" className={`hp-block ${dying ? "dying" : ""}`} onClick={() => !viewer && setHpOpen(true)} disabled={viewer} title="Change hit points">
+            <span className="hp-label">
+              <Icon name="heart" size={14} /> HP
+            </span>
+            <span className="hp-numbers">
+              <b>{hpValue}</b>
+              <span className="muted">/{hpMax}</span>
+              {tempValue ? <span className="temp-hp">+{tempValue}</span> : null}
+            </span>
+            <span className="hp-bar">
+              <span style={{ width: `${hpPct}%` }} className={hpPct <= 25 ? "low" : hpPct <= 50 ? "mid" : ""} />
+            </span>
+          </button>
+        ) : null}
+        <div className="stat-grid">
+          {sheet.ac !== undefined ? (
+            <div className="stat">
+              <span className="stat-label">AC</span>
+              <span className="stat-value">{sheet.ac}</span>
+            </div>
+          ) : null}
+          {sheet.initiative ? (
+            <button type="button" className="stat clickable" onClick={(e) => void doInitiative(e)} title="Roll initiative">
+              <span className="stat-label">Init</span>
+              <span className="stat-value">{signed(sheet.initiative.bonus)}</span>
+            </button>
+          ) : null}
+          {sheet.speed !== undefined ? (
+            <div className="stat">
+              <span className="stat-label">Speed</span>
+              <span className="stat-value">{sheet.speed}</span>
+            </div>
+          ) : null}
+          {sheet.proficiencyBonus !== undefined ? (
+            <div className="stat">
+              <span className="stat-label">Prof</span>
+              <span className="stat-value">{signed(sheet.proficiencyBonus)}</span>
+            </div>
+          ) : null}
+          {perception ? (
+            <div className="stat" title="Passive Perception">
+              <span className="stat-label">Passive</span>
+              <span className="stat-value">{passiveScore(perception)}</span>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {dying ? (
+        <div className="death-saves">
+          <span className="ds-group">
+            <span className="muted small">Successes</span>
+            <Pips value={store.state.deathSaves.successes} total={3} onChange={(v) => store.setDeathSaves(v, store.state.deathSaves.failures)} label="Death save success" />
+          </span>
+          <span className="ds-group">
+            <span className="muted small">Failures</span>
+            <Pips value={store.state.deathSaves.failures} total={3} onChange={(v) => store.setDeathSaves(store.state.deathSaves.successes, v)} label="Death save failure" />
+          </span>
+          {store.state.deathSaves.successes >= 3 ? (
+            <span className="ds-status good">Stable</span>
+          ) : store.state.deathSaves.failures >= 3 ? (
+            <span className="ds-status bad">Dead</span>
+          ) : (
+            <button type="button" className="primary small" onClick={(e) => void doDeathSave(e)}>
+              Death save
+            </button>
+          )}
+        </div>
+      ) : null}
+
+      {sheet.toggles.length || sheet.buffs.length ? (
+        <div className="chips-row">
+          {sheet.toggles.map((t) => {
+            const on = t.enabled ? true : t.disabled ? false : !!t.condition?.value;
+            const flippable = !!t.enabled || !!t.disabled;
+            return (
+              <button
+                type="button"
+                key={t._id}
+                className={`chip toggle ${on ? "on" : ""}`}
+                disabled={!store.canWrite || !flippable}
+                title={store.canWrite ? (flippable ? `Turn ${on ? "off" : "on"}` : "Set by a calculation in DiceCloud") : "Log in to DiceCloud (settings) to switch this from Owlbear"}
+                onClick={() => store.flipToggle(t)}
+              >
+                {propTitle(t)}
+              </button>
+            );
+          })}
+          {sheet.buffs.map((b) => (
+            <button type="button" key={b._id} className="chip buff" onClick={() => setBuff(b)} title="Show details">
+              {propTitle(b)}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <nav className="tabs" role="tablist">
+        {tabs.map((t) => (
+          <button type="button" role="tab" key={t.id} aria-selected={tab === t.id} className={tab === t.id ? "selected" : ""} onClick={() => setTab(t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </nav>
+
+      <main className="tab-content">
+        {tab === "main" ? <MainTab store={store} /> : null}
+        {tab === "actions" ? <ActionsTab store={store} /> : null}
+        {tab === "spells" ? <SpellsTab store={store} /> : null}
+        {tab === "gear" ? <GearTab store={store} /> : null}
+        {tab === "features" ? <FeaturesTab store={store} /> : null}
+        {tab === "notes" ? <NotesTab store={store} /> : null}
+        {tab === "log" ? <LogTab onFormula={() => setFormulaOpen(true)} /> : null}
+        <p className="footer-link">
+          <a href={characterUrl(store.id, app.settings.dicecloudUrl)} target="_blank" rel="noopener noreferrer">
+            Open in DiceCloud
+          </a>
+        </p>
+      </main>
+
+      {app.lastCard && tab !== "log" ? (
+        <div className="toast-card">
+          <RollCardView card={app.lastCard} compact onClose={app.dismissCard} />
+        </div>
+      ) : null}
+      {app.rolling ? (
+        <div className="rolling-indicator">
+          <Spinner /> Rolling…
+        </div>
+      ) : null}
+
+      {hpOpen && hp ? <HpDialog store={store} onClose={() => setHpOpen(false)} /> : null}
+      {formulaOpen ? (
+        <FormulaDialog
+          onClose={() => setFormulaOpen(false)}
+          onRoll={async (formula, e) => {
+            setFormulaOpen(false);
+            await roll(store, { title: formula, subtitle: "Custom roll", run: async (exec) => void (await rollFormula(exec, formula)) }, e);
+          }}
+        />
+      ) : null}
+      {buff ? (
+        <Dialog
+          title={propTitle(buff)}
+          onClose={() => setBuff(undefined)}
+          actions={
+            store.canWrite && !buff.hideRemoveButton ? (
+              <button
+                type="button"
+                className="danger"
+                onClick={() => {
+                  store.removeBuff(buff);
+                  setBuff(undefined);
+                }}
+              >
+                End this effect
+              </button>
+            ) : undefined
+          }
+        >
+          <Markdown text={buff.description?.value || buff.description?.text || "No description."} />
+          {!store.canWrite ? <p className="hint">Effects are removed in DiceCloud, or here once you log in to DiceCloud in the settings.</p> : null}
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
+function HpDialog({ store, onClose }: { store: CharacterStore; onClose: () => void }) {
+  const [amount, setAmount] = useState("");
+  const sheet = store.sheet!;
+  const n = Math.floor(Number(amount));
+  const valid = amount.trim() !== "" && Number.isFinite(n) && n >= 0;
+  const act = (fn: () => void) => {
+    if (!valid) return;
+    fn();
+    onClose();
+  };
+  return (
+    <Dialog
+      title="Hit points"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className="danger" disabled={!valid} onClick={() => act(() => store.changeHealth(n))}>
+            Damage
+          </button>
+          <button type="button" className="good" disabled={!valid} onClick={() => act(() => store.changeHealth(-n))}>
+            Heal
+          </button>
+        </>
+      }
+    >
+      <p className="muted small">
+        {sheet.hp ? `${propTitle(sheet.hp)}: ${sheet.hp.value} / ${sheet.hp.total}` : ""}
+        {sheet.tempHp ? ` · ${propTitle(sheet.tempHp)}: ${sheet.tempHp.value}` : ""}
+      </p>
+      <input
+        type="number"
+        min={0}
+        inputMode="numeric"
+        placeholder="Amount"
+        value={amount}
+        onChange={(e) => setAmount(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") act(() => store.changeHealth(n));
+        }}
+        aria-label="Amount"
+      />
+      <div className="row gap wrap top-gap">
+        {sheet.tempHp ? (
+          <button type="button" disabled={!valid} onClick={() => act(() => store.changeAttribute(sheet.tempHp!._id, "set", n, "Temporary hit points"))}>
+            Set temp HP
+          </button>
+        ) : null}
+        {sheet.hp ? (
+          <button type="button" disabled={!valid} onClick={() => act(() => store.changeAttribute(sheet.hp!._id, "set", n, "Hit points"))}>
+            Set HP to this
+          </button>
+        ) : null}
+      </div>
+      <p className="hint">Damage uses up temporary hit points first, the same way DiceCloud does.</p>
+    </Dialog>
+  );
+}
+
+function FormulaDialog({ onClose, onRoll }: { onClose: () => void; onRoll: (formula: string, e: React.MouseEvent | React.KeyboardEvent) => void }) {
+  const [formula, setFormula] = useState("");
+  return (
+    <Dialog
+      title="Roll a formula"
+      onClose={onClose}
+      actions={
+        <button type="button" className="primary" disabled={!formula.trim()} onClick={(e) => onRoll(formula.trim(), e)}>
+          Roll
+        </button>
+      }
+    >
+      <input
+        type="text"
+        placeholder="e.g. 2d6 + 3, 1d20 + strength.modifier, 4d6kh3"
+        value={formula}
+        onChange={(e) => setFormula(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && formula.trim()) onRoll(formula.trim(), e);
+        }}
+        aria-label="Formula"
+      />
+      <p className="hint">Uses DiceCloud formulas, so your character's variables work (like dexterity.modifier or proficiencyBonus).</p>
+    </Dialog>
+  );
+}

@@ -1,0 +1,229 @@
+import { Children, ReactNode, useEffect, useRef, useState } from "react";
+import { Icon } from "./Icon";
+import { signed } from "../engine/format";
+
+export function IconButton({
+  icon,
+  label,
+  onClick,
+  active,
+  disabled,
+  size = 18,
+  className,
+}: {
+  icon: string;
+  label: string;
+  onClick?: (e: React.MouseEvent) => void;
+  active?: boolean;
+  disabled?: boolean;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`icon-btn ${active ? "active" : ""} ${className ?? ""}`}
+      title={label}
+      aria-label={label}
+      onClick={onClick}
+      disabled={disabled}
+    >
+      <Icon name={icon} size={size} />
+    </button>
+  );
+}
+
+/** A roll button showing a modifier such as +5. Shift-click rolls with advantage, ctrl-click with disadvantage. */
+export function RollChip({
+  value,
+  label,
+  onRoll,
+  disabled,
+  title,
+  className,
+}: {
+  value?: number | string;
+  label?: ReactNode;
+  onRoll: (e: React.MouseEvent) => void;
+  disabled?: boolean;
+  title?: string;
+  className?: string;
+}) {
+  const text = typeof value === "number" ? signed(value) : value;
+  return (
+    <button
+      type="button"
+      className={`roll-chip ${className ?? ""}`}
+      onClick={onRoll}
+      disabled={disabled}
+      title={title ?? "Roll (shift: advantage, ctrl: disadvantage)"}
+    >
+      {label ? <span className="roll-chip-label">{label}</span> : null}
+      {text !== undefined ? <span className="roll-chip-value">{text}</span> : <Icon name="d20" size={14} />}
+    </button>
+  );
+}
+
+export function Pips({
+  value,
+  total,
+  onChange,
+  disabled,
+  label,
+}: {
+  value: number;
+  total: number;
+  onChange?: (value: number) => void;
+  disabled?: boolean;
+  label?: string;
+}) {
+  const pips = [];
+  for (let i = 0; i < total; i++) {
+    const filled = i < value;
+    pips.push(
+      <button
+        type="button"
+        key={i}
+        className={`pip ${filled ? "filled" : ""}`}
+        disabled={disabled || !onChange}
+        aria-label={`${label ?? ""} ${i + 1}`}
+        onClick={() => onChange?.(filled && value === i + 1 ? i : i + 1)}
+      />,
+    );
+  }
+  return <span className="pips">{pips}</span>;
+}
+
+export function Counter({
+  value,
+  total,
+  onChange,
+  disabled,
+  label,
+}: {
+  value: number;
+  total?: number;
+  onChange?: (value: number) => void;
+  disabled?: boolean;
+  label: string;
+}) {
+  return (
+    <span className="counter">
+      <button type="button" className="counter-btn" disabled={disabled || !onChange} aria-label={`${label} minus one`} onClick={() => onChange?.(value - 1)}>
+        <Icon name="minus" size={14} />
+      </button>
+      <span className="counter-value">
+        {value}
+        {total !== undefined ? <span className="muted">/{total}</span> : null}
+      </span>
+      <button type="button" className="counter-btn" disabled={disabled || !onChange} aria-label={`${label} plus one`} onClick={() => onChange?.(value + 1)}>
+        <Icon name="plus" size={14} />
+      </button>
+    </span>
+  );
+}
+
+export function Section({ title, right, children, className }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <section className={`section ${className ?? ""}`}>
+      {title || right ? (
+        <div className="section-head">
+          <h3>{title}</h3>
+          {right}
+        </div>
+      ) : null}
+      {children}
+    </section>
+  );
+}
+
+export function Collapsible({
+  header,
+  children,
+  defaultOpen = false,
+  className,
+}: {
+  header: ReactNode;
+  children?: ReactNode;
+  defaultOpen?: boolean;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const hasBody = Children.toArray(children).some((c) => c !== "");
+  return (
+    <div className={`collapsible ${open ? "open" : ""} ${className ?? ""}`}>
+      <div className="collapsible-head">
+        {hasBody ? (
+          <button type="button" className="disclosure" aria-expanded={open} aria-label={open ? "Hide details" : "Show details"} onClick={() => setOpen(!open)}>
+            <Icon name="chevron" size={16} />
+          </button>
+        ) : (
+          <span className="disclosure-spacer" />
+        )}
+        <div className="collapsible-header">{header}</div>
+      </div>
+      {open && hasBody ? <div className="collapsible-body">{children}</div> : null}
+    </div>
+  );
+}
+
+export function Dialog({
+  title,
+  children,
+  onClose,
+  actions,
+}: {
+  title: string;
+  children: ReactNode;
+  onClose: () => void;
+  actions?: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    ref.current?.querySelector<HTMLElement>("input, button.primary, button")?.focus();
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+        <div className="dialog-head">
+          <h2>{title}</h2>
+          <IconButton icon="close" label="Close" onClick={onClose} />
+        </div>
+        <div className="dialog-body">{children}</div>
+        {actions ? <div className="dialog-actions">{actions}</div> : null}
+      </div>
+    </div>
+  );
+}
+
+export function Avatar({ src, name, color, size = 40 }: { src?: string; name: string; color?: string; size?: number }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setFailed(true)} referrerPolicy="no-referrer" />;
+  }
+  return (
+    <span className="avatar avatar-letter" style={{ width: size, height: size, background: color || "var(--primary-dark)" }}>
+      {(name || "?").trim().charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+export function ProficiencyDot({ value }: { value?: number }) {
+  const v = Number(value) || 0;
+  const cls = v >= 2 ? "expert" : v >= 1 ? "prof" : v > 0 ? "half" : "none";
+  const title = v >= 2 ? "Expertise" : v >= 1 ? "Proficient" : v > 0 ? "Half proficiency" : "Not proficient";
+  return <span className={`prof-dot ${cls}`} title={title} aria-label={title} />;
+}
+
+export function Empty({ children }: { children: ReactNode }) {
+  return <p className="empty">{children}</p>;
+}
+
+export function Spinner() {
+  return <span className="spinner" aria-label="Loading" />;
+}

@@ -1,0 +1,179 @@
+/**
+ * Session state tracked in Owlbear on top of the DiceCloud data: HP and
+ * resource damage, uses, item quantities and death saves.
+ *
+ * Values are stored as absolute overrides together with the DiceCloud value
+ * they were based on. When fresh data arrives from DiceCloud and the server
+ * value changed since (someone edited the sheet in DiceCloud), the server wins.
+ */
+import type { CharacterData, DCProp } from "../dicecloud/types";
+import type { PropView } from "../engine/scope";
+
+export interface Override {
+  value: number;
+  /** The DiceCloud value when the override was made. */
+  base: number;
+}
+
+export interface LocalState {
+  attrDamage: Record<string, Override>;
+  usesUsed: Record<string, Override>;
+  itemQty: Record<string, Override>;
+  deathSaves: { successes: number; failures: number };
+  updatedAt: number;
+}
+
+export function emptyState(): LocalState {
+  return { attrDamage: {}, usesUsed: {}, itemQty: {}, deathSaves: { successes: 0, failures: 0 }, updatedAt: 0 };
+}
+
+export function serverDamage(prop: DCProp): number {
+  return Number(prop.damage) || 0;
+}
+export function serverUsesUsed(prop: DCProp): number {
+  return Number(prop.usesUsed) || 0;
+}
+export function serverQuantity(prop: DCProp): number {
+  return Number(prop.quantity) || 0;
+}
+
+/** Drop overrides that DiceCloud has moved past, and ones for deleted properties. */
+export function reconcileState(state: LocalState, char: CharacterData): LocalState {
+  const next: LocalState = {
+    ...state,
+    attrDamage: {},
+    usesUsed: {},
+    itemQty: {},
+  };
+  for (const [id, o] of Object.entries(state.attrDamage)) {
+    const prop = char.byId.get(id);
+    if (!prop) continue;
+    if (serverDamage(prop) !== o.base) continue;
+    if (o.value === o.base) continue;
+    next.attrDamage[id] = o;
+  }
+  for (const [id, o] of Object.entries(state.usesUsed)) {
+    const prop = char.byId.get(id);
+    if (!prop) continue;
+    if (serverUsesUsed(prop) !== o.base) continue;
+    if (o.value === o.base) continue;
+    next.usesUsed[id] = o;
+  }
+  for (const [id, o] of Object.entries(state.itemQty)) {
+    const prop = char.byId.get(id);
+    if (!prop) continue;
+    if (serverQuantity(prop) !== o.base) continue;
+    if (o.value === o.base) continue;
+    next.itemQty[id] = o;
+  }
+  return next;
+}
+
+export function hasOverrides(state: LocalState): boolean {
+  return (
+    Object.keys(state.attrDamage).length > 0 ||
+    Object.keys(state.usesUsed).length > 0 ||
+    Object.keys(state.itemQty).length > 0
+  );
+}
+
+/** A view that applies the local overrides to properties. */
+export function makeView(state: LocalState): PropView {
+  const cache = new WeakMap<DCProp, DCProp>();
+  return (prop: DCProp) => {
+    const cached = cache.get(prop);
+    if (cached) return cached;
+    let out = prop;
+    if (prop.type === "attribute" && state.attrDamage[prop._id]) {
+      const damage = state.attrDamage[prop._id].value;
+      const total = Number(prop.total);
+      out = {
+        ...prop,
+        damage,
+        value: Number.isFinite(total) ? total - damage : prop.value,
+      };
+    } else if ((prop.type === "action" || prop.type === "spell") && state.usesUsed[prop._id]) {
+      const usesUsed = state.usesUsed[prop._id].value;
+      const uses = Number(prop.uses?.value);
+      out = {
+        ...prop,
+        usesUsed,
+        usesLeft: Number.isFinite(uses) ? uses - usesUsed : prop.usesLeft,
+      };
+    } else if (prop.type === "item" && state.itemQty[prop._id]) {
+      out = { ...prop, quantity: state.itemQty[prop._id].value };
+    }
+    cache.set(prop, out);
+    return out;
+  };
+}
+
+/**
+ * DiceCloud's damageProp rules: work out the new damage of an attribute after
+ * an increment (positive = damage/spend, negative = restore) or a set.
+ */
+export function computeAttributeDamage(
+  prop: DCProp,
+  operation: "increment" | "set",
+  value: number,
+): { damage: number; value: number; applied: number } | undefined {
+  const total = Number(prop.total) || 0;
+  if (operation === "set") {
+    let damage = total - value;
+    if (damage > total && !prop.ignoreLowerLimit) damage = total;
+    if (damage < 0 && !prop.ignoreUpperLimit) damage = 0;
+    const currentDamage = Number(prop.damage) || 0;
+    return { damage, value: total - damage, applied: damage - currentDamage };
+  }
+  const currentValue = Number(prop.value) || 0;
+  const currentDamage = Number(prop.damage) || 0;
+  let increment = value;
+  if (increment > currentValue && !prop.ignoreLowerLimit) increment = currentValue;
+  if (-increment > currentDamage && !prop.ignoreUpperLimit) increment = -currentDamage;
+  if (increment === 0) return { damage: currentDamage, value: currentValue, applied: 0 };
+  const damage = currentDamage + increment;
+  return { damage, value: total - damage, applied: increment };
+}
+
+export function healthBars(char: CharacterData, view: PropView, forDamage: boolean, isHealing: boolean): DCProp[] {
+  const bars = char.props
+    .filter((p) => p.type === "attribute" && p.attributeType === "healthBar" && !p.inactive && !p.overridden)
+    .map(view)
+    .filter((bar) => {
+      if (isHealing && bar.healthBarNoHealing) return false;
+      if (!isHealing && forDamage && bar.healthBarNoDamage) return false;
+      return true;
+    });
+  bars.sort((a, b) => {
+    const diff = forDamage
+      ? (Number(a.healthBarDamageOrder) || 0) - (Number(b.healthBarDamageOrder) || 0)
+      : (Number(a.healthBarHealingOrder) || 0) - (Number(b.healthBarHealingOrder) || 0);
+    return Number.isFinite(diff) && diff !== 0 ? diff : a.left - b.left;
+  });
+  return bars;
+}
+
+/**
+ * Split damage (positive) or healing (negative) across health bars the way
+ * DiceCloud deals damage: temp HP first for damage, skipping bars that don't
+ * take healing.
+ */
+export function distributeHealth(
+  char: CharacterData,
+  view: PropView,
+  amount: number,
+): { propId: string; increment: number; title: string }[] {
+  const isHealing = amount < 0;
+  const bars = healthBars(char, view, !isHealing, isHealing);
+  const out: { propId: string; increment: number; title: string }[] = [];
+  let left = amount;
+  for (const bar of bars) {
+    if (left === 0) break;
+    const result = computeAttributeDamage(bar, "increment", left);
+    if (!result) continue;
+    if (result.applied !== 0) out.push({ propId: bar._id, increment: result.applied, title: bar.name || "Hit Points" });
+    left -= result.applied;
+    if (isHealing ? bar.healthBarNoHealingOverflow : bar.healthBarNoDamageOverflow) left = 0;
+  }
+  return out;
+}

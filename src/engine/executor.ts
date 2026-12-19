@@ -1,0 +1,894 @@
+/**
+ * Applies DiceCloud actions, spells and checks the way DiceCloud's own action
+ * engine does (rolling attacks, damage, saves, child properties, triggers and
+ * resource use), producing roll card entries and a list of state changes.
+ *
+ * Owlbear tokens don't carry DiceCloud stats, so like DiceCloud without a
+ * selected target, rolls that target "a target" are reported, while anything
+ * that targets "self" is applied to the character.
+ */
+import type { CalcField, CharacterData, DCProp, InlineCalcField } from "../dicecloud/types";
+import { childrenOf, propTitle } from "../dicecloud/normalize";
+import {
+  EvalContext,
+  ParseNode,
+  constant,
+  isFiniteNode,
+  resolve,
+  toPrimitiveOrString,
+  toString,
+} from "./expr";
+import { DiceRoller, PoolDice, RandomDice, RecordingDice } from "./dice";
+import {
+  ActionScope,
+  CharacterScope,
+  PropView,
+  compiledCalc,
+  needsActionScope,
+  numberFromCalc,
+  recalculate,
+  truthyCalc,
+} from "./scope";
+import type { Advantage, RollEntry } from "./rollCard";
+import { signed } from "./format";
+
+export type StateChange =
+  /** Damage (positive) or restore (negative) an attribute, or set its value. */
+  | { kind: "attribute"; propId: string; operation: "increment" | "set"; value: number; title?: string }
+  /** Change how many uses of an action/spell have been used. */
+  | { kind: "uses"; propId: string; delta: number }
+  /** Change an item's quantity. */
+  | { kind: "itemQuantity"; propId: string; delta: number }
+  /** Damage (positive) or heal (negative) the character through its health bars. */
+  | { kind: "health"; amount: number; damageType: string }
+  /** Apply a buff (or buff remover) property to the character itself. */
+  | { kind: "applyProp"; propId: string; title: string }
+  /** Reset properties tied to a custom event (actionType "event"). */
+  | { kind: "event"; eventName: string };
+
+export interface ChoiceOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+/** Interactive input needed while applying an action. */
+export interface InputProvider {
+  advantage(suggested: Advantage, label: string): Promise<Advantage>;
+  choose(options: ChoiceOption[], title: string, quantity: [number, number]): Promise<string[]>;
+}
+
+export interface SpellCastOptions {
+  slotId?: string;
+  ritual?: boolean;
+  withoutSlot?: boolean;
+}
+
+export interface ExecutorOptions {
+  char: CharacterData;
+  view: PropView;
+  roller: DiceRoller;
+  input: InputProvider;
+  characterName: string;
+  /** Called whenever a 3D dice roll is used, so the card can be marked. */
+  onPhysical?: () => void;
+}
+
+type Targets = { self: boolean };
+const NO_TARGET: Targets = { self: false };
+const SELF: Targets = { self: true };
+
+const ABILITY_NAMES: Record<string, string> = {
+  strength: "Strength",
+  dexterity: "Dexterity",
+  constitution: "Constitution",
+  intelligence: "Intelligence",
+  wisdom: "Wisdom",
+  charisma: "Charisma",
+};
+
+export class ActionExecutor {
+  entries: RollEntry[] = [];
+  changes: StateChange[] = [];
+  action = new ActionScope();
+  scope: CharacterScope;
+  private taskCount = 0;
+  physical = false;
+
+  constructor(private opts: ExecutorOptions) {
+    this.scope = new CharacterScope(opts.char, opts.view, this.action);
+  }
+
+  get char() {
+    return this.opts.char;
+  }
+
+  private view(prop: DCProp): DCProp {
+    return this.opts.view(prop);
+  }
+
+  private ctx(doubleRolls = false) {
+    return new EvalContext({ dice: new RandomDice(), doubleRolls });
+  }
+
+  private push(entry: RollEntry, prop?: DCProp) {
+    if (prop?.silent) return;
+    this.entries.push(entry);
+  }
+
+  // -------------------------------------------------------------------------
+  // Dice
+  // -------------------------------------------------------------------------
+
+  /** Roll a compiled tree, using 3D dice when available. */
+  async rollTree(
+    compiled: ParseNode,
+    scope: CharacterScope,
+    opts: { doubleRolls?: boolean; label: string },
+  ): Promise<{ rolled: ParseNode; reduced: ParseNode; errors: string[] }> {
+    const recorder = new RecordingDice(new RandomDice());
+    let ctx = new EvalContext({ dice: recorder, doubleRolls: opts.doubleRolls });
+    let rolled = resolve("roll", compiled, scope, ctx);
+    if (!this.opts.roller.isLocal && recorder.requests.length) {
+      try {
+        const groups = await this.opts.roller.rollBatch(
+          recorder.requests.map((r) => ({ number: r.number, diceSize: r.diceSize })),
+          { label: opts.label, characterName: this.opts.characterName },
+        );
+        const pool = new PoolDice(groups);
+        ctx = new EvalContext({ dice: pool, doubleRolls: opts.doubleRolls });
+        rolled = resolve("roll", compiled, scope, ctx);
+        this.physical = true;
+        this.opts.onPhysical?.();
+      } catch (err) {
+        console.warn("3D dice roll failed, using local dice", err);
+      }
+    }
+    const reduced = resolve("reduce", rolled, scope, ctx);
+    return { rolled, reduced, errors: ctx.errors };
+  }
+
+  /** Roll a d20 with advantage handling. Returns the kept value and a DiceCloud-style breakdown. */
+  async rollD20(advantage: Advantage, modifier: number, label: string) {
+    const count = advantage === 0 ? 1 : 2;
+    let values: number[];
+    if (this.opts.roller.isLocal) {
+      values = new RandomDice().roll(count, 20);
+    } else {
+      try {
+        const groups = await this.opts.roller.rollBatch([{ number: count, diceSize: 20 }], {
+          label,
+          characterName: this.opts.characterName,
+        });
+        values = new PoolDice(groups).roll(count, 20);
+        this.physical = true;
+        this.opts.onPhysical?.();
+      } catch (err) {
+        console.warn("3D dice roll failed, using local dice", err);
+        values = new RandomDice().roll(count, 20);
+      }
+    }
+    return d20Result(values, advantage, modifier);
+  }
+
+  // -------------------------------------------------------------------------
+  // Task dispatch
+  // -------------------------------------------------------------------------
+
+  async applyTask(prop: DCProp | undefined, targets: Targets): Promise<void> {
+    if (!prop) return;
+    this.taskCount += 1;
+    if (this.taskCount > 100) throw new Error("Only 100 properties can be applied at once");
+    prop = this.view(prop);
+    if (prop.deactivatedByToggle) return;
+
+    for (const id of prop.triggerIds?.before ?? []) {
+      await this.applyTask(this.char.byId.get(id), targets);
+    }
+    this.action.set(`#${prop.type}`, { _propId: prop._id });
+
+    switch (prop.type) {
+      case "action":
+      case "spell":
+        return this.applyAction(prop, targets);
+      case "adjustment":
+        return this.applyAdjustment(prop, targets);
+      case "branch":
+        return this.applyBranch(prop, targets);
+      case "buff":
+        return this.applyBuff(prop, targets);
+      case "buffRemover":
+        return this.applyBuffRemover(prop, targets);
+      case "damage":
+        return this.applyDamage(prop, targets);
+      case "folder":
+      case "propertySlot":
+        return this.afterTasks(prop, targets);
+      case "note":
+        return this.applyNote(prop, targets);
+      case "roll":
+        return this.applyRoll(prop, targets);
+      case "savingThrow":
+        return this.applySavingThrow(prop, targets);
+      case "toggle":
+        return this.applyToggle(prop, targets);
+      case "trigger":
+        return this.applyTrigger(prop, targets);
+      default:
+        // Passive properties (effects, attributes, items...) do nothing when applied
+        return;
+    }
+  }
+
+  private async afterTriggers(prop: DCProp, targets: Targets) {
+    for (const id of prop.triggerIds?.after ?? []) {
+      await this.applyTask(this.char.byId.get(id), targets);
+    }
+  }
+
+  private async afterChildrenTriggers(prop: DCProp, targets: Targets) {
+    for (const id of prop.triggerIds?.afterChildren ?? []) {
+      await this.applyTask(this.char.byId.get(id), targets);
+    }
+  }
+
+  private async applyChildren(prop: DCProp, targets: Targets) {
+    for (const child of childrenOf(this.char, prop._id)) {
+      await this.applyTask(child, targets);
+    }
+  }
+
+  private async afterTasks(prop: DCProp, targets: Targets, skipChildren = false) {
+    await this.afterTriggers(prop, targets);
+    if (!skipChildren) await this.applyChildren(prop, targets);
+    await this.afterChildrenTriggers(prop, targets);
+  }
+
+  // -------------------------------------------------------------------------
+  // Actions and spells
+  // -------------------------------------------------------------------------
+
+  /** Entry point: use an action (or a spell, after castSpell picked a slot). */
+  async useAction(prop: DCProp) {
+    await this.applyTask(prop, NO_TARGET);
+  }
+
+  /** Entry point: cast a spell with a slot, as a ritual or without a slot. */
+  async castSpell(spell: DCProp, opts: SpellCastOptions) {
+    spell = this.view(spell);
+    let slotLevel: number = spell.level || 0;
+    let message: string;
+    if (opts.withoutSlot || slotLevel === 0) {
+      message = slotLevel === 0 ? "Cantrip" : `Casting at level ${slotLevel} without a spell slot`;
+    } else if (opts.ritual) {
+      message = `Ritual casting at level ${slotLevel}`;
+    } else {
+      const slot = opts.slotId ? this.char.byId.get(opts.slotId) : undefined;
+      if (!slot || slot.type !== "attribute" || slot.attributeType !== "spellSlot") {
+        this.push({ kind: "error", label: "Error casting spell", text: "This spell needs a spell slot to cast" });
+        return;
+      }
+      const effectiveSlot = this.view(slot);
+      if ((Number(effectiveSlot.value) || 0) <= 0) {
+        this.push({ kind: "error", label: "Error casting spell", text: `No ${propTitle(slot)} left` });
+        return;
+      }
+      this.changes.push({ kind: "attribute", propId: slot._id, operation: "increment", value: 1, title: propTitle(slot) });
+      slotLevel = Number(slot.spellSlotLevel?.value) || slotLevel;
+      message = `Cast with a level ${slotLevel} spell slot`;
+    }
+    this.push({ kind: "info", text: message });
+    this.action.push("~slotLevel", { value: slotLevel });
+    this.action.push("slotLevel", { value: slotLevel });
+    await this.applyTask(spell, NO_TARGET);
+  }
+
+  private async applyAction(prop: DCProp, targets: Targets) {
+    targets = prop.target === "self" ? SELF : targets;
+
+    if (prop.type === "spell" && !this.action.has("slotLevel")) {
+      this.action.push("~slotLevel", { value: prop.level });
+      this.action.push("slotLevel", { value: prop.level });
+    }
+
+    const summary = this.inlineText(prop.summary, prop);
+    if (summary) this.push({ kind: "note", text: summary }, prop);
+
+    if (prop.usesLeft !== undefined && prop.uses && Number(prop.usesLeft) <= 0) {
+      this.push({ kind: "error", label: "No uses left", text: `${propTitle(prop)} does not have enough uses left` });
+      return;
+    }
+    const shortfall = this.resourceShortfall(prop);
+    if (shortfall) {
+      this.push({ kind: "error", label: "Not enough resources", text: shortfall });
+      return;
+    }
+
+    await this.spendResources(prop, targets);
+
+    const attack = prop.attackRoll;
+    if (attack && (attack.calculation || attack.parseNode || attack.valueNode)) {
+      if (targets.self) await this.applyAttackToSelf(prop, attack);
+      else await this.applyAttackWithoutTarget(prop, attack);
+    }
+    await this.afterTriggers(prop, targets);
+    await this.applyChildren(prop, targets);
+    if (prop.actionType === "event" && prop.variableName) {
+      this.changes.push({ kind: "event", eventName: prop.variableName });
+      this.push({ kind: "info", text: `Reset: ${prop.name || prop.variableName}` });
+    }
+    await this.afterChildrenTriggers(prop, targets);
+  }
+
+  /** Describes missing resources, or returns undefined if the action can be used. */
+  resourceShortfall(prop: DCProp): string | undefined {
+    const problems: string[] = [];
+    for (const att of prop.resources?.attributesConsumed ?? []) {
+      if (!att.variableName) continue;
+      const stat: any = this.scope.get(att.variableName);
+      const quantity = numberFromCalc(att.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
+      if (quantity <= 0) continue;
+      const available = typeof stat === "object" && stat ? Number(stat.value) : Number(stat);
+      if (!Number.isFinite(available) || available < quantity) {
+        const name = (stat && typeof stat === "object" && (stat.name || stat.variableName)) || att.statName || att.variableName;
+        problems.push(`needs ${quantity} ${name}, has ${Number.isFinite(available) ? available : 0}`);
+      }
+    }
+    for (const itemConsumed of prop.resources?.itemsConsumed ?? []) {
+      const quantity = numberFromCalc(itemConsumed.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
+      if (quantity <= 0) continue;
+      if (!itemConsumed.itemId) {
+        problems.push(`no ammunition selected${itemConsumed.tag ? ` (${itemConsumed.tag})` : ""}`);
+        continue;
+      }
+      const item = this.char.byId.get(itemConsumed.itemId);
+      const available = item ? Number(this.view(item).quantity) || 0 : 0;
+      if (available < quantity) {
+        problems.push(`needs ${quantity} ${item ? propTitle(item) : itemConsumed.itemName || "items"}, has ${available}`);
+      }
+    }
+    return problems.length ? `This ${prop.type === "spell" ? "spell" : "action"} ${problems.join("; ")}` : undefined;
+  }
+
+  private async spendResources(prop: DCProp, targets: Targets) {
+    if (prop.uses && prop.usesLeft !== undefined && Number(prop.usesLeft) > 0) {
+      this.changes.push({ kind: "uses", propId: prop._id, delta: 1 });
+      this.push({ kind: "resource", label: "Uses left", total: Number(prop.usesLeft) - 1 }, prop);
+    }
+    for (const att of prop.resources?.attributesConsumed ?? []) {
+      if (!att.variableName) continue;
+      const stat: any = this.scope.get(att.variableName);
+      const quantity = numberFromCalc(att.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
+      if (!quantity) continue;
+      if (stat && typeof stat === "object" && stat._id && stat.type === "attribute") {
+        this.changes.push({
+          kind: "attribute",
+          propId: stat._id,
+          operation: "increment",
+          value: quantity,
+          title: propTitle(stat),
+        });
+        const left = Number(stat.value) - quantity;
+        this.push({
+          kind: "resource",
+          label: propTitle(stat),
+          text: `${quantity > 0 ? "−" : "+"}${Math.abs(quantity)}${Number.isFinite(left) ? ` (${left} left)` : ""}`,
+        }, prop);
+      }
+    }
+    for (const itemConsumed of prop.resources?.itemsConsumed ?? []) {
+      const quantity = numberFromCalc(itemConsumed.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
+      if (!quantity || !itemConsumed.itemId) continue;
+      const item = this.char.byId.get(itemConsumed.itemId);
+      if (!item) continue;
+      const effective = this.view(item);
+      this.changes.push({ kind: "itemQuantity", propId: item._id, delta: -quantity });
+      this.push({
+        kind: "resource",
+        label: propTitle(item),
+        text: `−${quantity} (${Math.max(0, (Number(effective.quantity) || 0) - quantity)} left)`,
+      }, prop);
+      // Ammunition can carry its own properties (e.g. extra damage)
+      const isAncestor = this.isAncestor(item, prop);
+      this.action.set("#ammo", { _propId: item._id });
+      this.action.push("~ammoConsumed", { value: quantity });
+      await this.afterTriggersOfAmmo(item, targets, isAncestor);
+      this.action.pop("~ammoConsumed");
+    }
+  }
+
+  private async afterTriggersOfAmmo(item: DCProp, targets: Targets, skipChildren: boolean) {
+    for (const id of item.ammoTriggerIds?.before ?? []) await this.applyTask(this.char.byId.get(id), targets);
+    for (const id of item.ammoTriggerIds?.after ?? []) await this.applyTask(this.char.byId.get(id), targets);
+    if (!skipChildren) await this.applyChildren(item, targets);
+    for (const id of item.ammoTriggerIds?.afterChildren ?? []) await this.applyTask(this.char.byId.get(id), targets);
+  }
+
+  private isAncestor(maybeAncestor: DCProp, prop: DCProp): boolean {
+    let current: DCProp | undefined = prop;
+    let guard = 0;
+    while (current?.parentId && guard++ < 200) {
+      if (current.parentId === maybeAncestor._id) return true;
+      current = this.char.byId.get(current.parentId);
+    }
+    return false;
+  }
+
+  private attackBonus(prop: DCProp, attack: CalcField): number {
+    const scope = this.scope.withProp(prop);
+    return numberFromCalc(attack, scope, this.ctx()) ?? 0;
+  }
+
+  private critTargets() {
+    const read = (name: string) => {
+      const v: any = this.scope.get(name);
+      const n = typeof v === "object" && v ? Number(v.value) : Number(v);
+      return Number.isFinite(n) && n > 0 ? n : undefined;
+    };
+    return {
+      hit: read("~criticalHitTarget") ?? read("criticalHitTarget") ?? 20,
+      miss: read("~criticalMissTarget") ?? read("criticalMissTarget") ?? 1,
+    };
+  }
+
+  private async rollAttack(prop: DCProp, attack: CalcField) {
+    for (const key of ["~attackHit", "~attackMiss", "~criticalHit", "~criticalMiss", "~attackRoll"]) {
+      this.action.push(key, {});
+    }
+    const bonus = this.attackBonus(prop, attack);
+    const suggested: Advantage =
+      attack.advantage && !attack.disadvantage ? 1 : !attack.advantage && attack.disadvantage ? -1 : 0;
+    const advantage = await this.opts.input.advantage(suggested, `${propTitle(prop)} attack`);
+    const r = await this.rollD20(advantage, bonus, `${propTitle(prop)}: attack`);
+    this.action.set("~attackDiceRoll", { value: r.natural });
+    this.action.set("~attackRoll", { value: r.total });
+    const crit = this.critTargets();
+    const criticalHit = r.natural >= crit.hit;
+    const criticalMiss = !criticalHit && r.natural <= crit.miss;
+    if (criticalHit) this.action.set("~criticalHit", { value: true });
+    if (criticalMiss) this.action.set("~criticalMiss", { value: true });
+    return { ...r, criticalHit, criticalMiss, advantage, bonus };
+  }
+
+  private async applyAttackWithoutTarget(prop: DCProp, attack: CalcField) {
+    const r = await this.rollAttack(prop, attack);
+    if (!r.criticalMiss) this.action.set("~attackHit", { value: true });
+    if (!r.criticalHit) this.action.set("~attackMiss", { value: true });
+    this.push({
+      kind: "attack",
+      label: r.criticalHit ? "Critical Hit!" : r.criticalMiss ? "Critical Miss!" : "To Hit",
+      breakdown: r.breakdown,
+      total: r.total,
+      crit: r.criticalHit,
+      fumble: r.criticalMiss,
+      advantage: r.advantage,
+      natural: r.natural,
+    }, prop);
+  }
+
+  private async applyAttackToSelf(prop: DCProp, attack: CalcField) {
+    const r = await this.rollAttack(prop, attack);
+    const armor: any = this.scope.get("armor");
+    const ac = typeof armor === "object" && armor ? Number(armor.value) : Number(armor);
+    let label = r.criticalHit ? "Critical Hit!" : r.criticalMiss ? "Critical Miss!" : "To Hit";
+    if (Number.isFinite(ac)) {
+      const hit = !r.criticalMiss && (r.criticalHit || r.total >= ac);
+      this.action.set(hit ? "~attackHit" : "~attackMiss", { value: true });
+      if (!r.criticalHit && !r.criticalMiss) label = hit ? "Hit!" : "Miss!";
+    } else {
+      if (!r.criticalMiss) this.action.set("~attackHit", { value: true });
+      if (!r.criticalHit) this.action.set("~attackMiss", { value: true });
+    }
+    this.push({
+      kind: "attack",
+      label,
+      breakdown: r.breakdown,
+      total: r.total,
+      crit: r.criticalHit,
+      fumble: r.criticalMiss,
+      advantage: r.advantage,
+      natural: r.natural,
+    }, prop);
+  }
+
+  // -------------------------------------------------------------------------
+  // Child properties
+  // -------------------------------------------------------------------------
+
+  private async applyDamage(prop: DCProp, targets: Targets) {
+    const damageTargets = prop.target === "self" ? SELF : targets;
+    const amount: CalcField | undefined = prop.amount;
+    if (!amount || (!amount.valueNode && !amount.parseNode && !amount.calculation && amount.value === undefined)) {
+      return this.afterTasks(prop, damageTargets);
+    }
+    const isHealing = prop.damageType === "healing";
+    const critValue: any = this.scope.get("~criticalHit");
+    const criticalHit = !!(critValue && typeof critValue === "object" ? critValue.value : critValue) && !isHealing;
+
+    const scope = this.scope.withProp(prop);
+    const compiled = compiledCalc(amount, scope, this.ctx()) ?? constant(0);
+    const { rolled, reduced, errors } = await this.rollTree(compiled, scope, {
+      doubleRolls: criticalHit,
+      label: `${this.titleForDamage(prop)}`,
+    });
+    for (const message of errors) this.push({ kind: "error", text: message }, prop);
+
+    let damageType: string = prop.damageType || "";
+    if (damageType === "extra") {
+      const last: any = this.scope.get("~lastDamageType");
+      if (last && typeof last.value === "string") damageType = last.value;
+    }
+    if (!isHealing && damageType) this.action.set("~lastDamageType", { value: damageType });
+
+    let damage: number | undefined;
+    if (isFiniteNode(reduced)) damage = Math.floor(reduced.value);
+
+    const entry: RollEntry = {
+      kind: isHealing ? "healing" : "damage",
+      label: isHealing ? "Healing" : criticalHit ? "Critical damage" : "Damage",
+      breakdown: rolled.parseType !== "constant" ? toString(rolled) : undefined,
+      total: damage ?? (toPrimitiveOrString(reduced) as string | undefined) ?? "",
+      damageType: isHealing ? undefined : damageType,
+      crit: criticalHit,
+    };
+
+    let damageOnSave: number | undefined;
+    if (prop.save && damage !== undefined) {
+      const dc = numberFromCalc(prop.save.dc, scope, this.ctx());
+      entry.dc = dc;
+      entry.stat = this.saveName(prop.save.stat);
+      const fn: CalcField | undefined = prop.save.damageFunction;
+      if (fn && (fn.calculation || fn.parseNode)) {
+        if (fn.calculation === "0" || fn.value === 0) {
+          damageOnSave = 0;
+          entry.saveNote = "no damage on a successful save";
+        } else {
+          const saveCompiled = recalculate(fn, scope, "compile", this.ctx());
+          if (saveCompiled) {
+            this.action.push("~damage", { value: damage });
+            const saveRoll = await this.rollTree(saveCompiled, scope, { label: "Damage on save" });
+            this.action.pop("~damage");
+            if (isFiniteNode(saveRoll.reduced)) damageOnSave = Math.floor(saveRoll.reduced.value);
+          }
+          entry.saveNote = damageOnSave !== undefined ? `${damageOnSave} on a successful save` : undefined;
+        }
+      } else {
+        damageOnSave = Math.floor(damage / 2);
+        entry.saveNote = `half (${damageOnSave}) on a successful save`;
+      }
+    }
+
+    if (damageTargets.self && damage !== undefined) {
+      let toApply = damage;
+      if (prop.save) {
+        const saved = await this.selfSave(prop.save.stat, entry.dc ?? 0, prop);
+        if (saved && damageOnSave !== undefined) toApply = damageOnSave;
+      }
+      toApply = this.applyMultipliers(toApply, damageType, isHealing);
+      this.changes.push({ kind: "health", amount: isHealing ? -toApply : toApply, damageType: isHealing ? "healing" : damageType });
+      entry.text = isHealing ? `Healed ${toApply} HP` : `Took ${toApply} damage`;
+    }
+
+    this.push(entry, prop);
+    return this.afterTasks(prop, damageTargets);
+  }
+
+  private titleForDamage(prop: DCProp): string {
+    if (prop.damageType === "healing") return "Healing";
+    return prop.damageType ? `${prop.damageType} damage` : "Damage";
+  }
+
+  private applyMultipliers(amount: number, damageType: string, isHealing: boolean): number {
+    if (isHealing || !damageType) return amount;
+    const multiplier: any = this.char.variables[damageType];
+    if (!multiplier || typeof multiplier !== "object") return amount;
+    if (multiplier.immunity) return 0;
+    if (multiplier.resistance) amount = Math.floor(amount / 2);
+    if (multiplier.vulnerability) amount = Math.floor(amount * 2);
+    return amount;
+  }
+
+  /** Roll a saving throw for the character itself. Returns true on success. */
+  private async selfSave(stat: string | undefined, dc: number, prop: DCProp): Promise<boolean> {
+    const save: any = stat ? this.scope.get(stat) : undefined;
+    if (!save || typeof save !== "object") {
+      this.push({ kind: "error", text: `No saving throw found: ${stat ?? ""}` }, prop);
+      return false;
+    }
+    const bonus = Number(save.value) || 0;
+    const advantage = (save.advantage === 1 ? 1 : save.advantage === -1 ? -1 : 0) as Advantage;
+    const r = await this.rollD20(advantage, bonus, `${this.saveName(stat)} save`);
+    const success = r.total >= dc;
+    this.action.push("~saveDiceRoll", { value: r.natural });
+    this.action.push("~saveRoll", { value: r.total });
+    this.action.push("~saveSucceeded", { value: success });
+    this.action.push("~saveFailed", { value: !success });
+    this.push({
+      kind: "save",
+      label: success ? "Successful save" : "Failed save",
+      breakdown: r.breakdown,
+      total: r.total,
+      advantage,
+      natural: r.natural,
+      success,
+      dc,
+    }, prop);
+    return success;
+  }
+
+  private async applySavingThrow(prop: DCProp, targets: Targets) {
+    const saveTargets = prop.target === "self" ? SELF : targets;
+    const scope = this.scope.withProp(prop);
+    const dc = numberFromCalc(prop.dc, scope, this.ctx());
+    if (dc === undefined) {
+      this.push({ kind: "error", text: "Saving throw requires a DC" }, prop);
+      return this.afterTasks(prop, saveTargets);
+    }
+    this.push({
+      kind: "dc",
+      label: prop.name || `${this.saveName(prop.stat)} save`,
+      dc,
+      stat: this.saveName(prop.stat),
+    }, prop);
+    if (!saveTargets.self) {
+      this.action.push("~saveFailed", { value: true });
+      this.action.push("~saveSucceeded", { value: true });
+      return this.afterTasks(prop, saveTargets);
+    }
+    await this.selfSave(prop.stat, dc, prop);
+    return this.afterTasks(prop, saveTargets);
+  }
+
+  private async applyRoll(prop: DCProp, targets: Targets) {
+    const roll: CalcField | undefined = prop.roll;
+    if (!roll || (!roll.calculation && !roll.parseNode)) return this.afterTasks(prop, targets);
+    const scope = this.scope.withProp(prop);
+    const compiled = recalculate(roll, scope, "compile", this.ctx()) ?? constant(0);
+    const { rolled, reduced, errors } = await this.rollTree(compiled, scope, { label: propTitle(prop) });
+    for (const message of errors) this.push({ kind: "error", text: message }, prop);
+    if (isFiniteNode(reduced)) {
+      if (prop.variableName) this.action.set(prop.variableName, { value: reduced.value });
+      this.push({
+        kind: "roll",
+        label: prop.name || "Roll",
+        breakdown: rolled.parseType !== "constant" ? toString(rolled) : undefined,
+        total: reduced.value,
+      }, prop);
+    }
+    return this.afterTasks(prop, targets);
+  }
+
+  private async applyBranch(prop: DCProp, targets: Targets) {
+    const scope = this.scope.withProp(prop);
+    const truthy = (name: string) => {
+      const v: any = this.scope.get(name);
+      return !!(v && typeof v === "object" ? v.value : v);
+    };
+    const children = childrenOf(this.char, prop._id);
+    switch (prop.branchType) {
+      case "if": {
+        if (!prop.condition) {
+          this.push({ kind: "error", text: "If branch does not have a condition set" }, prop);
+          return this.afterTasks(prop, targets, true);
+        }
+        return this.afterTasks(prop, targets, !truthyCalc(prop.condition, scope, this.ctx()));
+      }
+      case "index": {
+        if (!children.length) return this.afterTasks(prop, targets, true);
+        let index = numberFromCalc(prop.condition, scope, this.ctx());
+        if (index === undefined) {
+          this.push({ kind: "error", text: "Index branch did not resolve to a number" }, prop);
+          return this.afterTasks(prop, targets, true);
+        }
+        index = Math.min(Math.max(1, Math.floor(index)), children.length);
+        await this.afterTriggers(prop, targets);
+        await this.applyTask(children[index - 1], targets);
+        return this.afterChildrenTriggers(prop, targets);
+      }
+      case "hit":
+        if (truthy("~attackHit")) {
+          if (!targets.self && !this.isOnlyOutcome("~attackMiss")) this.push({ kind: "branch", label: "On hit" }, prop);
+          return this.afterTasks(prop, targets);
+        }
+        return this.afterTasks(prop, targets, true);
+      case "miss":
+        if (truthy("~attackMiss")) {
+          if (!targets.self) this.push({ kind: "branch", label: "On miss" }, prop);
+          return this.afterTasks(prop, targets);
+        }
+        return this.afterTasks(prop, targets, true);
+      case "failedSave":
+        if (truthy("~saveFailed")) {
+          if (!targets.self) this.push({ kind: "branch", label: "On failed save" }, prop);
+          return this.afterTasks(prop, targets);
+        }
+        return this.afterTasks(prop, targets, true);
+      case "successfulSave":
+        if (truthy("~saveSucceeded")) {
+          if (!targets.self) this.push({ kind: "branch", label: "On successful save" }, prop);
+          return this.afterTasks(prop, targets);
+        }
+        return this.afterTasks(prop, targets, true);
+      case "random": {
+        if (!children.length) return this.afterTasks(prop, targets, true);
+        const index = new RandomDice().roll(1, children.length)[0];
+        await this.afterTriggers(prop, targets);
+        await this.applyTask(children[index - 1], targets);
+        return this.afterChildrenTriggers(prop, targets);
+      }
+      case "choice": {
+        if (!children.length) return this.afterTasks(prop, targets, true);
+        const options = children.map((c) => ({
+          id: c._id,
+          label: propTitle(c),
+          description: c.summary?.value || c.description?.value,
+        }));
+        const chosen = await this.opts.input.choose(options, prop.text || prop.name || "Choose an option", [1, 1]);
+        const chosenChildren = children.filter((c) => chosen.includes(c._id));
+        if (!chosenChildren.length) return this.afterTasks(prop, targets, true);
+        await this.afterTriggers(prop, targets);
+        for (const child of chosenChildren) await this.applyTask(child, targets);
+        return this.afterChildrenTriggers(prop, targets);
+      }
+      case "eachTarget":
+      default:
+        return this.afterTasks(prop, targets);
+    }
+  }
+
+  /** True when only one outcome applies (so headers like "On hit" are noise). */
+  private isOnlyOutcome(otherKey: string): boolean {
+    const v: any = this.scope.get(otherKey);
+    return !(v && typeof v === "object" ? v.value : v);
+  }
+
+  private async applyAdjustment(prop: DCProp, targets: Targets) {
+    const adjTargets = prop.target === "self" ? SELF : targets;
+    const scope = this.scope.withProp(prop);
+    if (!prop.amount) {
+      this.push({ kind: "error", text: "Attribute damage does not have an amount set" }, prop);
+      return;
+    }
+    const node = recalculate(prop.amount, scope, "compile", this.ctx()) ?? constant(0);
+    const { rolled, reduced } = await this.rollTree(node, scope, { label: propTitle(prop) });
+    const value = isFiniteNode(reduced) ? reduced.value : NaN;
+    if (!Number.isFinite(value)) {
+      this.push({ kind: "error", text: "Attribute damage does not have a finite amount set" }, prop);
+      return;
+    }
+    const statName = this.statName(prop.stat);
+    const describe =
+      prop.operation === "set"
+        ? `${statName} set to ${value}`
+        : `${value >= 0 ? "−" : "+"}${Math.abs(value)} ${statName}`;
+    if (adjTargets.self && prop.stat) {
+      const stat: any = this.scope.get(prop.stat);
+      if (stat && typeof stat === "object" && stat._id && stat.type === "attribute") {
+        this.changes.push({
+          kind: "attribute",
+          propId: stat._id,
+          operation: prop.operation === "set" ? "set" : "increment",
+          value,
+          title: propTitle(prop),
+        });
+      } else {
+        this.push({ kind: "error", text: `Could not adjust ${prop.stat}, the character does not have it` }, prop);
+      }
+    }
+    this.push({
+      kind: "resource",
+      label: prop.name || (adjTargets.self ? "Self" : "Target"),
+      breakdown: rolled.parseType !== "constant" ? toString(rolled) : undefined,
+      text: adjTargets.self ? describe : `Target: ${describe}`,
+    }, prop);
+    return this.afterTasks(prop, adjTargets);
+  }
+
+  private async applyBuff(prop: DCProp, targets: Targets) {
+    const buffTargets = prop.target === "self" ? SELF : targets;
+    const description = this.inlineText(prop.description, prop);
+    if (buffTargets.self) {
+      this.changes.push({ kind: "applyProp", propId: prop._id, title: propTitle(prop) });
+    }
+    this.push({
+      kind: "info",
+      label: `${buffTargets.self ? "Gains" : "Applies"}: ${propTitle(prop)}`,
+      text: description,
+    }, prop);
+    return this.afterTasks(prop, buffTargets, true);
+  }
+
+  private async applyBuffRemover(prop: DCProp, targets: Targets) {
+    const removerTargets = prop.target === "self" ? SELF : targets;
+    if (removerTargets.self) this.changes.push({ kind: "applyProp", propId: prop._id, title: propTitle(prop) });
+    this.push({ kind: "info", label: propTitle(prop) }, prop);
+    return this.afterTasks(prop, removerTargets, true);
+  }
+
+  private async applyNote(prop: DCProp, targets: Targets) {
+    const summary = this.inlineText(prop.summary, prop);
+    const description = this.inlineText(prop.description, prop);
+    if (prop.name || summary || description) {
+      this.push({
+        kind: "note",
+        label: prop.name,
+        text: [summary, description].filter(Boolean).join("\n\n"),
+      }, prop);
+    }
+    return this.afterTasks(prop, targets);
+  }
+
+  private async applyToggle(prop: DCProp, targets: Targets) {
+    if (!prop.condition) return this.afterTasks(prop, targets, true);
+    const on = truthyCalc(prop.condition, this.scope.withProp(prop), this.ctx());
+    return this.afterTasks(prop, targets, !on);
+  }
+
+  private async applyTrigger(prop: DCProp, targets: Targets) {
+    const description = this.inlineText(prop.description, prop);
+    this.push({ kind: "note", label: propTitle(prop), text: description }, prop);
+    return this.afterTasks(prop, targets);
+  }
+
+  // -------------------------------------------------------------------------
+  // Helpers
+  // -------------------------------------------------------------------------
+
+  /** Human name for a variable like "dexteritySave" or "dexterity". */
+  statName(variableName: string | undefined): string {
+    if (!variableName) return "";
+    const v: any = this.scope.get(variableName);
+    if (v && typeof v === "object" && v.name) return v.name;
+    return humanizeVariable(variableName);
+  }
+
+  /** "Dexterity" for "dexteritySave" or a skill named "Dexterity Save". */
+  saveName(variableName: string | undefined): string {
+    return this.statName(variableName).replace(/\s*sav(e|ing throw)$/i, "");
+  }
+
+  /** Markdown text of an inline calculation field, recalculated if the action changes it. */
+  inlineText(field: InlineCalcField | undefined, prop: DCProp): string {
+    if (!field) return "";
+    const calcs = field.inlineCalculations;
+    const scope = this.scope.withProp(prop);
+    if (field.text && calcs?.length && calcs.some((c) => needsActionScope(c, scope))) {
+      let i = 0;
+      return field.text.replace(/\{([^{}]*)\}/g, (substring) => {
+        const calc = calcs[i++];
+        if (!calc) return substring;
+        const node = recalculate(calc, scope, "reduce", this.ctx());
+        const value = toPrimitiveOrString(node);
+        return value === undefined ? substring : String(value);
+      });
+    }
+    return field.value ?? field.text ?? "";
+  }
+}
+
+export function humanizeVariable(variableName: string): string {
+  const base = variableName.replace(/^[~#]/, "");
+  if (ABILITY_NAMES[base]) return ABILITY_NAMES[base];
+  const spaced = base
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Pick the kept d20 and format it like DiceCloud: "1d20 [ 14, ~~3~~ ] + 7". */
+export function d20Result(values: number[], advantage: Advantage, modifier: number) {
+  let natural: number;
+  let breakdown: string;
+  const mod = signed(modifier, true);
+  if (advantage !== 0 && values.length >= 2) {
+    const [a, b] = values;
+    const keepFirst = advantage === 1 ? a >= b : a <= b;
+    natural = keepFirst ? a : b;
+    breakdown = keepFirst ? `1d20 [ ${a}, ~~${b}~~ ] ${mod}` : `1d20 [ ~~${a}~~, ${b} ] ${mod}`;
+  } else {
+    natural = values[0];
+    breakdown = `1d20 [${natural}] ${mod}`;
+  }
+  return { natural, total: natural + modifier, breakdown, values };
+}
