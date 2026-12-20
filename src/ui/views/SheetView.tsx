@@ -10,7 +10,7 @@ import { signed } from "../../engine/format";
 import type { Visibility } from "../../engine/rollCard";
 import { inOwlbear } from "../../obr/env";
 import { extensionPath, pluginId, readLink, TokenVitals } from "../../obr/ids";
-import { linkedTokens } from "../../obr/tokens";
+import { linkTokens, linkedTokens } from "../../obr/tokens";
 import { postFrameMessage } from "../../obr/frames";
 import { useApp, useStore } from "../context";
 import { Avatar, Dialog, IconButton, Pips, Spinner } from "../components";
@@ -164,10 +164,21 @@ export function SheetView({
     if (!inOwlbear || !app.settings.syncInitiative || viewer) return;
     try {
       const mine = (await linkedTokens(store.id)).filter((t) => readLink(t.metadata)?.ownerId === app.player.id);
+      if (mine.length) {
+        app.showToast(`Initiative ${total} is in the Initiative Tracker.`);
+        return;
+      }
+      // Nothing linked yet: with your token selected, link it now
+      const selection = (await OBR.player.getSelection()) ?? [];
+      const [token] = selection.length === 1 ? await OBR.scene.items.getItems(selection) : [];
+      if (token && !readLink(token.metadata) && (token.layer === "CHARACTER" || token.layer === "MOUNT")) {
+        await linkTokens([token.id], { characterId: store.id, name: sheet!.name, ownerId: app.player.id, ownerName: app.player.name });
+        postFrameMessage({ type: "initiative", characterId: store.id, total });
+        app.showToast(`Linked ${token.name ? `"${token.name}"` : "the selected token"} to ${sheet!.name} and put initiative ${total} in the Initiative Tracker.`);
+        return;
+      }
       app.showToast(
-        mine.length
-          ? `Initiative ${total} is in the Initiative Tracker.`
-          : `Initiative ${total}. To put it in the Initiative Tracker, link your token: right-click it and choose "Link DiceCloud character".`,
+        `Initiative ${total}. To put it in the Initiative Tracker, select your token and roll again, or right-click the token and choose "Link DiceCloud character".`,
       );
     } catch {
       /* no scene open */
