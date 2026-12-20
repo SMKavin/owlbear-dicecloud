@@ -10,6 +10,7 @@ import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { actionPreview, resourceInfo, UsesPips } from "./ActionsTab";
 import { ShareButton } from "../ShareButton";
+import { activeEffectsOf } from "../../engine/effects";
 
 function levelLabel(level: number) {
   return level === 0 ? "Cantrips" : `${ordinal(level)} level`;
@@ -142,6 +143,8 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
   const { damages, saves } = actionPreview(char, spell, store.view);
   const { costs } = resourceInfo(store, spell);
   const prepared = isPrepared(spell);
+  // Its effect on you is on now: casting again won't add a second copy
+  const active = activeEffectsOf(char, store.view, spell, store.isApplying);
   const attack = spell.attackRoll?.calculation || spell.attackRoll?.parseNode ? Number(spell.attackRoll?.value) : undefined;
   const description = spell.description?.value || spell.description?.text;
   const summary = spell.summary?.value || spell.summary?.text;
@@ -163,6 +166,11 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
               {spell.concentration ? <span className="tag" title="Concentration">C</span> : null}
               {spell.ritual ? <span className="tag" title="Ritual">R</span> : null}
               {!prepared ? <span className="tag muted" title="Not prepared">unprepared</span> : null}
+              {active.length ? (
+                <span className="active-chip" title={`${active.map((e) => propTitle(e)).join(", ")} is on you now. Casting again won't add it twice.`}>
+                  Active
+                </span>
+              ) : null}
             </span>
             <span className="action-meta">
               {damages.map((d, i) => (

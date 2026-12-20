@@ -3,6 +3,8 @@ import OBR from "@owlbear-rodeo/sdk";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
+import { activeCopies, groupEffects } from "../../dicecloud/effects";
+import { canOfferEnd, effectBlockedBecause } from "../../engine/effects";
 import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
 import { rollAbilityCheck, rollDeathSave, rollFormula, rollInitiative, rollSkill } from "../../engine/checks";
@@ -481,9 +483,17 @@ export function SheetView({
               </button>
             );
           })}
-          {sheet.buffs.map((b) => (
-            <button type="button" key={b._id} className="chip buff" onClick={() => setBuff(b)} title="Show details">
-              {propTitle(b)}
+          {/* One chip per effect, even if it was added more than once */}
+          {groupEffects(sheet.buffs).map((group) => (
+            <button
+              type="button"
+              key={group[0]._id}
+              className={`chip buff ${group.length > 1 ? "repeated" : ""}`}
+              onClick={() => setBuff(group[0])}
+              title={group.length > 1 ? `Added ${group.length} times. Show details` : "Show details"}
+            >
+              {propTitle(group[0])}
+              {group.length > 1 ? ` ×${group.length}` : ""}
             </button>
           ))}
         </div>
@@ -559,30 +569,48 @@ export function SheetView({
           }}
         />
       ) : null}
-      {buff ? (
-        <Dialog
-          title={propTitle(buff)}
-          onClose={() => setBuff(undefined)}
-          actions={
-            store.canWrite && !buff.hideRemoveButton ? (
-              <button
-                type="button"
-                className="danger"
-                onClick={() => {
-                  store.removeBuff(buff);
-                  setBuff(undefined);
-                }}
-              >
-                End this effect
-              </button>
-            ) : undefined
-          }
-        >
-          <Markdown text={buff.description?.value || buff.description?.text || "No description."} />
-          {!store.canWrite ? <p className="hint">Effects are removed in DiceCloud, or here once you log in to DiceCloud in the settings.</p> : null}
-        </Dialog>
-      ) : null}
+      {buff ? <EffectDialog store={store} buff={buff} onClose={() => setBuff(undefined)} /> : null}
     </div>
+  );
+}
+
+/** An effect's description, with ways to end it or drop extra copies. */
+function EffectDialog({ store, buff, onClose }: { store: CharacterStore; buff: DCProp; onClose: () => void }) {
+  const char = store.char!;
+  const copies = activeCopies(char, buff);
+  // Effects inside features (not applied by an action) have no copies on the character
+  const removable = copies.length ? copies : [buff];
+  const count = removable.length;
+  const stuck = effectBlockedBecause(char, store.view, buff);
+  const endable = store.canWrite && canOfferEnd(buff, count, stuck);
+  const end = (which: DCProp[]) => {
+    store.endEffect(which);
+    onClose();
+  };
+  return (
+    <Dialog
+      title={propTitle(buff)}
+      onClose={onClose}
+      actions={
+        endable ? (
+          <>
+            {count > 1 && !stuck ? (
+              <button type="button" className="ghost" onClick={() => end(removable.slice(1))}>
+                Remove extra copies
+              </button>
+            ) : null}
+            <button type="button" className="danger" onClick={() => end(removable)}>
+              End this effect
+            </button>
+          </>
+        ) : undefined
+      }
+    >
+      {count > 1 ? <p className="blocked-reason">This effect was added {count} times, so it counts {count} times.</p> : null}
+      {stuck ? <p className="blocked-reason">{stuck}. Nothing in it can be used right now.</p> : null}
+      <Markdown text={buff.description?.value || buff.description?.text || "No description."} />
+      {!store.canWrite ? <p className="hint">Effects are removed in DiceCloud, or here once you log in to DiceCloud in the settings.</p> : null}
+    </Dialog>
   );
 }
 

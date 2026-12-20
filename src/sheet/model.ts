@@ -3,6 +3,7 @@
  * following the same visibility rules as DiceCloud's own sheet tabs.
  */
 import type { CharacterData, DCProp } from "../dicecloud/types";
+import { sameEffect } from "../dicecloud/effects";
 import { ancestors, descendants } from "../dicecloud/normalize";
 import { mergeVariableCopy, type PropView } from "../engine/scope";
 
@@ -260,12 +261,15 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
   // introduction card that no action applied
   const listedEvents = deathSaves?.action ? events.filter((e) => e._id !== deathSaves!.action!._id) : events;
   const inEffect = listedEvents.filter((e) => ancestors(char, e).some((a) => a.type === "buff" && !a.inactive));
+  const followUps = effectFollowUps(char, { actions }, inEffect);
   const followUpIds = new Set<string>();
-  for (const entry of effectFollowUps(char, { actions }, inEffect).bySource.values()) {
-    for (const a of entry.actions) followUpIds.add(a._id);
+  for (const entries of followUps.bySource.values()) {
+    for (const entry of entries) for (const a of entry.actions) followUpIds.add(a._id);
   }
+  // A second copy of an effect repeats its choices: they're left out everywhere
+  const duplicateIds = new Set(followUps.duplicates.map((a) => a._id));
   const effectEvents = listedEvents.filter((e) => followUpIds.has(e._id));
-  const standaloneEvents = listedEvents.filter((e) => !followUpIds.has(e._id));
+  const standaloneEvents = listedEvents.filter((e) => !followUpIds.has(e._id) && !duplicateIds.has(e._id));
 
   // Spells
   const spellLists = props.filter((p) => p.type === "spellList" && !p.inactive);
@@ -426,8 +430,12 @@ export const SPELL_SCHOOLS: Record<string, string> = {
  * right below it.
  */
 export function effectFollowUps(char: CharacterData, sheet: { actions: Record<string, DCProp[]> }, effectActions: DCProp[]) {
-  const bySource = new Map<string, { buff: DCProp; actions: DCProp[] }>();
-  const unplaced = new Map<string, { buff: DCProp; actions: DCProp[] }>();
+  type Entry = { buff: DCProp; actions: DCProp[] };
+  // One group per effect: a source can apply more than one
+  const bySource = new Map<string, Entry[]>();
+  const unplaced: Entry[] = [];
+  /** Choices in a second copy of an effect, which aren't shown */
+  const duplicates: DCProp[] = [];
   const sources = Object.values(sheet.actions).flat();
   for (const action of effectActions) {
     const buff = ancestors(char, action).find((a) => a.type === "buff" && !a.inactive);
@@ -435,11 +443,19 @@ export function effectFollowUps(char: CharacterData, sheet: { actions: Record<st
     const source = sources.find(
       (s) => s._id !== action._id && descendants(char, s._id).some((d) => d.type === "buff" && d.inactive && d.name && d.name === buff.name),
     );
-    const map = source ? bySource : unplaced;
-    const key = source ? source._id : buff._id;
-    const entry = map.get(key) ?? { buff, actions: [] };
+    const list = source ? (bySource.get(source._id) ?? []) : unplaced;
+    if (source && !bySource.has(source._id)) bySource.set(source._id, list);
+    let entry = list.find((e) => sameEffect(e.buff, buff));
+    if (!entry) {
+      entry = { buff, actions: [] };
+      list.push(entry);
+    }
+    // A second copy of the effect brings the same choices again: show them once
+    if (entry.buff._id !== buff._id) {
+      duplicates.push(action);
+      continue;
+    }
     entry.actions.push(action);
-    map.set(key, entry);
   }
-  return { bySource, unplaced: [...unplaced.values()] };
+  return { bySource, unplaced, duplicates };
 }

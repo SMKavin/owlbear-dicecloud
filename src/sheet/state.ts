@@ -139,6 +139,13 @@ export function makeView(state: LocalState): PropView {
       };
     } else if (prop.type === "item" && state.itemQty[prop._id]) {
       out = { ...prop, quantity: state.itemQty[prop._id].value };
+    } else if ((prop.type === "action" || prop.type === "spell") && prop.uses) {
+      // DiceCloud's uses left is uses minus uses used, but it sends the new
+      // uses used first and works out uses left a moment later: in between,
+      // a use given back would still read as none left
+      const uses = Number(prop.uses?.value);
+      const usesLeft = uses - (Number(prop.usesUsed) || 0);
+      if (Number.isFinite(usesLeft) && usesLeft !== Number(prop.usesLeft)) out = { ...prop, usesLeft };
     }
     cache.set(prop, out);
     return out;

@@ -1,6 +1,6 @@
 import type { DiceRoller } from "../engine/dice";
 import { localRoller } from "../engine/dice";
-import { ActionExecutor, ChoiceOption, InputProvider } from "../engine/executor";
+import { ActionExecutor, ChoiceOption, InputProvider, NothingToDo } from "../engine/executor";
 import { RollCard, Visibility, Advantage, newCardId } from "../engine/rollCard";
 import type { CharacterStore } from "../sheet/store";
 import type { PlayerInfo } from "../obr/env";
@@ -56,10 +56,13 @@ export async function performRoll(env: RollEnvironment, request: RollRequest): P
     roller,
     input,
     characterName: sheet.name,
+    effectPending: (id) => store.isApplying(id),
   });
   try {
     await request.run(exec);
   } catch (err) {
+    // Nothing happened, so there's no card to post (the caller shows why)
+    if (err instanceof NothingToDo) throw err;
     exec.entries.push({ kind: "error", text: (err as Error)?.message || String(err) });
   }
   if (store.editable) {

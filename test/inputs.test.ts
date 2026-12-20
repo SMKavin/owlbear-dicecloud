@@ -126,8 +126,8 @@ describe("choices an applied effect brings", () => {
     const char = wizard();
     const sheet = buildSheet(char, (p) => p);
     const { bySource, unplaced } = effectFollowUps(char, sheet, sheet.effectEvents);
-    expect(bySource.get("arAction00000001")?.actions.map((a) => a._id)).toEqual(["arEventApplied01"]);
-    expect(bySource.get("arAction00000001")?.buff._id).toBe("arBuffApplied001");
+    expect(bySource.get("arAction00000001")?.map((e) => e.actions.map((a) => a._id))).toEqual([["arEventApplied01"]]);
+    expect(bySource.get("arAction00000001")?.[0].buff._id).toBe("arBuffApplied001");
     expect(unplaced).toEqual([]);
     // The introduction card's button isn't a follow-up of anything
     expect(effectFollowUps(char, sheet, [char.byId.get("introEvent000001")!]).unplaced).toHaveLength(1);

@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ChoiceOption } from "../engine/executor";
+import { type ChoiceOption, NothingToDo } from "../engine/executor";
 import type { Advantage, RollCard, Visibility } from "../engine/rollCard";
 import type { PlayerInfo } from "../obr/env";
 import { getPlayer, onPlayerChange } from "../obr/env";
@@ -177,7 +177,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (nextAdvantage !== 0) setNextAdvantage(0);
         return card;
       } catch (err) {
-        showToast((err as Error)?.message || String(err), "error");
+        showToast((err as Error)?.message || String(err), err instanceof NothingToDo ? "info" : "error");
         return undefined;
       } finally {
         setRolling(false);

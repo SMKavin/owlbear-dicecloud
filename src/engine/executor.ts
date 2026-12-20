@@ -9,6 +9,8 @@
  */
 import type { CalcField, CharacterData, DCProp, InlineCalcField } from "../dicecloud/types";
 import { childrenOf, propTitle } from "../dicecloud/normalize";
+import { activeCopies } from "../dicecloud/effects";
+import { type EffectPending, uselessBecause } from "./effects";
 import { eventTriggers, triggerMatchTags } from "../dicecloud/triggers";
 import {
   EvalContext,
@@ -75,6 +77,16 @@ export interface ExecutorOptions {
   characterName: string;
   /** Called whenever a 3D dice roll is used, so the card can be marked. */
   onPhysical?: () => void;
+  /** Effects used a moment ago that DiceCloud hasn't sent back yet, which count as active. */
+  effectPending?: EffectPending;
+}
+
+/**
+ * Thrown when using an action would change nothing (its effect is already
+ * active). Nothing is spent and no roll card is made; the reason is shown.
+ */
+export class NothingToDo extends Error {
+  name = "NothingToDo";
 }
 
 type Targets = { self: boolean };
@@ -257,6 +269,9 @@ export class ActionExecutor {
 
   /** Entry point: use an action (or a spell, after castSpell picked a slot). */
   async useAction(prop: DCProp) {
+    // Checked before anything is spent: a second click on Rage mustn't take a second use
+    const useless = uselessBecause(this.char, this.opts.view, this.view(prop), this.opts.effectPending);
+    if (useless) throw new NothingToDo(`${propTitle(prop)} wasn't used: ${useless}.`);
     await this.applyTask(prop, NO_TARGET);
   }
 
@@ -376,8 +391,8 @@ export class ActionExecutor {
    * What using this action spends, worked out with the sheet's current values
    * (e.g. Lay on Hands spends whatever its Amount is set to).
    */
-  resourceCosts(prop: DCProp): { label: string; quantity: number; available?: number; propId?: string }[] {
-    const costs: { label: string; quantity: number; available?: number; propId?: string }[] = [];
+  resourceCosts(prop: DCProp): { label: string; quantity: number; available?: number; propId?: string; reset?: string }[] {
+    const costs: { label: string; quantity: number; available?: number; propId?: string; reset?: string }[] = [];
     for (const att of prop.resources?.attributesConsumed ?? []) {
       if (!att.variableName) continue;
       const stat: any = this.scope.get(att.variableName);
@@ -390,6 +405,7 @@ export class ActionExecutor {
         quantity,
         available: Number.isFinite(available) ? available : undefined,
         propId: isAttr && typeof stat._id === "string" ? stat._id : undefined,
+        reset: isAttr && typeof stat.reset === "string" ? stat.reset : undefined,
       });
     }
     return costs;
@@ -857,6 +873,11 @@ export class ActionExecutor {
     const buffTargets = prop.target === "self" ? SELF : targets;
     const description = this.inlineText(prop.description, prop);
     if (buffTargets.self) {
+      // DiceCloud would add a second copy (Rage twice gives its bonus twice)
+      if (activeCopies(this.char, prop).length || this.opts.effectPending?.(prop._id)) {
+        this.push({ kind: "info", label: `${propTitle(prop)} is already active`, text: "It wasn't added again." });
+        return;
+      }
       this.changes.push({ kind: "applyProp", propId: prop._id, title: propTitle(prop) });
     }
     this.push({

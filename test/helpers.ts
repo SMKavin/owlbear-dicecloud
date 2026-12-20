@@ -44,7 +44,12 @@ export function makeInput(opts: { advantage?: -1 | 0 | 1; choose?: string[] | ((
 export function makeExecutor(
   char: CharacterData,
   faces: Record<number, number[]>,
-  opts: { advantage?: -1 | 0 | 1; choose?: string[] | ((ids: string[]) => string[]); view?: PropView } = {},
+  opts: {
+    advantage?: -1 | 0 | 1;
+    choose?: string[] | ((ids: string[]) => string[]);
+    view?: PropView;
+    effectPending?: (templateId: string) => boolean;
+  } = {},
 ) {
   const roller = new ScriptedRoller(faces);
   const exec = new ActionExecutor({
@@ -53,6 +58,7 @@ export function makeExecutor(
     roller,
     input: makeInput(opts),
     characterName: "Thorin",
+    effectPending: opts.effectPending,
   });
   return { exec, roller };
 }

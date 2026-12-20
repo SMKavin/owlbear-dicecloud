@@ -4,6 +4,7 @@
  * locally and, when logged in with edit rights, back to DiceCloud.
  */
 import { DiceCloudError, fetchCreature } from "../dicecloud/api";
+import { activeCopies } from "../dicecloud/effects";
 import { getLive } from "../dicecloud/live";
 import { normalizeCharacter, propTitle } from "../dicecloud/normalize";
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
@@ -60,6 +61,9 @@ export interface Vitals {
 
 type Listener = () => void;
 
+/** How long an applied effect counts as active while DiceCloud sends it back. */
+const APPLY_WAIT_MS = 15_000;
+
 export class CharacterStore {
   char?: CharacterData;
   state: LocalState;
@@ -67,6 +71,8 @@ export class CharacterStore {
   private settings: Settings;
   private account?: Account;
   private listeners = new Set<Listener>();
+  /** Effect templates sent to DiceCloud to apply, and when (until the copy arrives). */
+  private applying = new Map<string, number>();
   private version = 0;
   private cached?: { version: number; view: PropView; sheet?: Sheet };
   private pending = new Map<string, number>();
@@ -259,7 +265,7 @@ export class CharacterStore {
   private saveState() {
     this.cached = undefined;
     this.state = { ...this.state, updatedAt: Date.now() };
-    writeJSON(`state.${this.id}`, this.state);
+    if (this.editable) writeJSON(`state.${this.id}`, this.state);
     this.bump();
   }
 
@@ -285,7 +291,8 @@ export class CharacterStore {
     if (changed) {
       this.state = reconciled;
       this.cached = undefined;
-      writeJSON(`state.${this.id}`, this.state);
+      // A GM's read-only copy holds the owner's state: it isn't this browser's to keep
+      if (this.editable) writeJSON(`state.${this.id}`, this.state);
     }
     return changed;
   }
@@ -424,6 +431,11 @@ export class CharacterStore {
         case "applyProp": {
           const prop = this.char.byId.get(change.propId);
           if (!prop) break;
+          if (prop.type === "buff") {
+            // Last line against a second copy: two quick clicks both got here
+            if (activeCopies(this.char, prop).length || this.isApplying(prop._id)) break;
+            if (this.canWrite) this.markApplying(prop._id);
+          }
           if (this.canWrite) {
             this.write([prop._id], change.title, () => this.live().doAction(this.id, prop._id, this.token));
           } else {
@@ -651,6 +663,34 @@ export class CharacterStore {
   removeBuff(prop: DCProp) {
     if (!this.canWrite) return;
     this.write([prop._id], propTitle(prop), () => this.live().removeProperty(prop._id, this.token));
+  }
+
+  /** End an effect: remove each of the copies given (all of them, or the extra ones). */
+  endEffect(copies: DCProp[]) {
+    for (const copy of copies) this.removeBuff(copy);
+  }
+
+  /**
+   * Whether an effect was just sent to DiceCloud to apply and its copy hasn't
+   * arrived yet. Counts as active, so a quick second click can't add another.
+   */
+  isApplying = (templateId: string): boolean => {
+    const since = this.applying.get(templateId);
+    if (since === undefined) return false;
+    const template = this.char?.byId.get(templateId);
+    if (Date.now() - since > APPLY_WAIT_MS || !template || activeCopies(this.char!, template).length) {
+      this.applying.delete(templateId);
+      return false;
+    }
+    return true;
+  };
+
+  private markApplying(templateId: string) {
+    this.applying.set(templateId, Date.now());
+    // If DiceCloud never sends the copy, the button comes back after the wait
+    setTimeout(() => {
+      if (!this.disposed) this.bump();
+    }, APPLY_WAIT_MS + 50);
   }
 
   setAttuned(prop: DCProp, attuned: boolean) {

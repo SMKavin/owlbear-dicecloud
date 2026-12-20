@@ -8,6 +8,14 @@ import {
   effectFollowUps,
 } from "../../sheet/model";
 import { actionInputs } from "../../sheet/inputs";
+import { activeCopies } from "../../dicecloud/effects";
+import {
+  activeEffectsOf,
+  backAfter,
+  canOfferEnd,
+  effectBlockedBecause,
+  uselessBecause,
+} from "../../engine/effects";
 import { ActionExecutor } from "../../engine/executor";
 import { localRoller } from "../../engine/dice";
 import {
@@ -158,8 +166,13 @@ export function resourceInfo(
   const costs: string[] = [];
   // Worked out with the sheet's current values, so a cost like "Amount" shows what will really be spent
   for (const c of exec.resourceCosts(viewed)) {
+    // Short of it: say when it comes back
+    const back =
+      c.available !== undefined && c.available < c.quantity
+        ? backAfter(c.reset)
+        : "";
     costs.push(
-      `${c.quantity} ${c.label}${c.available !== undefined ? ` (${c.available} left)` : ""}`,
+      `${c.quantity} ${c.label}${c.available !== undefined ? ` (${c.available} left${back ? `, ${back}` : ""})` : ""}`,
     );
   }
   for (const item of prop.resources?.itemsConsumed ?? []) {
@@ -330,8 +343,13 @@ export function ActionRow({
       ? Number(prop.attackRoll?.value)
       : undefined;
   const noUses = !!prop.uses && Number(prop.usesLeft) <= 0;
+  // Its effect is on the character now (Rage while raging)
+  const active = activeEffectsOf(char, store.view, prop, store.isApplying);
+  // Using it would change nothing: the effect is active already, would end at
+  // once (Arcane Recovery with no levels left), or what it restores is full
+  const useless = uselessBecause(char, store.view, prop, store.isApplying);
   // With inputs, the dialog can fix a shortfall (a smaller Amount), so let it open
-  const blocked = noUses || (!!shortfall && !inputs.length);
+  const blocked = noUses || !!useless || (!!shortfall && !inputs.length);
   const summary = prop.summary?.value || prop.summary?.text;
   const description = prop.description?.value || prop.description?.text;
 
@@ -376,7 +394,17 @@ export function ActionRow({
             style={prop.color ? { borderLeftColor: prop.color } : undefined}
           >
             <div className="action-text">
-              <span className="action-name">{propTitle(prop)}</span>
+              <span className="action-name">
+                {propTitle(prop)}
+                {active.length ? (
+                  <span
+                    className="active-chip"
+                    title={`${active.map((e) => propTitle(e)).join(", ")} is on your character now`}
+                  >
+                    Active
+                  </span>
+                ) : null}
+              </span>
               <span className="action-meta">
                 {damages.map((d, i) => (
                   <span
@@ -403,6 +431,9 @@ export function ActionRow({
                 {costs.length ? (
                   <span className="muted small">{costs.join(", ")}</span>
                 ) : null}
+                {useless && !active.length && !noUses ? (
+                  <span className="blocked-reason small">{useless}</span>
+                ) : null}
               </span>
             </div>
             <div className="action-controls">
@@ -416,7 +447,7 @@ export function ActionRow({
                   blocked
                     ? noUses
                       ? "No uses left"
-                      : shortfall
+                      : (useless ?? shortfall)
                     : attack !== undefined
                       ? "Attack (shift: advantage, ctrl: disadvantage)"
                       : "Use"
@@ -455,6 +486,68 @@ export function ActionRow({
   );
 }
 
+/**
+ * An effect on the character and the choices it brings (Arcane Recovery's
+ * "Recover Level N Spell Slot"), with a way to end it.
+ */
+function EffectGroup({
+  store,
+  buff,
+  actions,
+}: {
+  store: CharacterStore;
+  buff: DCProp;
+  actions: DCProp[];
+}) {
+  const char = store.char!;
+  const copies = activeCopies(char, buff);
+  const count = Math.max(copies.length, 1);
+  // Nothing in it can be used now: its end condition is met but DiceCloud
+  // hasn't removed it, or every choice is blocked
+  const stuck = effectBlockedBecause(char, store.view, buff);
+  const endable = store.canWrite && canOfferEnd(buff, count, stuck);
+  return (
+    <div className="follow-ups">
+      <div className="follow-ups-head">
+        <span>
+          {propTitle(buff)} is active
+          {count > 1 ? ` (${count} copies)` : ""}
+        </span>
+        <span className="row gap-s">
+          {store.canWrite && count > 1 && !stuck ? (
+            <button
+              type="button"
+              className="ghost small-btn"
+              title="Keep one copy of this effect and remove the others"
+              onClick={() => store.endEffect(copies.slice(1))}
+            >
+              Remove extra
+            </button>
+          ) : null}
+          {endable ? (
+            <button
+              type="button"
+              className="ghost small-btn"
+              title={`End ${propTitle(buff)}${count > 1 ? " (every copy)" : ""}`}
+              onClick={() => store.endEffect(copies.length ? copies : [buff])}
+            >
+              End
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {stuck ? (
+        <p className="blocked-reason small">
+          {stuck}. Nothing here can be used right now.
+        </p>
+      ) : null}
+      {actions.map((ev) => (
+        <ActionRow key={ev._id} store={store} prop={ev} />
+      ))}
+    </div>
+  );
+}
+
 export function ActionsTab({ store }: { store: CharacterStore }) {
   const sheet = store.sheet!;
   const char = store.char!;
@@ -478,31 +571,33 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
       </Empty>
     );
   }
-  const followUps = (actionId: string) => {
-    const entry = bySource.get(actionId);
-    if (!entry) return null;
-    return (
-      <div className="follow-ups">
-        <div className="follow-ups-head">{propTitle(entry.buff)} is active</div>
-        {entry.actions.map((ev) => (
-          <ActionRow key={ev._id} store={store} prop={ev} />
-        ))}
-      </div>
-    );
-  };
+  const followUps = (actionId: string) =>
+    (bySource.get(actionId) ?? []).map((entry) => (
+      <EffectGroup
+        key={entry.buff._id}
+        store={store}
+        buff={entry.buff}
+        actions={entry.actions}
+      />
+    ));
   return (
     <div className="actions-tab">
       <p className="hint">
         Click the button to roll. Shift-click for advantage, ctrl-click for
         disadvantage.
       </p>
-      {unplaced.map(({ buff, actions }) => (
-        <Section key={buff._id} title={`${propTitle(buff)} (active)`}>
-          {actions.map((a) => (
-            <ActionRow key={a._id} store={store} prop={a} />
+      {unplaced.length ? (
+        <Section title="Active effects">
+          {unplaced.map(({ buff, actions }) => (
+            <EffectGroup
+              key={buff._id}
+              store={store}
+              buff={buff}
+              actions={actions}
+            />
           ))}
         </Section>
-      ))}
+      ) : null}
       {groups.map((t) => (
         <Section key={t} title={ACTION_TYPE_LABELS[t] ?? t}>
           {sheet.actions[t].map((a) => (
