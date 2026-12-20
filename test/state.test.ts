@@ -224,6 +224,31 @@ describe("temporary hit points on sheets with no room for them", () => {
     }
   });
 
+  it("clears the change when DiceCloud's new values arrive while it's still saving", async () => {
+    const { DiceCloudLive } = await import("../src/dicecloud/live");
+    serverData.creatures[0].owner = "u1";
+    const store = await makeStore({ userId: "u1", token: "t" });
+    const temp = serverData.creatureProperties.find((p: any) => p.variableName === "tempHP");
+    const base = vi.spyOn(DiceCloudLive.prototype, "setBaseValue").mockImplementation(async () => {
+      // A live update lands before the write's reply
+      Object.assign(temp, { total: 7, value: 7, damage: 0, baseValue: { calculation: "7", value: 7 } });
+      await store.refresh();
+    });
+    const dmg = vi.spyOn(DiceCloudLive.prototype, "damageAttribute").mockResolvedValue(undefined as any);
+    try {
+      store.setTempHitPoints(7);
+      expect(store.unsavedChanges).toBe(0); // in flight, not "unsaved"
+      await vi.waitFor(() => expect(store.status.pendingWrites).toBe(0));
+      expect(store.state.attrTotal ?? {}).toEqual({});
+      expect(store.state.attrDamage).toEqual({});
+      expect(store.unsavedChanges).toBe(0);
+      expect(store.vitals().tempHp).toBe(7);
+    } finally {
+      base.mockRestore();
+      dmg.mockRestore();
+    }
+  });
+
   it("drops the local value once DiceCloud has it", async () => {
     const store = await makeStore();
     store.setTempHitPoints(7);

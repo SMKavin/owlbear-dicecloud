@@ -264,24 +264,30 @@ export class CharacterStore {
   }
 
   /** Drop local overrides DiceCloud has caught up with (unless a write is still in flight). */
-  private reconcile() {
-    if (!this.char) return;
+  /** Drop overrides DiceCloud has caught up with. Returns whether any went. */
+  private reconcile(): boolean {
+    if (!this.char) return false;
     const reconciled = reconcileState(this.state, this.char);
     // Keep overrides that still have writes in flight
     for (const [id, count] of this.pending) {
       if (count <= 0) continue;
       if (this.state.attrDamage[id]) reconciled.attrDamage[id] = this.state.attrDamage[id];
+      if (this.state.attrTotal?.[id]) reconciled.attrTotal = { ...(reconciled.attrTotal ?? {}), [id]: this.state.attrTotal[id] };
       if (this.state.usesUsed[id]) reconciled.usesUsed[id] = this.state.usesUsed[id];
       if (this.state.itemQty[id]) reconciled.itemQty[id] = this.state.itemQty[id];
     }
+    const same = (a: unknown, b: unknown) => JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
     const changed =
-      JSON.stringify(reconciled.attrDamage) !== JSON.stringify(this.state.attrDamage) ||
-      JSON.stringify(reconciled.usesUsed) !== JSON.stringify(this.state.usesUsed) ||
-      JSON.stringify(reconciled.itemQty) !== JSON.stringify(this.state.itemQty);
+      !same(reconciled.attrDamage, this.state.attrDamage) ||
+      !same(reconciled.attrTotal, this.state.attrTotal) ||
+      !same(reconciled.usesUsed, this.state.usesUsed) ||
+      !same(reconciled.itemQty, this.state.itemQty);
     if (changed) {
       this.state = reconciled;
+      this.cached = undefined;
       writeJSON(`state.${this.id}`, this.state);
     }
+    return changed;
   }
 
   private setAttrDamage(prop: DCProp, damage: number) {
@@ -369,6 +375,9 @@ export class CharacterStore {
           if (n <= 0) this.pending.delete(id);
           else this.pending.set(id, n);
         }
+        // Live updates may already have brought DiceCloud's new values while
+        // the write was in flight: drop the overrides they make redundant
+        if (!this.disposed) this.reconcile();
         this.setStatus({ pendingWrites: Math.max(0, this.status.pendingWrites - 1) });
         this.scheduleRefresh();
       });
