@@ -144,6 +144,13 @@ function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?:
       );
     case "branch":
       return <div className="entry entry-branch">{entry.label}</div>;
+    case "warning":
+      return (
+        <div className="entry entry-warning" role="note">
+          {entry.label ? <b>{entry.label}: </b> : null}
+          {entry.text}
+        </div>
+      );
     case "error":
       return (
         <div className="entry entry-error">

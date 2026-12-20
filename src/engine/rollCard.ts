@@ -15,6 +15,7 @@ export interface RollEntry {
     | "note"
     | "resource"
     | "info"
+    | "warning"
     | "error"
     | "branch";
   label?: string;

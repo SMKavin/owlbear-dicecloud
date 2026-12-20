@@ -17,7 +17,7 @@ import {
   effectBlockedBecause,
   uselessBecause,
 } from "../../engine/effects";
-import { ActionExecutor } from "../../engine/executor";
+import { ActionExecutor, tagWords } from "../../engine/executor";
 import { localRoller } from "../../engine/dice";
 import {
   ActionScope,
@@ -34,6 +34,7 @@ import { useApp } from "../context";
 import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
+import { AddButton, RemoveButton } from "../AddDialog";
 
 /** Damage, save and roll children shown as a preview on an action. */
 export function actionPreview(
@@ -180,6 +181,7 @@ export function resourceInfo(
     const q = item.quantity?.value;
     if (!q) continue;
     let linked = item.itemId ? store.prop(item.itemId) : undefined;
+    let none = false;
     if (!linked && item.tag) {
       // No item picked in DiceCloud: the roll uses the only item with this tag
       const tagged = store.char!.props.filter(
@@ -191,13 +193,26 @@ export function resourceInfo(
           p.tags.includes(item.tag!),
       );
       if (tagged.length === 1) linked = store.view(tagged[0]);
+      none = !tagged.length;
     }
     const name = linked
       ? propTitle(linked)
-      : item.itemName || item.tag || "ammo";
-    costs.push(`${q} ${name}${linked ? ` (${linked.quantity} left)` : ""}`);
+      : item.itemName || tagWords(item.tag) || "ammo";
+    costs.push(`${q} ${name}${linked ? ` (${linked.quantity} left)` : none ? " (none)" : ""}`);
   }
-  return { costs, shortfall: exec.resourceShortfall(viewed) };
+  return {
+    costs,
+    // Stops it: slots, Ki, a pool
+    shortfall: exec.resourceShortfall(viewed),
+    // Doesn't stop it (said in the log): a component or ammunition
+    // "No Find Familiar Component in the inventory; needs 2 Arrows, has 1", for the row
+    missing: exec
+      .missingItemList(viewed)
+      .map((m, i) => (i ? m.charAt(0).toLowerCase() + m.slice(1) : m))
+      .join("; "),
+    // And the log's fuller text, for its tooltip
+    missingDetail: exec.missingItems(viewed),
+  };
 }
 
 type Modifiers = {
@@ -372,7 +387,7 @@ export function ActionRow({
   const char = store.char!;
   const spent = counters ? hiddenCounters(char, store.view, prop) : [];
   const { damages, saves } = actionPreview(char, prop, store.view);
-  const { costs, shortfall } = resourceInfo(store, prop);
+  const { costs, shortfall, missing, missingDetail } = resourceInfo(store, prop);
   const inputs = store.editable ? actionInputs(char, store.view, prop) : [];
   const [asking, setAsking] = useState<Modifiers | null>(null);
   const attack =
@@ -471,6 +486,11 @@ export function ActionRow({
                 {useless && !active.length && !noUses ? (
                   <span className="blocked-reason small">{useless}</span>
                 ) : null}
+                {missing ? (
+                  <span className="missing-items small" title={missingDetail}>
+                    {missing}: it can still be used
+                  </span>
+                ) : null}
               </span>
               {spent.length ? (
                 <span className="spent-counters">
@@ -514,7 +534,10 @@ export function ActionRow({
           </>
         ) : null}
         {shortfall ? <p className="error-text small">{shortfall}</p> : null}
-        <ShareButton store={store} prop={prop} />
+        <div className="row-tools">
+          <ShareButton store={store} prop={prop} />
+          <RemoveButton store={store} prop={prop} />
+        </div>
       </Collapsible>
       {/* Outside the row's body, which only renders while it's expanded */}
       {asking ? (
@@ -616,10 +639,17 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
   );
   if (!groups.length && !unplaced.length) {
     return (
-      <Empty>
-        This character has no actions. Weapons and abilities with actions in
-        DiceCloud show up here.
-      </Empty>
+      <div className="actions-tab">
+        {store.editable ? (
+          <div className="tab-toolbar">
+            <AddButton store={store} kind="action" label="Add action" />
+          </div>
+        ) : null}
+        <Empty>
+          This character has no actions. Weapons and abilities with actions in
+          DiceCloud show up here.
+        </Empty>
+      </div>
     );
   }
   const followUps = (actionId: string) =>
@@ -634,10 +664,13 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
     ));
   return (
     <div className="actions-tab">
-      <p className="hint">
-        Click the button to roll. Shift-click for advantage, ctrl-click for
-        disadvantage.
-      </p>
+      <div className="row actions-toolbar">
+        <p className="hint">
+          Click the button to roll. Shift-click for advantage, ctrl-click for
+          disadvantage.
+        </p>
+        <AddButton store={store} kind="action" label="Add action" />
+      </div>
       {unplaced.length ? (
         <Section title="Active effects">
           {unplaced.map(({ buff, actions }) => (

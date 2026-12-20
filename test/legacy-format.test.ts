@@ -207,13 +207,15 @@ describe("dicecloud.com's calculation format", () => {
     expect(exec.changes).toContainEqual({ kind: "itemQuantity", propId: "handaxeItem00002", delta: -1 });
   });
 
-  it("explains when there is nothing to throw", async () => {
+  it("throws anyway when there is nothing to throw, and says so", async () => {
     const raw = legacyCharacter();
     (raw.creatureProperties[5] as any).tags = ["simple weapon"];
     const char = normalizeCharacter(raw);
     const { exec } = makeExecutor(char, { 20: [15], 6: [4] });
     await exec.useAction(char.byId.get("handaxeThrow0001")!);
-    expect(exec.entries.find((e) => e.kind === "error")?.text).toMatch(/needs handaxe, and you have none/);
+    expect(exec.entries.find((e) => e.kind === "warning")?.text).toBe("No Handaxe in the inventory, so none was used up.");
+    expect(exec.entries.some((e) => e.kind === "attack")).toBe(true);
+    expect(exec.changes.some((c) => c.kind === "itemQuantity")).toBe(false);
   });
 
   it("reads ~target as the character itself and its roll results", async () => {

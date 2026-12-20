@@ -293,7 +293,8 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
     .filter((p) => spellVisible(p) && !placed.has(p._id))
     .sort((a, b) => (a.level ?? 0) - (b.level ?? 0) || a.left - b.left);
   if (loose.length) spellGroups.push({ spells: loose });
-  const hasSpells = spellGroups.some((g) => g.spells.length > 0);
+  // A spell list counts even while it's empty: spells can be added to it
+  const hasSpells = spellGroups.some((g) => g.spells.length > 0 || !!g.list);
 
   // Inventory
   const containers = props.filter((p) => p.type === "container" && !p.inactive);

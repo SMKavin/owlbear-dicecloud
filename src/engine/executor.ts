@@ -81,6 +81,16 @@ export interface ExecutorOptions {
   effectPending?: EffectPending;
 }
 
+/** "findFamiliarComponent" → "Find Familiar Component", for naming an item asked for by tag. */
+export function tagWords(tag: unknown): string {
+  if (typeof tag !== "string" || !tag.trim()) return "";
+  return tag
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 /**
  * Thrown when using an action would change nothing (its effect is already
  * active). Nothing is spent and no roll card is made; the reason is shown.
@@ -332,6 +342,11 @@ export class ActionExecutor {
       this.blocked = true;
       return;
     }
+    // A missing component or ammunition doesn't stop it: the log says what's missing
+    const missing = this.missingItems(prop);
+    if (missing) {
+      this.push({ kind: "warning", label: prop.type === "spell" ? "Missing component" : "Missing items", text: missing }, prop);
+    }
 
     await this.spendResources(prop, targets);
 
@@ -349,7 +364,11 @@ export class ActionExecutor {
     await this.afterChildrenTriggers(prop, targets);
   }
 
-  /** Describes missing resources, or returns undefined if the action can be used. */
+  /**
+   * Describes missing attributes (slots, Ki, a pool), which stop the action,
+   * or returns undefined if it can be used. Missing items don't stop it: see
+   * missingItems.
+   */
   resourceShortfall(prop: DCProp): string | undefined {
     const problems: string[] = [];
     for (const att of prop.resources?.attributesConsumed ?? []) {
@@ -363,28 +382,45 @@ export class ActionExecutor {
         problems.push(`needs ${quantity} ${name}, has ${Number.isFinite(available) ? available : 0}`);
       }
     }
+    return problems.length ? `This ${prop.type === "spell" ? "spell" : "action"} ${problems.join("; ")}` : undefined;
+  }
+
+  /**
+   * Items it uses up that the character doesn't have, such as Find Familiar's
+   * component or arrows: "No Find Familiar Component in the inventory". It's
+   * still used (nothing is taken from those items). Empty if all are there.
+   */
+  missingItemList(prop: DCProp): string[] {
+    const problems: string[] = [];
     for (const itemConsumed of prop.resources?.itemsConsumed ?? []) {
       const quantity = numberFromCalc(itemConsumed.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
       if (quantity <= 0) continue;
       if (!itemConsumed.itemId) {
         // No item picked in DiceCloud: any item with the right tag will do.
         const candidates = this.ammoCandidates(itemConsumed);
-        const tag = itemConsumed.tag ? ` ${itemConsumed.tag}` : " ammunition";
-        if (!candidates.length) {
-          problems.push(`needs${tag}, and you have none`);
-          continue;
-        }
-        const most = Math.max(...candidates.map((c) => Number(c.quantity) || 0));
-        if (most < quantity) problems.push(`needs ${quantity}${tag}, has ${most}`);
+        const name = tagWords(itemConsumed.tag) || "ammunition";
+        const most = candidates.length ? Math.max(...candidates.map((c) => Number(c.quantity) || 0)) : 0;
+        if (!candidates.length) problems.push(`No ${name} in the inventory`);
+        else if (most < quantity) problems.push(`Needs ${quantity} ${name}, has ${most}`);
         continue;
       }
       const item = this.char.byId.get(itemConsumed.itemId);
       const available = item ? Number(this.view(item).quantity) || 0 : 0;
       if (available < quantity) {
-        problems.push(`needs ${quantity} ${item ? propTitle(item) : itemConsumed.itemName || "items"}, has ${available}`);
+        problems.push(`Needs ${quantity} ${item ? propTitle(item) : itemConsumed.itemName || "items"}, has ${available}`);
       }
     }
-    return problems.length ? `This ${prop.type === "spell" ? "spell" : "action"} ${problems.join("; ")}` : undefined;
+    return problems;
+  }
+
+  /** What the log says about missing items (see missingItemList), or undefined if none are. */
+  missingItems(prop: DCProp): string | undefined {
+    const problems = this.missingItemList(prop);
+    if (!problems.length) return undefined;
+    const none = problems.length === 1 ? `${problems[0]}, so none was used up.` : `${problems.join(". ")}. None of these was used up.`;
+    // A spell's material says what the component is ("10 gp worth of charcoal...")
+    const material = prop.type === "spell" && typeof prop.material === "string" && prop.material.trim() ? ` It needs ${prop.material.trim().replace(/\.$/, "")}.` : "";
+    return `${none}${material}`;
   }
 
   /**
@@ -445,6 +481,8 @@ export class ActionExecutor {
         : await this.pickAmmo(itemConsumed, quantity, prop);
       if (!item) continue;
       const effective = this.view(item);
+      // Not enough of it: used without it (the log already says so)
+      if (quantity > 0 && (Number(effective.quantity) || 0) < quantity) continue;
       this.changes.push({ kind: "itemQuantity", propId: item._id, delta: -quantity });
       this.push({
         kind: "resource",
@@ -475,7 +513,7 @@ export class ActionExecutor {
     if (usable.length <= 1) return usable[0];
     const chosen = await this.opts.input.choose(
       usable.map((c) => ({ id: c._id, label: `${propTitle(c)} (${Number(c.quantity) || 0})` })),
-      `Which ${itemConsumed.tag || "ammunition"} for ${propTitle(prop)}?`,
+      `Which ${tagWords(itemConsumed.tag) || "ammunition"} for ${propTitle(prop)}?`,
       [1, 1],
     );
     return usable.find((c) => c._id === chosen[0]) ?? usable[0];

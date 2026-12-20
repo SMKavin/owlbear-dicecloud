@@ -59,12 +59,19 @@ export class DdpClient {
   collections = new Map<string, Map<string, Doc>>();
   private changeListeners = new Set<(collection: string, id: string) => void>();
   private statusListeners = new Set<(status: DdpStatus) => void>();
+  private reconnectListeners = new Set<() => void>();
 
   constructor(private url: string) {}
 
   onChange(listener: (collection: string, id: string) => void) {
     this.changeListeners.add(listener);
     return () => this.changeListeners.delete(listener);
+  }
+
+  /** Called after a reconnect, once login and subscriptions have been sent again. */
+  onReconnected(listener: () => void) {
+    this.reconnectListeners.add(listener);
+    return () => this.reconnectListeners.delete(listener);
   }
 
   onStatus(listener: (status: DdpStatus) => void) {
@@ -190,6 +197,7 @@ export class DdpClient {
 
   private async onConnected() {
     this.reconnectDelay = 1000;
+    const reconnected = this.everConnected;
     if (this.everConnected) {
       // The server resends everything on resubscribe; drop what we had
       this.collections.clear();
@@ -209,6 +217,7 @@ export class DdpClient {
     }
     const waiters = this.connectWaiters.splice(0);
     waiters.forEach((w) => w.resolve());
+    if (reconnected) this.reconnectListeners.forEach((l) => l());
   }
 
   private handle(msg: any) {
@@ -353,6 +362,18 @@ export class DdpClient {
       });
       this.send({ msg: "sub", id, name, params });
     });
+    return id;
+  }
+
+  /**
+   * Subscribe without waiting for it to be ready, for publications that only
+   * send something once told what to send (DiceCloud's library search).
+   */
+  async subscribeNow(name: string, params: unknown[]): Promise<string> {
+    await this.connect();
+    const id = `s${this.nextId++}`;
+    this.subs.set(id, { id, name, params, ready: false, onReady: [] });
+    this.send({ msg: "sub", id, name, params });
     return id;
   }
 

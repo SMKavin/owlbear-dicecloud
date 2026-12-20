@@ -5,6 +5,7 @@ import { tidyNumber } from "../../engine/format";
 import { Collapsible, Counter, Empty, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
+import { AddButton, RemoveButton } from "../AddDialog";
 
 function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCProp; depth?: number }) {
   const quantity = Number(item.quantity) || 0;
@@ -54,7 +55,10 @@ function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCPr
     >
       {description ? <Markdown text={description} /> : null}
       {item.value ? <p className="muted small">Value: {tidyNumber(item.value)} gp each</p> : null}
-      {description ? <ShareButton store={store} prop={item} /> : null}
+      <div className="row-tools">
+        {description ? <ShareButton store={store} prop={item} /> : <span />}
+        <RemoveButton store={store} prop={item} noun={item.type === "container" ? "and everything in it" : undefined} />
+      </div>
     </Collapsible>
   );
 }
@@ -70,6 +74,11 @@ export function GearTab({ store }: { store: CharacterStore }) {
 
   return (
     <div className="gear-tab">
+      {store.editable ? (
+        <div className="tab-toolbar">
+          <AddButton store={store} kind="item" label="Add item" />
+        </div>
+      ) : null}
       {coinItems.length ? (
         <Section title="Coins" right={coins.length ? <span className="muted small">{coins.map((k) => `${sheet.coins[k]} ${k}`).join(" · ")}</span> : null}>
           {coinItems.map((c) => (
@@ -102,9 +111,12 @@ export function GearTab({ store }: { store: CharacterStore }) {
           key={container._id}
           title={propTitle(container)}
           right={
-            <span className="muted small">
-              {container.contentsWeight !== undefined ? `${tidyNumber(container.contentsWeight)} lb` : ""}
-              {container.carried === false ? " · not carried" : ""}
+            <span className="row gap-s">
+              <span className="muted small">
+                {container.contentsWeight !== undefined ? `${tidyNumber(container.contentsWeight)} lb` : ""}
+                {container.carried === false ? " · not carried" : ""}
+              </span>
+              <AddButton store={store} kind="item" label="Add" initialPlace={container._id} />
             </span>
           }
         >

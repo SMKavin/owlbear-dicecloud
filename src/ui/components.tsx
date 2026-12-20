@@ -179,14 +179,27 @@ export function Dialog({
   actions?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") close.current();
     };
     window.addEventListener("keydown", onKey);
-    ref.current?.querySelector<HTMLElement>("input, button.primary, button")?.focus();
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+  // Focus once, when it opens: callers pass a new onClose every render, and
+  // focusing again then would pull the cursor out of whatever is being typed
+  // in. The cursor goes to the field marked for it, else the first text box,
+  // else the close button; and stays put if something inside already has it.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root || root.contains(document.activeElement)) return;
+    const field =
+      root.querySelector<HTMLElement>("[data-autofocus]") ??
+      root.querySelector<HTMLElement>(".dialog-body input:not([type=hidden]):not(:disabled), .dialog-body textarea:not(:disabled)");
+    (field ?? root.querySelector<HTMLElement>("button"))?.focus();
+  }, []);
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={ref}>

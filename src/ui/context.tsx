@@ -24,6 +24,12 @@ interface ChoiceState {
   resolve: (ids: string[]) => void;
 }
 
+/** A button on a toast, such as Undo. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 interface AppState {
   player: PlayerInfo;
   settings: Settings;
@@ -43,8 +49,9 @@ interface AppState {
   roll: (store: CharacterStore, request: RollRequest, event?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => Promise<RollCard | undefined>;
   choice?: ChoiceState;
   answerChoice: (ids: string[]) => void;
-  toast?: { message: string; kind: "info" | "error" };
-  showToast: (message: string, kind?: "info" | "error") => void;
+  toast?: { message: string; kind: "info" | "error"; action?: ToastAction };
+  /** A short message; with an action (Undo) it stays a little longer. */
+  showToast: (message: string, kind?: "info" | "error", action?: ToastAction) => void;
 }
 
 const AppContext = createContext<AppState | null>(null);
@@ -126,10 +133,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCharactersState(list);
   }, []);
 
-  const showToast = useCallback((message: string, kind: "info" | "error" = "info") => {
-    setToast({ message, kind });
+  const showToast = useCallback((message: string, kind: "info" | "error" = "info", action?: ToastAction) => {
+    setToast({ message, kind, action });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(undefined), kind === "error" ? 7000 : 3500);
+    toastTimer.current = setTimeout(() => setToast(undefined), action ? 8000 : kind === "error" ? 7000 : 3500);
   }, []);
 
   const choose = useCallback(

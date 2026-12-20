@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
@@ -10,6 +10,7 @@ import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { actionPreview, resourceInfo, UsesPips } from "./ActionsTab";
 import { ShareButton } from "../ShareButton";
+import { AddButton, RemoveButton } from "../AddDialog";
 import { activeEffectsOf } from "../../engine/effects";
 
 function levelLabel(level: number) {
@@ -21,6 +22,9 @@ export function SpellsTab({ store }: { store: CharacterStore }) {
   const sheet = store.sheet!;
   const [casting, setCasting] = useState<{ spell: DCProp; event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean } }>();
   const preparedOnly = app.settings.preparedOnly;
+  // Spells added here show even while "Prepared spells only" is on, until they're prepared
+  const [justAdded, setJustAdded] = useState<ReadonlySet<string>>(new Set());
+  const onAdded = (id: string) => setJustAdded((s) => new Set(s).add(id));
 
   const cast = (spell: DCProp, options: SpellCastOptions, e?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => {
     const level = spell.level ?? 0;
@@ -72,17 +76,20 @@ export function SpellsTab({ store }: { store: CharacterStore }) {
         </Section>
       ) : null}
 
-      <label className="check-row">
-        <input
-          type="checkbox"
-          checked={preparedOnly}
-          onChange={(e) => app.setSettings({ ...app.settings, preparedOnly: e.target.checked })}
-        />
-        Prepared spells only
-      </label>
+      <div className="row spells-toolbar">
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={preparedOnly}
+            onChange={(e) => app.setSettings({ ...app.settings, preparedOnly: e.target.checked })}
+          />
+          Prepared spells only
+        </label>
+        <AddButton store={store} kind="spell" label="Add spell" onAdded={onAdded} />
+      </div>
 
       {sheet.spellGroups.map((group, gi) => {
-        const spells = group.spells.filter((s) => !preparedOnly || isPrepared(s));
+        const spells = group.spells.filter((s) => !preparedOnly || isPrepared(s) || justAdded.has(s._id));
         const byLevel = new Map<number, DCProp[]>();
         for (const s of spells) {
           const l = s.level ?? 0;
@@ -105,6 +112,7 @@ export function SpellsTab({ store }: { store: CharacterStore }) {
                       {prepared}/{String(maxPrepared)} prepared
                     </span>
                   ) : null}
+                  <AddButton store={store} kind="spell" label="Add" initialPlace={list._id} onAdded={onAdded} />
                 </span>
               ) : null
             }
@@ -141,7 +149,7 @@ export function SpellsTab({ store }: { store: CharacterStore }) {
 function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCProp; onCast: (e: React.MouseEvent) => void }) {
   const char = store.char!;
   const { damages, saves } = actionPreview(char, spell, store.view);
-  const { costs } = resourceInfo(store, spell);
+  const { costs, missing, missingDetail } = resourceInfo(store, spell);
   const prepared = isPrepared(spell);
   // Its effect on you is on now: casting again won't add a second copy
   const active = activeEffectsOf(char, store.view, spell, store.isApplying);
@@ -184,6 +192,11 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
                 </span>
               ))}
               {costs.length ? <span className="muted small">{costs.join(", ")}</span> : null}
+              {missing ? (
+                <span className="missing-items small" title={missingDetail}>
+                  {missing}: it can still be cast
+                </span>
+              ) : null}
             </span>
           </div>
           <div className="action-controls">
@@ -203,7 +216,13 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
       </p>
       {summary ? <Markdown text={summary} /> : null}
       {description && description !== summary ? <Markdown text={description} className="muted-md" /> : null}
-      <ShareButton store={store} prop={spell} />
+      <div className="row-tools">
+        <span className="row gap">
+          <ShareButton store={store} prop={spell} />
+          <PreparedToggle store={store} spell={spell} />
+        </span>
+        <RemoveButton store={store} prop={spell} />
+      </div>
     </Collapsible>
   );
 }
@@ -255,5 +274,41 @@ function CastDialog({
         </button>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * DiceCloud's "prepared" checkbox: a spell that isn't prepared (or always
+ * prepared) is switched off there, so one added from a library needs it.
+ */
+function PreparedToggle({ store, spell }: { store: CharacterStore; spell: DCProp }) {
+  const app = useApp();
+  // What was clicked, until DiceCloud sends it back
+  const [pending, setPending] = useState<boolean>();
+  const on = !!spell.prepared || !!spell.alwaysPrepared;
+  useEffect(() => {
+    if (pending === undefined) return;
+    if (pending === on) {
+      setPending(undefined);
+      return;
+    }
+    const timer = setTimeout(() => setPending(undefined), 5000);
+    return () => clearTimeout(timer);
+  }, [pending, on]);
+  if (!store.editable || !store.canWrite || (spell.level ?? 0) === 0) return null;
+  const set = async (value: boolean) => {
+    setPending(value);
+    try {
+      await store.updateFields(spell, { prepared: value });
+    } catch (err) {
+      setPending(undefined);
+      app.showToast((err as Error)?.message || String(err), "error");
+    }
+  };
+  return (
+    <label className="check-row prepared-toggle" title={spell.alwaysPrepared ? "Always prepared" : undefined}>
+      <input type="checkbox" checked={pending ?? on} disabled={!!spell.alwaysPrepared || pending !== undefined} onChange={(e) => void set(e.target.checked)} />
+      Prepared
+    </label>
   );
 }

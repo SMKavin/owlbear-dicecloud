@@ -14,6 +14,7 @@ An Owlbear Rodeo extension that brings your [DiceCloud](https://dicecloud.com) (
 - **The GM sees every sheet, players only their own:** the GM can open any player's linked token or use the **Party** screen, which lists every player's characters with HP, AC and concentration. Players can only open their own sheets. If DiceCloud won't show a private character to the GM, the player's browser sends the GM a read-only copy.
 - **GM damage tools:** on any damage or healing roll in the log, the GM can apply the amount to the selected tokens: full, half (resistance or a successful save) or double.
 - **DiceCloud login to save changes:** opens private characters and saves every change back to DiceCloud: HP, temp HP, uses, slots, resources, items and rests, as well as buffs such as Rage starting and ending. It also turns on live updates both ways: edit the sheet in DiceCloud and Owlbear updates within a second.
+- **Add, edit and remove from Owlbear, as in DiceCloud:** search your DiceCloud libraries (Tameran's Library of Everything, or any you own or subscribe to) for items, spells, features, actions and conditions, and add them to the character; or make your own item or feature. Write, edit and remove notes, and change alignment and gender. Everything goes straight to DiceCloud (needs a login).
 
 ## 1. Put the extension online
 
@@ -52,7 +53,10 @@ Every player who wants their own sheet just opens the extension from the toolbar
 - **Share a description:** open a spell, action, feature or item and press **Share to log**.
 - **Healing yourself:** if you were the target of your own healing roll (Lay on Hands, Cure Wounds), press **Heal me** on it in the log.
 - **GM:** the token button in the sheet's header (or *Party* on the start screen) opens the Party screen. To deal a player's damage to monsters, select the tokens and press **Apply to selected**, **½** or **×2** on the roll in the log.
-- **Spells:** pick a slot when casting. Higher slots upcast automatically.
+- **Spells:** pick a slot when casting. Higher slots upcast automatically. A spell that uses up an item it needs (Find Familiar's component) is still cast without it: the spell shows what's missing, and the log says so with the material it needs. The same goes for ammunition. Slots, Ki and other resources still have to be there.
+- **Adding things:** press **+ Add item** (Gear), **+ Add spell** (Spells, or **+ Add** on one spell list), **+ Add feature**, **+ Add action** or **+ Effect** (in the header, for conditions such as Poisoned). Search, press **Add**, and it's on the character in DiceCloud and in Owlbear. *Add to* picks the container or spell list, and **Make your own** makes an item or feature with your own text. Spells from a library come unprepared: open one and tick **Prepared**.
+- **Removing things:** open an item, spell, feature or action and press **Remove**. **Undo** on the message brings it back. Parts of something else, such as a weapon's attack or a class's own features, aren't removed on their own.
+- **Notes:** in the Notes tab, **+ New note** writes one and **Edit** changes one (title, summary and text; Markdown works). Alignment and gender save when you leave the field or press Enter.
 - **Actions that need a number:** some features spend an amount you choose, like Lay on Hands (the *Amount* field in many DiceCloud libraries). Press **Use** and the sheet asks how much, shows what it will spend and stops you going over what's left.
 - **Effects that bring choices:** when an action applies an effect with its own buttons, like Arcane Recovery's *Recover Level N Spell Slot*, those buttons appear right under the action in the Actions tab.
 - **No wasted uses:** an action that would change nothing is greyed out with the reason, and isn't spent if it's clicked anyway (two quick clicks included). That covers Rage while already raging, Arcane Recovery with no levels left or no used slot to recover, and recovering a slot level that's already full. An action whose effect is on shows *Active*, and an effect is never added twice.
@@ -71,6 +75,7 @@ Every player who wants their own sheet just opens the extension from the toolbar
 | Private / shared characters | | ✓ |
 | HP, slots, resources, uses, items, rests | Tracked in Owlbear, in this browser | Saved to DiceCloud |
 | Buffs from actions (Rage and similar), ending buffs, toggles, equipping | Change them in DiceCloud | ✓ |
+| Adding from libraries, removing, notes, alignment and gender | Change them in DiceCloud | ✓ |
 | Changes made in DiceCloud | Appear live | Appear live |
 
 Without a login, everything you track stays in that browser. **Refresh** (the cloud icon) pulls new stats from DiceCloud, such as after a level-up, and keeps your tracked HP and slots. If you sign in to DiceCloud with Google or Patreon, you can paste a login token instead of a password (Settings explains how). Your login stays in this browser and is only sent to DiceCloud.
@@ -89,7 +94,7 @@ If changes made in Owlbear haven't reached DiceCloud (you weren't signed in yet,
 
 ```bash
 npm install
-npm test          # 134 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, DiceCloud live protocol
+npm test          # 159 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
 ```

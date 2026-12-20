@@ -5,8 +5,9 @@
  */
 import { DiceCloudError, fetchCreature } from "../dicecloud/api";
 import { activeCopies } from "../dicecloud/effects";
-import { getLive } from "../dicecloud/live";
-import { normalizeCharacter, propTitle } from "../dicecloud/normalize";
+import { type DocRef, getLive } from "../dicecloud/live";
+import type { LibrarySearch } from "../dicecloud/library";
+import { descendants, normalizeCharacter, propTitle } from "../dicecloud/normalize";
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
 import type { StateChange } from "../engine/executor";
 import type { PropView } from "../engine/scope";
@@ -164,6 +165,16 @@ export class CharacterStore {
 
   get loggedIn(): boolean {
     return !!this.account;
+  }
+
+  /** Why changes made here can't go to DiceCloud, in words for the player; undefined if they can. */
+  get writeBlockedReason(): string | undefined {
+    if (this.canWrite) return undefined;
+    if (!this.editable) return "This sheet can only be viewed here.";
+    if (!this.account) return "Log in to DiceCloud in the settings (the gear at the top) to change this character from Owlbear.";
+    if (!this.settings.writeBack) return "Turn on “Save changes back to DiceCloud” in the settings (the gear at the top) to change this character from Owlbear.";
+    if (!this.char) return "The character is still loading.";
+    return "Your DiceCloud account can't edit this character. Its owner can share it with you as an editor in DiceCloud.";
   }
 
   // -------------------------------------------------------------------------
@@ -374,8 +385,7 @@ export class CharacterStore {
 
   private write(propIds: string[], label: string, fn: () => Promise<void>) {
     if (!this.canWrite) return;
-    for (const id of propIds) this.pending.set(id, (this.pending.get(id) ?? 0) + 1);
-    this.setStatus({ pendingWrites: this.status.pendingWrites + 1 });
+    this.beginWrite(propIds);
     fn()
       .then(() => {
         if (this.status.syncError) this.setStatus({ syncError: undefined });
@@ -386,26 +396,125 @@ export class CharacterStore {
           syncError: `Couldn't save ${label} to DiceCloud (${(err as Error)?.message || err}). The change is kept in Owlbear.`,
         });
       })
-      .finally(() => {
-        for (const id of propIds) {
-          const n = (this.pending.get(id) ?? 1) - 1;
-          if (n <= 0) this.pending.delete(id);
-          else this.pending.set(id, n);
-        }
-        // Live updates may already have brought DiceCloud's new values while
-        // the write was in flight: drop the overrides they make redundant
-        if (!this.disposed) this.reconcile();
-        // Or the update is still on its way: don't call the change unsaved meanwhile
-        if (this.status.live === "live" && !this.disposed) {
-          const now = Date.now();
-          for (const id of propIds) this.settling.set(id, now);
-          setTimeout(() => {
-            if (!this.disposed) this.bump();
-          }, SETTLE_MS + 50);
-        }
-        this.setStatus({ pendingWrites: Math.max(0, this.status.pendingWrites - 1) });
-        this.scheduleRefresh();
-      });
+      .finally(() => this.endWrite(propIds));
+  }
+
+  /**
+   * A change the caller waits for, such as adding something: the result (the
+   * new property's id) goes back to where it was asked for, and so does a
+   * failure. Nothing is kept in Owlbear if it fails, so there's no banner.
+   */
+  private async writeAwait<T>(propIds: string[], label: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.canWrite) throw new Error(this.writeBlockedReason);
+    this.beginWrite(propIds);
+    try {
+      return await fn();
+    } catch (err) {
+      console.warn(`DiceCloud write failed (${label})`, err);
+      throw new Error(`Couldn't save ${label} to DiceCloud: ${(err as Error)?.message || err}`);
+    } finally {
+      this.endWrite(propIds);
+    }
+  }
+
+  private beginWrite(propIds: string[]) {
+    for (const id of propIds) this.pending.set(id, (this.pending.get(id) ?? 0) + 1);
+    this.setStatus({ pendingWrites: this.status.pendingWrites + 1 });
+  }
+
+  private endWrite(propIds: string[]) {
+    for (const id of propIds) {
+      const n = (this.pending.get(id) ?? 1) - 1;
+      if (n <= 0) this.pending.delete(id);
+      else this.pending.set(id, n);
+    }
+    // Live updates may already have brought DiceCloud's new values while
+    // the write was in flight: drop the overrides they make redundant
+    if (!this.disposed) this.reconcile();
+    // Or the update is still on its way: don't call the change unsaved meanwhile
+    if (this.status.live === "live" && !this.disposed) {
+      const now = Date.now();
+      for (const id of propIds) this.settling.set(id, now);
+      setTimeout(() => {
+        if (!this.disposed) this.bump();
+      }, SETTLE_MS + 50);
+    }
+    this.setStatus({ pendingWrites: Math.max(0, this.status.pendingWrites - 1) });
+    this.scheduleRefresh();
+  }
+
+  // -------------------------------------------------------------------------
+  // Adding, editing and removing properties, as DiceCloud's own sheet does
+  // -------------------------------------------------------------------------
+
+  /** Where a new property goes: inside a property (a spell list, a container), or on the character. */
+  private parentRef(parentId?: string): DocRef {
+    return parentId ? { id: parentId, collection: "creatureProperties" } : { id: this.id, collection: "creatures" };
+  }
+
+  /**
+   * An order that puts a new property last inside its parent, as DiceCloud's
+   * add button does (it renumbers everything afterwards).
+   */
+  private orderAtEnd(parentId?: string): number | undefined {
+    const char = this.char;
+    if (!char) return undefined;
+    const inside = parentId ? descendants(char, parentId) : char.props;
+    const orders = inside.map((p) => Number(p.order)).filter((n) => Number.isFinite(n));
+    if (orders.length) return Math.max(...orders) + 0.5;
+    const parent = parentId ? char.byId.get(parentId) : undefined;
+    return (Number(parent?.order) || 0) + 0.5;
+  }
+
+  /**
+   * Search the libraries the logged-in player can use, as DiceCloud's add
+   * dialog does. The caller stops the search when it's done with it.
+   */
+  searchLibrary(): Promise<LibrarySearch> {
+    if (!this.account) return Promise.reject(new Error("Log in to DiceCloud in the settings to search its libraries."));
+    return this.live().searchLibrary(this.id, this.token);
+  }
+
+  /** Copy something from a library into the character (inside `parentId`, or on the character). Returns its id. */
+  addFromLibrary(nodeId: string, name: string, parentId?: string): Promise<string> {
+    return this.writeAwait([], name, () =>
+      this.live().insertFromLibrary(nodeId, this.parentRef(parentId), this.orderAtEnd(parentId), this.token),
+    );
+  }
+
+  /** Add a property made here (a note, a custom item). Returns its id. */
+  addProperty(property: Record<string, unknown>, parentId?: string): Promise<string> {
+    const doc = { tags: [], ...property, order: this.orderAtEnd(parentId) ?? 0 };
+    const label = typeof property.name === "string" && property.name ? property.name : String(property.type ?? "it");
+    return this.writeAwait([], label, () => this.live().insertProperty(doc, this.parentRef(parentId), this.token));
+  }
+
+  /**
+   * Change some of a property's fields, by path ("name", "summary.text").
+   * Empty text clears the field, as DiceCloud does.
+   */
+  async updateFields(prop: DCProp, fields: Record<string, string | number | boolean | null>) {
+    for (const [path, value] of Object.entries(fields)) {
+      await this.writeAwait([prop._id], propTitle(prop), () =>
+        this.live().updateProperty(prop._id, path.split("."), value === "" ? null : value, this.token),
+      );
+    }
+  }
+
+  /** Change one of the character's own details (alignment, gender). */
+  setCreatureField(field: "alignment" | "gender", value: string): Promise<void> {
+    const trimmed = value.trim();
+    return this.writeAwait([], field, () => this.live().updateCreature(this.id, [field], trimmed || null, this.token));
+  }
+
+  /** Remove a property (DiceCloud keeps it, so it can be restored). */
+  removeProp(prop: DCProp): Promise<void> {
+    return this.writeAwait([prop._id], propTitle(prop), () => this.live().removeProperty(prop._id, this.token));
+  }
+
+  /** Bring back a property removed with removeProp. */
+  restoreProp(propId: string, title: string): Promise<void> {
+    return this.writeAwait([propId], title, () => this.live().restoreProperty(propId, this.token));
   }
 
   private get token() {

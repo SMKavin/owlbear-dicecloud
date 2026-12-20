@@ -45,7 +45,24 @@ function Shell() {
           </div>
         </Dialog>
       ) : null}
-      {app.toast ? <div className={`toast ${app.toast.kind}`} role="status">{app.toast.message}</div> : null}
+      {app.toast ? (
+        <div className={`toast ${app.toast.kind}`} role="status">
+          <span>{app.toast.message}</span>
+          {app.toast.action ? (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                const action = app.toast?.action;
+                app.showToast("Undoing…");
+                action?.run();
+              }}
+            >
+              {app.toast.action.label}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
@@ -24,6 +24,7 @@ import { ActionsTab } from "./ActionsTab";
 import { SpellsTab } from "./SpellsTab";
 import { GearTab } from "./GearTab";
 import { FeaturesTab, NotesTab } from "./FeaturesTab";
+import { AddButton } from "../AddDialog";
 import { LogTab, gmApplyHandler } from "./LogTab";
 import { classSummary } from "./ImportView";
 
@@ -453,7 +454,7 @@ export function SheetView({
         </div>
       ) : null}
 
-      {sheet.toggles.length || sheet.buffs.length || concentration ? (
+      {sheet.toggles.length || sheet.buffs.length || concentration || (store.editable && store.canWrite) ? (
         <div className="chips-row">
           {concentration ? (
             <button
@@ -496,6 +497,8 @@ export function SheetView({
               {group.length > 1 ? ` ×${group.length}` : ""}
             </button>
           ))}
+          {/* Conditions come up often in play: Poisoned, Prone... */}
+          {store.canWrite ? <AddButton store={store} kind="buff" label="Effect" className="chip add-chip" /> : null}
         </div>
       ) : null}
 
@@ -536,7 +539,7 @@ export function SheetView({
       </main>
 
       {app.lastCard && tab !== "log" ? (
-        <div className="toast-card">
+        <DockedCard>
           <RollCardView
             card={app.lastCard}
             compact
@@ -551,7 +554,7 @@ export function SheetView({
                 : undefined
             }
           />
-        </div>
+        </DockedCard>
       ) : null}
       {app.rolling ? (
         <div className="rolling-indicator">
@@ -698,5 +701,32 @@ function FormulaDialog({ onClose, onRoll }: { onClose: () => void; onRoll: (form
       />
       <p className="hint">Uses DiceCloud formulas, so your character's variables work (like dexterity.modifier or proficiencyBonus).</p>
     </Dialog>
+  );
+}
+
+/**
+ * The last roll, docked at the bottom of the sheet. Its height is kept in
+ * --card-space so that messages (Added Rope., Undo...) show above it rather
+ * than over what was rolled.
+ */
+function DockedCard({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const set = () => root.style.setProperty("--card-space", `${el.offsetHeight + 8}px`);
+    set();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(set);
+    observer?.observe(el);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty("--card-space");
+    };
+  }, []);
+  return (
+    <div className="toast-card" ref={ref}>
+      {children}
+    </div>
   );
 }

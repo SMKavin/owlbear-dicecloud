@@ -3,6 +3,7 @@
  * subscribes to a character for real-time updates and sends changes back.
  */
 import { DdpClient, DdpError, DdpStatus } from "./ddp";
+import { LibrarySearch } from "./library";
 import type { ApiCreatureResponse } from "./types";
 import { DEFAULT_DICECLOUD_URL } from "./api";
 
@@ -11,6 +12,12 @@ function wsUrl(httpUrl: string) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Where a property sits: on the character itself, or inside another property. */
+export interface DocRef {
+  id: string;
+  collection: "creatures" | "creatureProperties";
+}
 
 export class DiceCloudLive {
   readonly ddp: DdpClient;
@@ -198,6 +205,45 @@ export class DiceCloudLive {
   /** Soft-remove a property (DiceCloud keeps it restorable), e.g. to end a buff. */
   removeProperty(propId: string, token: string) {
     return this.call("creatureProperties.softRemove", { _id: propId }, token);
+  }
+
+  /** Bring back a property removed with removeProperty. */
+  restoreProperty(propId: string, token: string) {
+    return this.call("creatureProperties.restore", { _id: propId }, token);
+  }
+
+  /**
+   * Add a new property (a note, a custom item) under `parentRef`: the
+   * character itself or one of its properties. Returns the new property's id.
+   * DiceCloud requires an `order`; it renumbers afterwards.
+   */
+  insertProperty(property: Record<string, unknown>, parentRef: DocRef, token: string): Promise<string> {
+    return this.call("creatureProperties.insert", { creatureProperty: property, parentRef }, token);
+  }
+
+  /**
+   * Copy a library node, with everything inside it, into the character under
+   * `parentRef`, as DiceCloud's own add dialog does. Returns the new id.
+   */
+  insertFromLibrary(nodeId: string, parentRef: DocRef, order: number | undefined, token: string): Promise<string> {
+    const params: Record<string, unknown> = { nodeIds: [nodeId], parentRef };
+    if (order !== undefined && Number.isFinite(order)) params.order = order;
+    return this.call("creatureProperties.insertPropertyFromLibraryNode", params, token);
+  }
+
+  /** Change one of the character's own fields DiceCloud lets players edit (alignment, gender...). */
+  updateCreature(creatureId: string, path: string[], value: unknown, token: string) {
+    return this.call("creatures.update", { _id: creatureId, path, value }, token);
+  }
+
+  /**
+   * Start a library search for a character (see library.ts). Needs a login:
+   * DiceCloud searches the libraries of the logged-in user.
+   */
+  async searchLibrary(creatureId: string, token: string): Promise<LibrarySearch> {
+    await this.ensureLogin(token);
+    const subId = await this.ddp.subscribeNow("searchLibraryNodes", [creatureId]);
+    return new LibrarySearch(this.ddp, subId);
   }
 
   close() {
