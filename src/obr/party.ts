@@ -7,6 +7,7 @@ import OBR, { Player } from "@owlbear-rodeo/sdk";
 import type { LocalState } from "../sheet/state";
 import { inOwlbear, whenReady } from "./env";
 import { PARTY_KEY } from "./ids";
+import { jsonBytes } from "../engine/rollCard";
 
 export interface PartyCharacter {
   id: string;
@@ -44,7 +45,7 @@ export function readParty(metadata: Record<string, unknown> | undefined): PartyI
 /** Fit the info into the metadata budget: drop state of older characters first. */
 export function fitParty(info: PartyInfo): PartyInfo {
   const copy: PartyInfo = JSON.parse(JSON.stringify(info));
-  const size = () => JSON.stringify(copy).length;
+  const size = () => jsonBytes(copy);
   for (let i = copy.characters.length - 1; i >= 0 && size() > MAX_BYTES; i--) delete copy.characters[i].state;
   while (copy.characters.length > 1 && size() > MAX_BYTES) copy.characters.pop();
   return copy;

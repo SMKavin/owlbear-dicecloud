@@ -81,15 +81,21 @@ export function summarizeCard(card: RollCard): string {
   return parts.length ? `${head} → ${parts.join(" · ")}` : head;
 }
 
+const encoder = new TextEncoder();
+
+/** Size of a value as JSON in UTF-8 bytes, the way Owlbear's 16 kB limits count it. */
+export function jsonBytes(value: unknown): number {
+  return encoder.encode(JSON.stringify(value)).length;
+}
+
 /** Strip a card down so it fits in an Owlbear broadcast message (16 kB). */
 export function compactCard(card: RollCard, maxBytes = 15000): RollCard {
-  const json = JSON.stringify(card);
-  if (json.length <= maxBytes) return card;
-  const copy: RollCard = JSON.parse(json);
+  if (jsonBytes(card) <= maxBytes) return card;
+  const copy: RollCard = JSON.parse(JSON.stringify(card));
   if (copy.text && copy.text.length > 3000) copy.text = copy.text.slice(0, 3000) + "…";
   // A shared description is the point of the card: shorten it, don't drop it
   if (copy.kind === "share") {
-    for (let limit = 6000; JSON.stringify(copy).length > maxBytes && limit >= 200; limit = Math.floor(limit * 0.7)) {
+    for (let limit = 6000; jsonBytes(copy) > maxBytes && limit >= 200; limit = Math.floor(limit * 0.7)) {
       for (const e of copy.entries) if (e.text && e.text.length > limit) e.text = e.text.slice(0, limit) + "…";
     }
     return copy;
@@ -99,7 +105,7 @@ export function compactCard(card: RollCard, maxBytes = 15000): RollCard {
     if (e.text && e.text.length > 600) e.text = e.text.slice(0, 600) + "…";
     if (e.breakdown && e.breakdown.length > 400) e.breakdown = e.breakdown.slice(0, 400) + "…";
   }
-  while (JSON.stringify(copy).length > maxBytes && copy.entries.length > 1) {
+  while (jsonBytes(copy) > maxBytes && copy.entries.length > 1) {
     const idx = copy.entries.findIndex((e) => e.kind === "note" || e.kind === "info");
     copy.entries.splice(idx >= 0 ? idx : copy.entries.length - 1, 1);
   }

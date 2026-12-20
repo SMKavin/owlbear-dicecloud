@@ -108,3 +108,19 @@ describe("the GM's copy of a sheet", () => {
     expect(await gunzipBase64(packed)).toBe(text);
   });
 });
+
+describe("message sizes", () => {
+  it("counts UTF-8 bytes, so descriptions with dashes and quotes still fit", async () => {
+    const { compactCard, jsonBytes } = await import("../src/engine/rollCard");
+    const text = "Reckless — you’re “all in”. ".repeat(900); // lots of 3-byte characters
+    const card = {
+      v: 1, id: "x", time: 1, kind: "share", title: "Big", visibility: "public",
+      player: { id: "p", name: "P", color: "#fff" }, character: { name: "Bob" },
+      entries: [{ kind: "note", text }],
+    } as any;
+    expect(JSON.stringify(card).length).toBeLessThan(jsonBytes(card));
+    const small = compactCard(card, 15000);
+    expect(jsonBytes(small)).toBeLessThanOrEqual(15000);
+    expect(small.entries[0].text.length).toBeGreaterThan(1000);
+  });
+});

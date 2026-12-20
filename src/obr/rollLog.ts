@@ -8,7 +8,7 @@
  * anyone else after a short random delay unless someone already has.
  */
 import OBR from "@owlbear-rodeo/sdk";
-import { RollCard, compactCard, summarizeCard } from "../engine/rollCard";
+import { RollCard, compactCard, jsonBytes, summarizeCard } from "../engine/rollCard";
 import { onStorageKey, readJSON, writeJSON, loadSettings } from "../storage";
 import { inOwlbear, notify, PlayerInfo } from "./env";
 import { HISTORY_CHANNEL, ROLL_CHANNEL } from "./ids";
@@ -154,7 +154,7 @@ function chunkCards(cards: RollCard[]): RollCard[][] {
   let size = 200;
   for (const card of cards) {
     const c = compactCard(card, MESSAGE_BYTES - 400);
-    const bytes = JSON.stringify(c).length + 1;
+    const bytes = jsonBytes(c) + 1;
     if (current.length && size + bytes > MESSAGE_BYTES) {
       chunks.push(current);
       current = [];
