@@ -43,6 +43,23 @@ export function fromEJSON(value: any): any {
   return value;
 }
 
+/** The characters Meteor's Random.id() uses. */
+const UNMISTAKABLE = "23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz";
+
+/**
+ * An id like Meteor's own client makes for a subscription (17 of those
+ * characters). DiceCloud's library search needs it: its subscription data
+ * refuses any other id with "Match failed".
+ */
+export function meteorId(): string {
+  const bytes = new Uint8Array(17);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  let id = "";
+  for (const b of bytes) id += UNMISTAKABLE[b % UNMISTAKABLE.length];
+  return id;
+}
+
 export class DdpClient {
   private ws?: WebSocket;
   private nextId = 1;
@@ -350,7 +367,7 @@ export class DdpClient {
   /** Subscribe and wait until the initial data has arrived. */
   async subscribe(name: string, params: unknown[], timeoutMs = 30000): Promise<string> {
     await this.connect();
-    const id = `s${this.nextId++}`;
+    const id = meteorId();
     const sub: Subscription = { id, name, params, ready: false, onReady: [] };
     this.subs.set(id, sub);
     await new Promise<void>((resolve, reject) => {
@@ -371,7 +388,7 @@ export class DdpClient {
    */
   async subscribeNow(name: string, params: unknown[]): Promise<string> {
     await this.connect();
-    const id = `s${this.nextId++}`;
+    const id = meteorId();
     this.subs.set(id, { id, name, params, ready: false, onReady: [] });
     this.send({ msg: "sub", id, name, params });
     return id;

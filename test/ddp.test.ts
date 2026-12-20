@@ -22,6 +22,7 @@ const NODES: any[] = [
   { _id: "nodeRope000000001", type: "item", name: "Rope, hempen (50 feet)", weight: 10, value: 1, searchable: true, ancestors: inLib(0), parent: inLib(0)[0], order: 5 },
   // Not opted in to search
   { _id: "nodeSecret0000001", type: "spell", name: "Fire Secret", searchable: false, ancestors: inLib(0), parent: inLib(0)[0], order: 6 },
+  { _id: "nodeSlowFall00001", type: "spell", name: "Slow Fall", level: 1, searchable: true, ancestors: inLib(0), parent: inLib(0)[0], order: 8 },
   { _id: "nodeFirestorm0001", type: "spell", name: "Firestorm", level: 7, searchable: true, libraryTags: ["fire"], ancestors: inLib(1), parent: inLib(1)[0], order: 7 },
 ];
 
@@ -172,8 +173,13 @@ function startMockDiceCloud() {
             break;
           }
           case "_subscriptionDataSet": {
-            // peerlibrary:subscription-data: [subscriptionId, path, value]; no value unsets it
+            // peerlibrary:subscription-data: [subscriptionId, path, value]; no value unsets it.
+            // The id must look like Meteor's Random.id(), or check() fails
             const [subId, path, ...rest] = msg.params;
+            if (!/^[23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz]{17}$/.test(subId)) {
+              send({ msg: "result", id: msg.id, error: { isClientSafe: true, error: 400, reason: "Match failed", message: "Match failed [400]", errorType: "Meteor.Error" } });
+              break;
+            }
             const search = searches.get(subId);
             if (search) {
               if (!rest.length) {
@@ -183,7 +189,9 @@ function startMockDiceCloud() {
                 search.data[path] = rest[0];
                 send({ msg: "changed", collection: "_subscriptionData", id: subId, fields: { [path]: rest[0] } });
               }
-              runSearch(subId);
+              // A slow search (a big library): the matches come a while after the reply
+              if (/slow/i.test(String(search.data.searchTerm ?? ""))) setTimeout(() => searches.has(subId) && runSearch(subId), 800);
+              else runSearch(subId);
             }
             reply(undefined);
             break;
@@ -427,11 +435,13 @@ describe("adding and editing through DiceCloud's own methods", () => {
     await live.watch("TestCreature12345", () => undefined, { token: "good-token" });
     const search = await live.searchLibrary("TestCreature12345", "good-token");
     await search.set({ type: "spell", searchTerm: "" });
-    await waitFor(() => !search.searching && search.results.length === 4);
+    await waitFor(() => !search.searching && search.results.length === 5);
     // Sorted by library, then name; nodes not opted in to search never show
     expect(search.results[0]).toMatchObject({ name: "Firestorm", libraryName: "Homebrew", type: "spell" });
-    expect(search.results.map((r) => r.name).sort()).toEqual(["Fire Bolt", "Fireball", "Firestorm", "Shield"]);
-    expect(search.countAll).toBe(4);
+    expect(search.results.map((r) => r.name).sort()).toEqual(["Fire Bolt", "Fireball", "Firestorm", "Shield", "Slow Fall"]);
+    expect(search.countAll).toBe(5);
+    // The subscription id is one DiceCloud accepts (it refuses others with "Match failed")
+    expect(search.subId).toMatch(/^[23456789ABCDEFGHJKLMNPQRSTWXYZabcdefghijkmnopqrstuvwxyz]{17}$/);
     await search.set({ searchTerm: "fire" });
     await waitFor(() => !search.searching && search.results.length === 3);
     expect(search.results.map((r) => r.name).sort()).toEqual(["Fire Bolt", "Fireball", "Firestorm"]);
@@ -476,6 +486,12 @@ describe("adding and editing through DiceCloud's own methods", () => {
     expect(search.matching("spell", "FIREBALL").map((r) => r.name)).toEqual(["Fireball"]);
     expect(search.matching("item", "fire")).toEqual([]);
     expect(search.matching(undefined, "fire")).toEqual([]);
+    // A slow search isn't over when DiceCloud sends back the search term, only when the matches come
+    await search.set({ searchTerm: "slow" });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(search.searching).toBe(true);
+    await waitFor(() => !search.searching, 4000);
+    expect(search.results.map((r) => r.name)).toEqual(["Slow Fall"]);
     search.stop();
   });
 

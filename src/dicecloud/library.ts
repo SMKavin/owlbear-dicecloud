@@ -66,7 +66,10 @@ export class LibrarySearch {
    * quiet for a moment, or after a couple of seconds at most.
    */
   private settled = true;
-  private sawCount = false;
+  /** Matches or a new count have come since the last change: DiceCloud is answering */
+  private answered = false;
+  /** The count when the search last changed, to tell DiceCloud's answer from its echo of the search term */
+  private countAtSet?: number;
   private quietTimer?: ReturnType<typeof setTimeout>;
   private maxTimer?: ReturnType<typeof setTimeout>;
   error?: string;
@@ -75,12 +78,15 @@ export class LibrarySearch {
     private ddp: DdpClient,
     readonly subId: string,
   ) {
-    this.stopChanges = ddp.onChange((collection) => {
+    this.stopChanges = ddp.onChange((collection, id) => {
       if (!COLLECTIONS.has(collection)) return;
       if (!this.settled) {
-        // Matches (or their count) coming in: done once they stop
-        if (collection !== "libraries") this.sawCount = true;
-        if (this.inFlight === 0 && this.sawCount) this.waitForQuiet();
+        // Matches (or a new count) coming in: done once they stop. DiceCloud
+        // also sends back the search term it was given, which isn't an answer
+        if (collection === "libraryNodes" || (collection === "_subscriptionData" && id === this.subId && this.countAll !== this.countAtSet)) {
+          this.answered = true;
+        }
+        if (this.inFlight === 0 && this.answered) this.waitForQuiet();
       }
       this.schedule();
     });
@@ -126,7 +132,8 @@ export class LibrarySearch {
     if (!changes.length || this.stopped) return;
     this.params = { ...this.params, ...next };
     this.settled = false;
-    this.sawCount = false;
+    this.answered = false;
+    this.countAtSet = this.countAll;
     if (this.quietTimer) clearTimeout(this.quietTimer);
     if (this.maxTimer) clearTimeout(this.maxTimer);
     this.quietTimer = this.maxTimer = undefined;
@@ -152,7 +159,7 @@ export class LibrarySearch {
           // The first answer always brings a count; until it comes, DiceCloud
           // may just be slow (a big library), so "nothing found" would be wrong
           this.maxTimer = setTimeout(() => this.settle(), this.countAll === undefined ? 10000 : 2000);
-          if (this.sawCount) this.waitForQuiet();
+          if (this.answered) this.waitForQuiet();
         }
       }
       this.schedule();
