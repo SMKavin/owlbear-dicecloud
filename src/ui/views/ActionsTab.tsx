@@ -7,10 +7,11 @@ import {
   ACTION_TYPE_ORDER,
   effectFollowUps,
 } from "../../sheet/model";
-import { actionInputs } from "../../sheet/inputs";
+import { actionInputs, hiddenCounters } from "../../sheet/inputs";
 import { activeCopies } from "../../dicecloud/effects";
 import {
   activeEffectsOf,
+  appliedByAction,
   backAfter,
   canOfferEnd,
   effectBlockedBecause,
@@ -30,7 +31,7 @@ import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
 import { useApp } from "../context";
-import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
+import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 
@@ -325,15 +326,51 @@ export function UsesPips({
   );
 }
 
+/**
+ * A counter an action spends that the sheet shows nowhere else (Arcane
+ * Recovery Levels), so a use made by mistake can be given back by hand.
+ */
+function SpentCounter({ store, prop }: { store: CharacterStore; prop: DCProp }) {
+  const value = Number(prop.value) || 0;
+  const total = Number(prop.total) || 0;
+  const back = backAfter(prop.reset);
+  const set = store.editable
+    ? (v: number) => {
+        const delta = value - v;
+        if (delta) store.changeAttribute(prop._id, "increment", delta, propTitle(prop));
+      }
+    : undefined;
+  return (
+    <span
+      className="spent-counter"
+      title={`${propTitle(prop)}: ${value} of ${total} left${back ? `, ${back}` : ""}${set ? ". Click to change" : ""}`}
+    >
+      <span className="muted small">{propTitle(prop)}</span>
+      {total <= 10 ? (
+        <Pips value={value} total={total} onChange={set} label={propTitle(prop)} />
+      ) : (
+        <Counter value={value} total={total} onChange={set} label={propTitle(prop)} />
+      )}
+      <span className="muted small">
+        {value}/{total}
+      </span>
+    </span>
+  );
+}
+
 export function ActionRow({
   store,
   prop,
+  counters = true,
 }: {
   store: CharacterStore;
   prop: DCProp;
+  /** Show the hidden counters it spends (off where the row above already shows them) */
+  counters?: boolean;
 }) {
   const app = useApp();
   const char = store.char!;
+  const spent = counters ? hiddenCounters(char, store.view, prop) : [];
   const { damages, saves } = actionPreview(char, prop, store.view);
   const { costs, shortfall } = resourceInfo(store, prop);
   const inputs = store.editable ? actionInputs(char, store.view, prop) : [];
@@ -435,6 +472,13 @@ export function ActionRow({
                   <span className="blocked-reason small">{useless}</span>
                 ) : null}
               </span>
+              {spent.length ? (
+                <span className="spent-counters">
+                  {spent.map((c) => (
+                    <SpentCounter key={c._id} store={store} prop={c} />
+                  ))}
+                </span>
+              ) : null}
             </div>
             <div className="action-controls">
               <UsesPips store={store} prop={prop} />
@@ -494,10 +538,13 @@ function EffectGroup({
   store,
   buff,
   actions,
+  underSource,
 }: {
   store: CharacterStore;
   buff: DCProp;
   actions: DCProp[];
+  /** Shown under the action that applied it, whose row shows the counters */
+  underSource: boolean;
 }) {
   const char = store.char!;
   const copies = activeCopies(char, buff);
@@ -505,7 +552,11 @@ function EffectGroup({
   // Nothing in it can be used now: its end condition is met but DiceCloud
   // hasn't removed it, or every choice is blocked
   const stuck = effectBlockedBecause(char, store.view, buff);
-  const endable = store.canWrite && canOfferEnd(buff, count, stuck);
+  // An effect an action applied can always be ended (used by mistake, say):
+  // give the use back and the action applies it again
+  const endable =
+    store.canWrite &&
+    (underSource || appliedByAction(char, store.view, buff) || canOfferEnd(buff, count, stuck));
   return (
     <div className="follow-ups">
       <div className="follow-ups-head">
@@ -542,7 +593,7 @@ function EffectGroup({
         </p>
       ) : null}
       {actions.map((ev) => (
-        <ActionRow key={ev._id} store={store} prop={ev} />
+        <ActionRow key={ev._id} store={store} prop={ev} counters={!underSource} />
       ))}
     </div>
   );
@@ -578,6 +629,7 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
         store={store}
         buff={entry.buff}
         actions={entry.actions}
+        underSource
       />
     ));
   return (
@@ -594,6 +646,7 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
               store={store}
               buff={buff}
               actions={actions}
+              underSource={false}
             />
           ))}
         </Section>

@@ -56,7 +56,8 @@ Every player who wants their own sheet just opens the extension from the toolbar
 - **Actions that need a number:** some features spend an amount you choose, like Lay on Hands (the *Amount* field in many DiceCloud libraries). Press **Use** and the sheet asks how much, shows what it will spend and stops you going over what's left.
 - **Effects that bring choices:** when an action applies an effect with its own buttons, like Arcane Recovery's *Recover Level N Spell Slot*, those buttons appear right under the action in the Actions tab.
 - **No wasted uses:** an action that would change nothing is greyed out with the reason, and isn't spent if it's clicked anyway (two quick clicks included). That covers Rage while already raging, Arcane Recovery with no levels left or no used slot to recover, and recovering a slot level that's already full. An action whose effect is on shows *Active*, and an effect is never added twice.
-- **Ending stuck or repeated effects:** an effect that can't do anything any more (Arcane Recovery with its levels spent but not removed) says why and gets an *End* button, even where the library hides DiceCloud's remove button. An effect added twice shows as one chip with ×2, its choices appear once, and *Remove extra* or *End* cleans it up.
+- **Undo a use by hand:** every effect an action applied has an *End* button (using the action again brings it back), even where the library hides DiceCloud's remove button, and an action shows circles for any hidden counter it spends, such as Arcane Recovery Levels. So a use made by mistake is undone with clicks (end the effect, click the use's circle, the level's circle, a slot's circle) instead of a long rest.
+- **Ending stuck or repeated effects:** an effect that can't do anything any more (Arcane Recovery with its levels spent but not removed) says why. An effect added twice shows as one chip with ×2, its choices appear once, and *Remove extra* or *End* cleans it up.
 - **Initiative:** click INIT. With your token linked, the roll goes straight into the Initiative Tracker; if it isn't linked yet, the sheet tells you how to link it.
 - **Rests:** use the buttons at the bottom of the Main tab. A long rest also gives back half your hit dice.
 - **Bigger sheet:** the expand icon opens the sheet in a large window.
@@ -88,7 +89,7 @@ If changes made in Owlbear haven't reached DiceCloud (you weren't signed in yet,
 
 ```bash
 npm install
-npm test          # 128 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, DiceCloud live protocol
+npm test          # 134 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, DiceCloud live protocol
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
 ```

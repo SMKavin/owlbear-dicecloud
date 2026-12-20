@@ -4,7 +4,7 @@ import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { activeCopies, groupEffects } from "../../dicecloud/effects";
-import { canOfferEnd, effectBlockedBecause } from "../../engine/effects";
+import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../../engine/effects";
 import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
 import { rollAbilityCheck, rollDeathSave, rollFormula, rollInitiative, rollSkill } from "../../engine/checks";
@@ -582,7 +582,9 @@ function EffectDialog({ store, buff, onClose }: { store: CharacterStore; buff: D
   const removable = copies.length ? copies : [buff];
   const count = removable.length;
   const stuck = effectBlockedBecause(char, store.view, buff);
-  const endable = store.canWrite && canOfferEnd(buff, count, stuck);
+  // An effect an action applied can always be ended (the action brings it
+  // back); others follow the library's choice to hide removing them
+  const endable = store.canWrite && (appliedByAction(char, store.view, buff) || canOfferEnd(buff, count, stuck));
   const end = (which: DCProp[]) => {
     store.endEffect(which);
     onClose();

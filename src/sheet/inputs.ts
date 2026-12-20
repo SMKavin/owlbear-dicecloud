@@ -9,9 +9,11 @@
  */
 import { childrenOf } from "../dicecloud/normalize";
 import type { CharacterData, CalcField, DCProp } from "../dicecloud/types";
+import { effectChoices, effectTemplatesOf } from "../engine/effects";
 import { referencedNames } from "../engine/expr";
 import { tryParseFormula } from "../engine/parser";
-import type { PropView } from "../engine/scope";
+import { CharacterScope, type PropView } from "../engine/scope";
+import { attributeVisible } from "./model";
 
 /** An attribute whose value is whatever the player sets: no formula behind it, and allowed above its total. */
 export function isInputAttribute(prop: DCProp): boolean {
@@ -80,4 +82,35 @@ export function actionInputs(char: CharacterData, view: PropView, action: DCProp
     }
   }
   return inputs;
+}
+
+/**
+ * Counters an action spends that the sheet shows nowhere else, so they can be
+ * given back by hand: a use made by mistake shouldn't need a long rest. TLoE
+ * keeps Arcane Recovery Levels as a hidden attribute, spent by the choices of
+ * the effect Arcane Recovery applies. Pass withEffectChoices false for a row
+ * whose effect's counters are already shown above it.
+ */
+export function hiddenCounters(char: CharacterData, view: PropView, action: DCProp, withEffectChoices = true): DCProp[] {
+  const scope = new CharacterScope(char, view);
+  const spenders = [action];
+  if (withEffectChoices) {
+    for (const effect of effectTemplatesOf(char, view, action)) spenders.push(...effectChoices(char, effect));
+  }
+  const found = new Map<string, DCProp>();
+  for (const spender of spenders) {
+    for (const cost of spender.resources?.attributesConsumed ?? []) {
+      if (!cost.variableName) continue;
+      const attr = scope.get(cost.variableName) as DCProp | undefined;
+      if (!attr || typeof attr !== "object" || attr.type !== "attribute" || typeof attr._id !== "string") continue;
+      if (attr.inactive || attr.removed || attr.overridden) continue;
+      // Slots are in the Spells tab, amounts are asked for, and the rest show on the Main tab
+      if (attr.attributeType === "spellSlot" || isInputAttribute(attr) || attributeVisible(attr)) continue;
+      const real = char.byId.get(attr._id);
+      const counter = real ? view(real) : attr;
+      if (!((Number(counter.total) || 0) > 0)) continue;
+      found.set(attr._id, counter);
+    }
+  }
+  return [...found.values()];
 }

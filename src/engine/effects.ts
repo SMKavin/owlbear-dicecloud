@@ -12,7 +12,7 @@
  * The Actions tab greys these out with the reason, and the executor refuses
  * them (a quick second click shouldn't spend a second use).
  */
-import { activeCopies } from "../dicecloud/effects";
+import { activeCopies, sameEffect } from "../dicecloud/effects";
 import { childrenOf, descendants, propTitle } from "../dicecloud/normalize";
 import { triggerMatchTags } from "../dicecloud/triggers";
 import type { CharacterData, DCProp } from "../dicecloud/types";
@@ -90,6 +90,43 @@ function actionParts(char: CharacterData, scope: CharacterScope, action: DCProp)
   visit(action._id);
   for (const trigger of firedTriggers(char, action)) visit(trigger._id);
   return parts;
+}
+
+/** The effects (buff templates) using this action puts on the character. */
+export function effectTemplatesOf(char: CharacterData, view: PropView, action: DCProp): DCProp[] {
+  return actionParts(char, new CharacterScope(char, view), action).effects;
+}
+
+/**
+ * Whether some action or spell on the sheet applies this effect. Such an
+ * effect can always be ended by hand: using the action again brings it back.
+ */
+export function appliedByAction(char: CharacterData, view: PropView, buff: DCProp): boolean {
+  const scope = new CharacterScope(char, view);
+  return char.props.some(
+    (p) =>
+      (p.type === "action" || p.type === "spell") &&
+      !p.inactive &&
+      !p.removed &&
+      actionParts(char, scope, p).effects.some((t) => sameEffect(t, buff)),
+  );
+}
+
+/** The choices (actions) an effect brings, leaving out ones its toggles switch off. */
+export function effectChoices(char: CharacterData, buff: DCProp): DCProp[] {
+  const choices: DCProp[] = [];
+  const stack = [...childrenOf(char, buff._id)];
+  let guard = 0;
+  while (stack.length && guard++ < 500) {
+    const p = stack.shift()!;
+    if (p.removed || p.deactivatedByToggle) continue;
+    if (p.type === "action") {
+      choices.push(p);
+      continue;
+    }
+    stack.unshift(...childrenOf(char, p._id));
+  }
+  return choices;
 }
 
 /** Effects this action puts on the character that are on it now (or on their way). */

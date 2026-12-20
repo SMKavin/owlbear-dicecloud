@@ -63,6 +63,11 @@ type Listener = () => void;
 
 /** How long an applied effect counts as active while DiceCloud sends it back. */
 const APPLY_WAIT_MS = 15_000;
+/**
+ * How long a change counts as saved after DiceCloud accepts it, while its
+ * live update is on the way (live updates are batched for a quarter second).
+ */
+const SETTLE_MS = 1500;
 
 export class CharacterStore {
   char?: CharacterData;
@@ -73,6 +78,8 @@ export class CharacterStore {
   private listeners = new Set<Listener>();
   /** Effect templates sent to DiceCloud to apply, and when (until the copy arrives). */
   private applying = new Map<string, number>();
+  /** Properties DiceCloud just saved, and when, until its live update brings them */
+  private settling = new Map<string, number>();
   private version = 0;
   private cached?: { version: number; view: PropView; sheet?: Sheet };
   private pending = new Map<string, number>();
@@ -179,7 +186,10 @@ export class CharacterStore {
   private setData(data: ApiCreatureResponse, fetchedAt: number) {
     const char = normalizeCharacter(data, { creatureId: this.id, fetchedAt });
     this.char = char;
+    this.settleApplying();
     this.reconcile();
+    // This update carries what was just saved: what's still different is unsaved
+    this.settling.clear();
     this.status = { ...this.status, loading: false, error: undefined, lastFetched: fetchedAt };
     this.bump();
   }
@@ -385,6 +395,14 @@ export class CharacterStore {
         // Live updates may already have brought DiceCloud's new values while
         // the write was in flight: drop the overrides they make redundant
         if (!this.disposed) this.reconcile();
+        // Or the update is still on its way: don't call the change unsaved meanwhile
+        if (this.status.live === "live" && !this.disposed) {
+          const now = Date.now();
+          for (const id of propIds) this.settling.set(id, now);
+          setTimeout(() => {
+            if (!this.disposed) this.bump();
+          }, SETTLE_MS + 50);
+        }
         this.setStatus({ pendingWrites: Math.max(0, this.status.pendingWrites - 1) });
         this.scheduleRefresh();
       });
@@ -685,6 +703,18 @@ export class CharacterStore {
     return true;
   };
 
+  /**
+   * Forget effects whose copy has arrived. Done on every update: while a copy
+   * is on, nothing else asks, and a note left over would make the effect look
+   * on its way again after it's ended.
+   */
+  private settleApplying() {
+    for (const templateId of [...this.applying.keys()]) {
+      const template = this.char?.byId.get(templateId);
+      if (!template || activeCopies(this.char!, template).length) this.applying.delete(templateId);
+    }
+  }
+
   private markApplying(templateId: string) {
     this.applying.set(templateId, Date.now());
     // If DiceCloud never sends the copy, the button comes back after the wait
@@ -721,8 +751,10 @@ export class CharacterStore {
     const { attrDamage, attrTotal, usesUsed, itemQty } = this.state;
     const ids = new Set([...Object.keys(attrDamage), ...Object.keys(attrTotal ?? {})]);
     let n = 0;
+    const now = Date.now();
     for (const id of [...ids, ...Object.keys(usesUsed), ...Object.keys(itemQty)]) {
-      if (!this.pending.has(id)) n++;
+      const settling = this.settling.get(id);
+      if (!this.pending.has(id) && !(settling !== undefined && now - settling < SETTLE_MS)) n++;
     }
     return n;
   }

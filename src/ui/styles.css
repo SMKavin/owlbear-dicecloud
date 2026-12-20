@@ -1563,6 +1563,19 @@ button.small-btn:hover:not(:disabled) {
   border: 1px solid color-mix(in srgb, var(--secondary) 60%, transparent);
 }
 
+/* Counters an action spends that show nowhere else (Arcane Recovery Levels) */
+.spent-counters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 3px;
+}
+.spent-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Why something can't be used right now */
 .blocked-reason {
   color: var(--warn, var(--bad));

@@ -12,7 +12,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeCharacter } from "../src/dicecloud/normalize";
 import type { ApiCreatureResponse, DCProp } from "../src/dicecloud/types";
 import { activeCopies, groupEffects } from "../src/dicecloud/effects";
-import { activeEffectsOf, canOfferEnd, effectBlockedBecause, endConditionMet, uselessBecause } from "../src/engine/effects";
+import { activeEffectsOf, appliedByAction, canOfferEnd, effectBlockedBecause, endConditionMet, uselessBecause } from "../src/engine/effects";
+import { hiddenCounters } from "../src/sheet/inputs";
 import { NothingToDo } from "../src/engine/executor";
 import { buildSheet, effectFollowUps } from "../src/sheet/model";
 import { emptyState, makeView } from "../src/sheet/state";
@@ -280,6 +281,44 @@ describe("Arcane Recovery", () => {
   });
 });
 
+describe("undoing a use by hand", () => {
+  it("shows the hidden levels Arcane Recovery's choices spend, so they can be given back", () => {
+    const char = wizard({ levelsLeft: 0 });
+    const counters = hiddenCounters(char, same, byId(char, "arAction00000001"));
+    expect(counters.map((c) => [c._id, c.value, c.total])).toEqual([["arLevels00000001", 0, 1]]);
+    // A choice shown under Arcane Recovery doesn't repeat them
+    const active = wizard({ copies: 1 });
+    expect(hiddenCounters(active, same, byId(active, "ar0Event00000000"), false).map((c) => c._id)).toEqual(["arLevels00000001"]);
+    expect(hiddenCounters(active, same, byId(active, "ar0Event00000000"), true).map((c) => c._id)).toEqual(["arLevels00000001"]);
+  });
+
+  it("leaves out what the sheet shows elsewhere, and uses", () => {
+    // Rage only has uses (its circles are on the row already)
+    const rage = barbarian();
+    expect(hiddenCounters(rage, same, byId(rage, "rageAction000001"))).toEqual([]);
+    // Levels kept as a visible resource are on the Main tab; slots are in the Spells tab
+    const char = wizard({ levelsLeft: 0 });
+    const levels = byId(char, "arLevels00000001");
+    levels.attributeType = "resource";
+    expect(hiddenCounters(char, same, byId(char, "arAction00000001"))).toEqual([]);
+  });
+
+  it("can end any effect an action applied, since the action brings it back", () => {
+    const wiz = wizard({ copies: 1, levelsLeft: 1, slotsLeft: 1 });
+    // TLoE hides the remove button and nothing is stuck, but Arcane Recovery applied it
+    const copy = byId(wiz, "ar0Buff000000000");
+    expect(canOfferEnd(copy, 1, effectBlockedBecause(wiz, same, copy))).toBe(false);
+    expect(appliedByAction(wiz, same, copy)).toBe(true);
+    // Rage's effect comes through its trigger
+    const barb = barbarian({ raging: true });
+    expect(appliedByAction(barb, same, byId(barb, "rageApplied00001"))).toBe(true);
+    // An effect nothing applies (a library's setup card) isn't ended this way
+    order = 100;
+    const setup = character([...barbarianProps(), prop({ _id: "setupCard000001", type: "buff", name: "Load Spells", hideRemoveButton: true })]);
+    expect(appliedByAction(setup, same, byId(setup, "setupCard000001"))).toBe(false);
+  });
+});
+
 describe("uses left", () => {
   it("follows uses used while DiceCloud hasn't worked uses left out yet", () => {
     // A use given back: DiceCloud has the new uses used, not yet the new uses left
@@ -327,6 +366,51 @@ describe("the store", () => {
     expect(activeCopies(store.char!, store.char!.byId.get("rageTemplate0001")!)).toHaveLength(1);
     store.apply(apply);
     expect(doAction).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets an effect on its way once it arrives, so ending it frees the action at once", async () => {
+    const { DiceCloudLive } = await import("../src/dicecloud/live");
+    vi.spyOn(DiceCloudLive.prototype, "doAction").mockResolvedValue(undefined as any);
+    const store = await makeStore();
+    store.apply([{ kind: "applyProp", propId: "rageTemplate0001", title: "Rage" }]);
+    // The copy arrives and is then ended, with nothing asking in between
+    data = raw(barbarianProps({ raging: true }));
+    await store.refresh();
+    data = raw(barbarianProps());
+    await store.refresh();
+    expect(store.isApplying("rageTemplate0001")).toBe(false);
+    expect(uselessBecause(store.char!, store.view, store.char!.byId.get("rageAction000001")!, store.isApplying)).toBeUndefined();
+  });
+
+  async function liveStore() {
+    const { DiceCloudLive } = await import("../src/dicecloud/live");
+    const live: { push?: (d: ApiCreatureResponse) => void } = {};
+    vi.spyOn(DiceCloudLive.prototype, "watch").mockImplementation(async (_id: string, onData: any) => {
+      live.push = onData;
+      return () => {};
+    });
+    vi.spyOn(DiceCloudLive.prototype, "updateProperty").mockResolvedValue(undefined as any);
+    const store = new CharacterStore(CREATURE, { settings: { ...DEFAULT_SETTINGS, writeBack: true }, account: { userId: "u1", token: "t" } });
+    await store.load({ live: true });
+    await vi.waitFor(() => expect(store.status.live).toBe("live"));
+    // Rage used once, by hand: DiceCloud accepts it, its live update is still batched
+    store.setUses(store.prop("rageAction000001")!, 1);
+    await vi.waitFor(() => expect(store.status.pendingWrites).toBe(0));
+    return { store, live };
+  }
+
+  it("doesn't flash 'not in DiceCloud yet' while a saved change's update is on its way", async () => {
+    const { store, live } = await liveStore();
+    expect(store.unsavedChanges).toBe(0);
+    live.push!(raw(barbarianProps().map((p) => (p._id === "rageAction000001" ? { ...p, usesUsed: 1, usesLeft: 1 } : p))));
+    expect(store.state.usesUsed).toEqual({});
+    expect(store.unsavedChanges).toBe(0);
+  });
+
+  it("still says a change isn't in DiceCloud when no update brings it", async () => {
+    const { store } = await liveStore();
+    await new Promise((r) => setTimeout(r, 1600));
+    expect(store.unsavedChanges).toBe(1);
   });
 
   it("keeps a GM's read-only copy of someone's state out of this browser's storage", async () => {

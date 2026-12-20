@@ -138,7 +138,8 @@ function coinKey(name: string): "pp" | "gp" | "ep" | "sp" | "cp" | undefined {
   return;
 }
 
-function attributeVisible(p: DCProp): boolean {
+/** Whether the sheet shows an attribute (DiceCloud hides utility attributes, and ones set to hide at zero). */
+export function attributeVisible(p: DCProp): boolean {
   if (p.inactive || p.overridden || p.removed) return false;
   if (p.attributeType === "utility") return false;
   if (p.hideWhenTotalZero && Number(p.total) === 0) return false;
