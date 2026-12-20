@@ -121,6 +121,6 @@ describe("message sizes", () => {
     expect(JSON.stringify(card).length).toBeLessThan(jsonBytes(card));
     const small = compactCard(card, 15000);
     expect(jsonBytes(small)).toBeLessThanOrEqual(15000);
-    expect(small.entries[0].text.length).toBeGreaterThan(1000);
+    expect(small.entries[0].text?.length ?? 0).toBeGreaterThan(1000);
   });
 });
