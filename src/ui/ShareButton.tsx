@@ -14,8 +14,14 @@ export function ShareButton({ store, prop }: { store: CharacterStore; prop: DCPr
   const share = async () => {
     const card = buildShareCard(store, prop, app.player, app.visibility);
     if (!card) return;
-    await publishCard(card, app.player);
+    try {
+      await publishCard(card, app.player);
+    } catch (err) {
+      app.showToast(`Couldn't share ${propTitle(prop)}: ${(err as Error)?.message || err}`, "error");
+      return;
+    }
     setShared(true);
+    setTimeout(() => setShared(false), 4000);
     const to = app.visibility === "gm" ? " for the GM" : app.visibility === "self" ? " (only you can see it)" : "";
     app.showToast(`Shared ${propTitle(prop)} to the log${to}`);
   };

@@ -248,7 +248,7 @@ async function applyTokenEdit(characterId: string, edit: { hp?: number; tempHp?:
 
 async function handleItemsChange(items: Item[]) {
   // Token HP only feeds back into the sheet while it's kept in sync with Stat Bubbles
-  if (!loadSettings().syncBubbles) return;
+  const syncOn = loadSettings().syncBubbles;
   for (const item of items) {
     if (!ownsLink(item)) continue;
     const link = readLink(item.metadata)!;
@@ -256,12 +256,18 @@ async function handleItemsChange(items: Item[]) {
     const last = lastSeen.get(item.id);
     if (!last) {
       lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
+      // Newly linked (e.g. by the GM from the Party screen): show HP and AC on it now
+      if (!item.metadata[VITALS_KEY]) {
+        const store = await storeFor(link.characterId);
+        if (store?.sheet) void handleVitals(link.characterId, store.vitals());
+      }
       continue;
     }
     const hpChanged = b.hp !== undefined && b.hp !== last.hp;
     const tempChanged = b.tempHp !== undefined && b.tempHp !== last.tempHp;
     if (!hpChanged && !tempChanged) continue;
     lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
+    if (!syncOn) continue;
     await applyTokenEdit(link.characterId, { hp: hpChanged ? b.hp : undefined, tempHp: tempChanged ? b.tempHp : undefined });
   }
 }
