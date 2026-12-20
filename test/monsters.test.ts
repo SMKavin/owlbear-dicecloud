@@ -350,3 +350,12 @@ describe("where new tokens go", () => {
     expect(pickSpots({ x: 0, y: 0 }, 4, 300, [])).toEqual([{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 0, y: 300 }, { x: -300, y: 0 }]);
   });
 });
+
+describe("where new tokens go, around big tokens", () => {
+  it("keeps clear of a big token's whole area", async () => {
+    const { pickSpots } = await import("../src/dm/tokens");
+    // A 2×2 token (half 100) at the middle, with 100-wide squares
+    const spots = pickSpots({ x: 0, y: 0 }, 1, 100, [{ x: 0, y: 0, half: 100 }]);
+    expect(Math.max(Math.abs(spots[0].x), Math.abs(spots[0].y))).toBeGreaterThanOrEqual(200);
+  });
+});

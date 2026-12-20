@@ -156,9 +156,14 @@ export async function viewCenter(): Promise<{ x: number; y: number }> {
  * Grid spots around `start` for `count` tokens `cells` squares wide, where
  * no other token stands: the start first, then rings around it.
  */
-export function pickSpots(start: { x: number; y: number }, count: number, step: number, taken: { x: number; y: number }[]): { x: number; y: number }[] {
+export function pickSpots(start: { x: number; y: number }, count: number, step: number, taken: { x: number; y: number; half?: number }[]): { x: number; y: number }[] {
   const spots: { x: number; y: number }[] = [];
-  const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) < step * 0.75 && Math.abs(a.y - b.y) < step * 0.75;
+  const mine = step / 2;
+  // Overlapping: closer than their half-sizes together, both ways
+  const near = (a: { x: number; y: number; half?: number }, b: { x: number; y: number }) => {
+    const reach = ((a.half ?? mine) + mine) * 0.9;
+    return Math.abs(a.x - b.x) < reach && Math.abs(a.y - b.y) < reach;
+  };
   for (let ring = 0; spots.length < count && ring < 40; ring++) {
     // This ring's squares, nearest first, then going round from the right
     const ringCells: { dx: number; dy: number }[] = [];
@@ -185,7 +190,11 @@ export async function freeSpots(start: { x: number; y: number }, count: number, 
     start,
     count,
     Math.max(1, cells) * gridDpi,
-    others.map((i) => i.position),
+    others.map((i) => ({
+      ...i.position,
+      // Half its width on the map: big tokens take more room
+      half: isImage(i) ? ((i.image.width / (i.grid.dpi || i.image.width)) * Math.abs(i.scale.x || 1) * gridDpi) / 2 : gridDpi / 2,
+    })),
   );
 }
 

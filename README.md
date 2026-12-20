@@ -121,7 +121,7 @@ Your monsters, rooms and fights are kept in your browser (IndexedDB). Export you
 
 ```bash
 npm install
-npm test          # 209 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, rooms, roll privacy
+npm test          # 212 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, rooms, roll privacy
 npm run lint      # ESLint
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
