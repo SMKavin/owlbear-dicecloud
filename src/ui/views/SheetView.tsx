@@ -22,7 +22,7 @@ import { ActionsTab } from "./ActionsTab";
 import { SpellsTab } from "./SpellsTab";
 import { GearTab } from "./GearTab";
 import { FeaturesTab, NotesTab } from "./FeaturesTab";
-import { LogTab } from "./LogTab";
+import { LogTab, gmApplyHandler } from "./LogTab";
 import { classSummary } from "./ImportView";
 
 type Tab = "main" | "actions" | "spells" | "gear" | "features" | "notes" | "log";
@@ -527,7 +527,20 @@ export function SheetView({
 
       {app.lastCard && tab !== "log" ? (
         <div className="toast-card">
-          <RollCardView card={app.lastCard} compact onClose={app.dismissCard} />
+          <RollCardView
+            card={app.lastCard}
+            compact
+            onClose={app.dismissCard}
+            onApply={gmApplyHandler(app)}
+            onHealSelf={
+              !viewer && app.lastCard.character.id === store.id && app.lastCard.player.id === app.player.id
+                ? (amount) => {
+                    store.changeHealth(-amount);
+                    app.showToast(`${sheet.name} healed ${amount} HP`);
+                  }
+                : undefined
+            }
+          />
         </div>
       ) : null}
       {app.rolling ? (

@@ -172,8 +172,17 @@ export function computeAttributeDamage(
   return { damage, value: total - damage, applied: increment };
 }
 
+/** Names libraries give hit points and temporary hit points. */
+const HIT_POINT_VARIABLES = new Set(["hitPoints", "tempHP", "tempHitPoints", "temporaryHitPoints"]);
+
+/**
+ * The health bars damage or healing goes to, in order. DiceCloud sorts by the
+ * bars' damage (or healing) order, and by sheet order when a bar has none.
+ * Only hit point bars count: libraries also use health bars for pools like
+ * Lay on Hands, which taking damage or being healed must not touch.
+ */
 export function healthBars(char: CharacterData, view: PropView, forDamage: boolean, isHealing: boolean): DCProp[] {
-  const bars = char.props
+  const usable = char.props
     .filter((p) => p.type === "attribute" && p.attributeType === "healthBar" && !p.inactive && !p.overridden)
     .map(view)
     .filter((bar) => {
@@ -181,10 +190,20 @@ export function healthBars(char: CharacterData, view: PropView, forDamage: boole
       if (!isHealing && forDamage && bar.healthBarNoDamage) return false;
       return true;
     });
+  const order = (bar: DCProp) => {
+    const v = isHealing ? bar.healthBarHealingOrder : bar.healthBarDamageOrder;
+    return v === undefined || v === null || v === "" ? undefined : Number(v);
+  };
+  const isHitPoints = (bar: DCProp) =>
+    HIT_POINT_VARIABLES.has(bar.variableName ?? "") ||
+    /^(hit ?points|hp|temp(orary)? ?(hit ?points|hp))$/i.test((bar.name ?? "").trim()) ||
+    Number.isFinite(order(bar)) ||
+    // A bar that's in the damage order counts for healing too, and the other way round
+    Number.isFinite(Number(isHealing ? bar.healthBarDamageOrder ?? NaN : bar.healthBarHealingOrder ?? NaN));
+  const hitPointBars = usable.filter(isHitPoints);
+  const bars = hitPointBars.length ? hitPointBars : usable;
   bars.sort((a, b) => {
-    const diff = forDamage
-      ? (Number(a.healthBarDamageOrder) || 0) - (Number(b.healthBarDamageOrder) || 0)
-      : (Number(a.healthBarHealingOrder) || 0) - (Number(b.healthBarHealingOrder) || 0);
+    const diff = (order(a) ?? NaN) - (order(b) ?? NaN);
     return Number.isFinite(diff) && diff !== 0 ? diff : a.left - b.left;
   });
   return bars;

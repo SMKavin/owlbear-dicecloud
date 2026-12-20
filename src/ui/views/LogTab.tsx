@@ -8,6 +8,19 @@ import { applyToSelected, describeApplied } from "../../obr/tokens";
 import { Empty } from "../components";
 import { Icon } from "../Icon";
 
+/** The GM can deal a roll's damage straight to the selected tokens. */
+export function gmApplyHandler(app: ReturnType<typeof useApp>): ApplyHandler | undefined {
+  if (!inOwlbear || app.player.role !== "GM") return undefined;
+  return (amount, kind, label) => {
+    applyToSelected(amount, kind)
+      .then((results) => {
+        const verb = kind === "healing" ? `Healed ${amount}` : `${amount} damage`;
+        app.showToast(`${label}: ${verb}. ${describeApplied(results)}`);
+      })
+      .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
+  };
+}
+
 /**
  * The table log: everyone's rolls, chat messages and shared descriptions,
  * newest first, with a message box like a VTT chat.
@@ -32,18 +45,7 @@ export function LogTab({
   const [filter, setFilter] = useState<"all" | "rolls" | "chat">("all");
   useTick(30_000);
 
-  // The GM can deal a roll's damage straight to the selected tokens
-  const onApply: ApplyHandler | undefined =
-    inOwlbear && player.role === "GM"
-      ? (amount, kind, label) => {
-          applyToSelected(amount, kind)
-            .then((results) => {
-              const verb = kind === "healing" ? `Healed ${amount}` : `${amount} damage`;
-              app.showToast(`${label}: ${verb}. ${describeApplied(results)}`);
-            })
-            .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
-        }
-      : undefined;
+  const onApply = gmApplyHandler(app);
 
   const send = async () => {
     const message = text.trim();

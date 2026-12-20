@@ -143,3 +143,32 @@ describe("choices an applied effect brings", () => {
     ]);
   });
 });
+
+describe("damage and healing leave other health bars alone", () => {
+  // Tameran's Library keeps the Lay on Hands pool as a health bar with no
+  // damage or healing order; hit points and temp HP have orders
+  function withTemp(tempValue: number) {
+    order = 0;
+    return character([
+      prop({ _id: "hitPoints0000001", type: "attribute", attributeType: "healthBar", name: "Hit Points", variableName: "hitPoints", total: 20, value: 18, damage: 2, baseValue: calc("20", 20), healthBarDamageOrder: 1, healthBarHealingOrder: 0 }),
+      prop({ _id: "tempHP0000000001", type: "attribute", attributeType: "healthBar", name: "Temporary Hit Points", variableName: "tempHP", total: 5, value: tempValue, damage: 5 - tempValue, healthBarDamageOrder: 0, healthBarNoHealing: true }),
+      prop({ _id: "lohFeature000001", type: "feature", name: "Lay on Hands" }),
+      prop({ _id: "lohPool000000001", type: "attribute", attributeType: "healthBar", name: "Lay on Hands", variableName: "layOnHands", total: 10, value: 6, damage: 4 }, "lohFeature000001"),
+    ]);
+  }
+  it("damage goes to temp HP, then HP, and never the pool", async () => {
+    const { distributeHealth } = await import("../src/sheet/state");
+    const char = withTemp(3);
+    expect(distributeHealth(char, (p) => p, 5)).toEqual([
+      { propId: "tempHP0000000001", increment: 3, title: "Temporary Hit Points" },
+      { propId: "hitPoints0000001", increment: 2, title: "Hit Points" },
+    ]);
+    // More than everything: stops at 0 HP
+    expect(distributeHealth(char, (p) => p, 100).map((c) => c.propId)).toEqual(["tempHP0000000001", "hitPoints0000001"]);
+  });
+  it("healing past full HP doesn't refill the pool", async () => {
+    const { distributeHealth } = await import("../src/sheet/state");
+    const char = withTemp(0);
+    expect(distributeHealth(char, (p) => p, -10)).toEqual([{ propId: "hitPoints0000001", increment: -2, title: "Hit Points" }]);
+  });
+});
