@@ -64,6 +64,11 @@ export interface Sheet {
 
   actions: Record<string, DCProp[]>;
   events: DCProp[];
+  /**
+   * Death saves kept in DiceCloud (libraries like Tameran's track them as
+   * attributes that switch on at 0 HP), with the action that rolls them.
+   */
+  deathSaves?: { successes: DCProp; failures: DCProp; action?: DCProp };
   spellGroups: SpellGroup[];
   hasSpells: boolean;
 
@@ -237,6 +242,17 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
     (actions[type] ??= []).push(p);
   }
 
+  // Death saves tracked by the character in DiceCloud
+  let deathSaves: Sheet["deathSaves"];
+  const dsSuccesses = props.find((p) => p.type === "attribute" && p.variableName === "deathSaveSuccesses" && !p.inactive);
+  const dsFailures = props.find((p) => p.type === "attribute" && p.variableName === "deathSaveFails" && !p.inactive);
+  if (dsSuccesses && dsFailures) {
+    const rollsDeathSave = (a: DCProp) =>
+      descendants(char, a._id).some((d) => d.type === "savingThrow" && d.stat === "deathSave") || /death sav/i.test(a.name ?? "");
+    const action = props.find((p) => p.type === "action" && !p.inactive && rollsDeathSave(p));
+    deathSaves = { successes: dsSuccesses, failures: dsFailures, action };
+  }
+
   // Spells
   const spellLists = props.filter((p) => p.type === "spellList" && !p.inactive);
   const spellListIds = new Set(spellLists.map((l) => l._id));
@@ -333,7 +349,8 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
     buffs,
     multipliers,
     actions,
-    events,
+    events: deathSaves?.action ? events.filter((e) => e._id !== deathSaves!.action!._id) : events,
+    deathSaves,
     spellGroups,
     hasSpells,
     equipped,

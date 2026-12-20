@@ -9,7 +9,7 @@ import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, PlayerInfo, whenReady, notify } from "./obr/env";
 import { startTableLog } from "./obr/rollLog";
 import { onFrameMessage } from "./obr/frames";
-import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
+import { LINK_KEY, TokenVitals, VITALS_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, readBubbles, unlinkTokens, writeInitiative, writeVitalsToTokens } from "./obr/tokens";
 import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
 import { startSheetSharing } from "./obr/sheetShare";
@@ -169,6 +169,7 @@ async function publishPartyNow() {
       concentration: state.concentration?.name,
       state: {
         attrDamage: state.attrDamage,
+        attrTotal: state.attrTotal,
         usesUsed: state.usesUsed,
         itemQty: state.itemQty,
         deathSaves: state.deathSaves,
@@ -227,7 +228,27 @@ async function handleInitiative(characterId: string, total: number) {
 }
 
 /** Someone (usually the GM) changed HP on a linked token: apply it to the sheet. */
+/** Apply an HP edit made on a token (in Stat Bubbles) to its character. */
+async function applyTokenEdit(characterId: string, edit: { hp?: number; tempHp?: number }) {
+  const store = await storeFor(characterId);
+  if (!store?.sheet) return;
+  const checksBefore = store.state.concentrationChecks?.length ?? 0;
+  store.setVitals(edit);
+  vitalsCache.set(characterId, store.vitals());
+  schedulePartyPublish();
+  const checks = store.state.concentrationChecks ?? [];
+  if (checks.length > checksBefore && store.state.concentration) {
+    const check = checks[checks.length - 1];
+    void notify(
+      `${store.sheet.name} took ${check.damage} damage: DC ${check.dc} Constitution save to keep concentrating on ${store.state.concentration.name}. Roll it from the sheet.`,
+      "WARNING",
+    );
+  }
+}
+
 async function handleItemsChange(items: Item[]) {
+  // Token HP only feeds back into the sheet while it's kept in sync with Stat Bubbles
+  if (!loadSettings().syncBubbles) return;
   for (const item of items) {
     if (!ownsLink(item)) continue;
     const link = readLink(item.metadata)!;
@@ -241,20 +262,7 @@ async function handleItemsChange(items: Item[]) {
     const tempChanged = b.tempHp !== undefined && b.tempHp !== last.tempHp;
     if (!hpChanged && !tempChanged) continue;
     lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
-    const store = await storeFor(link.characterId);
-    if (!store?.sheet) continue;
-    const checksBefore = store.state.concentrationChecks?.length ?? 0;
-    store.setVitals({ hp: hpChanged ? b.hp : undefined, tempHp: tempChanged ? b.tempHp : undefined });
-    vitalsCache.set(link.characterId, store.vitals());
-    schedulePartyPublish();
-    const checks = store.state.concentrationChecks ?? [];
-    if (checks.length > checksBefore && store.state.concentration) {
-      const check = checks[checks.length - 1];
-      void notify(
-        `${store.sheet.name} took ${check.damage} damage: DC ${check.dc} Constitution save to keep concentrating on ${store.state.concentration.name}. Roll it from the sheet.`,
-        "WARNING",
-      );
-    }
+    await applyTokenEdit(link.characterId, { hp: hpChanged ? b.hp : undefined, tempHp: tempChanged ? b.tempHp : undefined });
   }
 }
 
@@ -292,12 +300,24 @@ async function main() {
     stopItems = undefined;
     lastSeen.clear();
     if (!ready) return;
-    // Remember current token HP so the first edit afterwards is noticed
+    // Remember current token HP so the first edit afterwards is noticed, and
+    // pick up edits made while this player was away (e.g. the GM applying
+    // damage): the HP on the token differs from what the sheet last wrote
+    const syncOn = loadSettings().syncBubbles;
+    const awayEdits: { characterId: string; hp?: number; tempHp?: number }[] = [];
     for (const item of await linkedTokens()) {
       if (!ownsLink(item)) continue;
       const b = readBubbles(item);
       lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
+      const stored = item.metadata[VITALS_KEY] as TokenVitals | undefined;
+      if (!syncOn || !stored || typeof stored !== "object") continue;
+      const hpEdited = b.hp !== undefined && typeof stored.hp === "number" && b.hp !== stored.hp;
+      const tempEdited = b.tempHp !== undefined && typeof stored.tempHp === "number" && b.tempHp !== stored.tempHp;
+      if (hpEdited || tempEdited) {
+        awayEdits.push({ characterId: readLink(item.metadata)!.characterId, hp: hpEdited ? b.hp : undefined, tempHp: tempEdited ? b.tempHp : undefined });
+      }
     }
+    for (const edit of awayEdits) await applyTokenEdit(edit.characterId, { hp: edit.hp, tempHp: edit.tempHp });
     stopItems = OBR.scene.items.onChange((items) => void handleItemsChange(items));
   };
   await watchScene(await OBR.scene.isReady());

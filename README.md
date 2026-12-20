@@ -8,10 +8,12 @@ An Owlbear Rodeo extension that brings your [DiceCloud](https://dicecloud.com) (
   - spells cast with a chosen slot, upcasting included (`slotLevel` formulas work), or as rituals
   - roll variables, branches (hit, miss, choices), triggers and ammunition
   - spending resources and uses
-- **Track your play:** HP and temp HP (temp HP is used up first, like in DiceCloud), spell slots, resources such as Ki or Superiority Dice, uses, item quantities, short and long rests, and death saves.
-- **Share rolls with the table:** everyone gets a roll log and notifications. Rolls can be public, GM-only or private. With **Dice+** installed, rolls are thrown as 3D dice.
-- **Link tokens:** right-click a token and choose *Link DiceCloud character*. The token then shows HP and AC through **Stat Bubbles for D&D**. HP changes the GM makes on the token come back to your sheet, initiative goes into the **Initiative Tracker**, and anyone can open the sheet from the token.
-- **Optional DiceCloud login:** opens private characters and saves every change back to DiceCloud. It also turns on live updates both ways: edit the sheet in DiceCloud and Owlbear updates within a second.
+- **Track your play:** HP and temp HP (temp HP is used up first, like in DiceCloud), spell slots, resources such as Ki or Superiority Dice, uses, item quantities, short and long rests, death saves (using your character's own DiceCloud death-save counters when it has them) and concentration (the sheet asks for the Constitution save when you take damage).
+- **Table log and chat, like Roll20:** everyone's rolls go to one log for the whole table, with history for players who join late. Type messages to everyone or to the GM only, and post a spell's, action's, feature's or item's description with **Share to log**. Rolls can be public, GM-only or private. With **Dice+** installed, rolls are thrown as 3D dice.
+- **Link tokens:** right-click a token and choose *Link DiceCloud character*. The token then shows HP and AC through **Stat Bubbles for D&D**. HP changes the GM makes on the token come back to your sheet, and initiative goes into the **Initiative Tracker**.
+- **The GM sees every sheet, players only their own:** the GM can open any player's linked token or use the **Party** screen, which lists every player's characters with HP, AC and concentration. Players can only open their own sheets. If DiceCloud won't show a private character to the GM, the player's browser sends the GM a read-only copy.
+- **GM damage tools:** on any damage or healing roll in the log, the GM can apply the amount to the selected tokens: full, half (resistance or a successful save) or double.
+- **DiceCloud login to save changes:** opens private characters and saves every change back to DiceCloud: HP, temp HP, uses, slots, resources, items and rests, as well as buffs such as Rage starting and ending. It also turns on live updates both ways: edit the sheet in DiceCloud and Owlbear updates within a second.
 
 ## 1. Put the extension online
 
@@ -46,6 +48,9 @@ Every player who wants their own sheet just opens the extension from the toolbar
 - **Import:** paste your DiceCloud character link (`https://dicecloud.com/character/…`). Without a login, the character must be shared as *Anyone with the link can view* (DiceCloud → Sharing).
 - **Roll:** click any number or button. **Shift-click** rolls with advantage and **Ctrl-click** (Cmd or Alt) with disadvantage. On touch screens, use the **NRM / ADV / DIS** toggle in the header for the next roll. The people icon cycles who sees your rolls: everyone, the GM, or only you. The die icon rolls a typed formula. Formulas use DiceCloud syntax, so `1d20 + strength.modifier` or `4d6kh3` work.
 - **HP:** click the HP box to take damage, heal, set temp HP or set HP. When you drop to 0, death saves appear.
+- **Table log:** the Log tab (or *Table log* on the start screen) shows everyone's rolls and messages. Press Enter to send a message, Shift+Enter for a new line. Choose *To the GM only* for a private message. Clear the log from there; the GM can clear it for everyone.
+- **Share a description:** open a spell, action, feature or item and press **Share to log**.
+- **GM:** the token button in the sheet's header (or *Party* on the start screen) opens the Party screen. To deal a player's damage to monsters, select the tokens and press **Apply to selected**, **½** or **×2** on the roll in the log.
 - **Spells:** pick a slot when casting. Higher slots upcast automatically.
 - **Rests:** use the buttons at the bottom of the Main tab. A long rest also gives back half your hit dice.
 - **Bigger sheet:** the expand icon opens the sheet in a large window.
@@ -58,23 +63,26 @@ Every player who wants their own sheet just opens the extension from the toolbar
 | Public characters | ✓ | ✓ |
 | Private / shared characters | | ✓ |
 | HP, slots, resources, uses, items, rests | Tracked in Owlbear, in this browser | Saved to DiceCloud |
-| Toggles, equipping, attunement, ending buffs | Change them in DiceCloud | ✓ |
+| Buffs from actions (Rage and similar), ending buffs, toggles, equipping | Change them in DiceCloud | ✓ |
 | Changes made in DiceCloud | Appear live | Appear live |
 
 Without a login, everything you track stays in that browser. **Refresh** (the cloud icon) pulls new stats from DiceCloud, such as after a level-up, and keeps your tracked HP and slots. If you sign in to DiceCloud with Google or Patreon, you can paste a login token instead of a password (Settings explains how). Your login stays in this browser and is only sent to DiceCloud.
 
+If changes made in Owlbear haven't reached DiceCloud (you weren't signed in yet, or DiceCloud refused one), the sheet says so with a banner. Press **Save to DiceCloud** to send them, or **Use DiceCloud's values** to drop them.
+
 ## Good to know
 
-- **Targets:** Owlbear tokens don't carry DiceCloud stats, so attacks and spells work like DiceCloud with no target selected. You see the attack total, the damage and the save DC, and the GM applies the damage to monsters. Anything that targets yourself is applied to your sheet, such as Second Wind healing or spending a resource.
+- **Targets:** Owlbear tokens don't carry DiceCloud stats, so attacks and spells work like DiceCloud with no target selected. You see the attack total, the damage and the save DC, and the GM applies the damage to monsters (one click with *Apply to selected*). Anything that targets yourself is applied to your sheet, such as Second Wind healing, spending a resource, or a buff like Rage.
 - **Ammunition:** pick ammunition for a weapon in DiceCloud. The extension then counts it down.
-- **GM-only rolls:** they're hidden from players in this extension, but like any Owlbear broadcast they're technically sent to everyone's browser.
-- **Late joiners:** the roll log lives in each player's browser, so someone who joins late won't see earlier rolls.
+- **GM-only rolls and messages:** players don't see them in this extension. Owlbear can't send a message to one person, though, so they still reach every player's browser, where the extension hides them. Don't put real secrets in them.
+- **History:** the log lives in each player's browser. When someone joins, another player's browser sends them the last 100 cards they're allowed to see. If nobody else is in the room, there's no one to send it.
+- **The GM's copy of a private sheet** needs the player in the room with the extension on. To let the GM read it straight from DiceCloud instead, share the character with the GM's DiceCloud account (or make it viewable by link) and have the GM sign in.
 
 ## Development
 
 ```bash
 npm install
-npm test          # 57 tests: formulas, actions, spells, sheet model, tracking, DiceCloud live protocol
+npm test          # 99 tests: formulas, actions, triggers, spells, sheet model, tracking, table log, DiceCloud live protocol
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
 ```

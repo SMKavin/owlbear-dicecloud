@@ -2,7 +2,9 @@ import { useState } from "react";
 import { useApp } from "../context";
 import { useRollLog, useTick } from "../hooks";
 import { clearLog, clearLogForEveryone, sendChat } from "../../obr/rollLog";
-import { RollCardView } from "../RollCardView";
+import { ApplyHandler, RollCardView } from "../RollCardView";
+import { inOwlbear } from "../../obr/env";
+import { applyToSelected, describeApplied } from "../../obr/tokens";
 import { Empty } from "../components";
 import { Icon } from "../Icon";
 
@@ -26,6 +28,19 @@ export function LogTab({
   const [confirmClear, setConfirmClear] = useState(false);
   const [filter, setFilter] = useState<"all" | "rolls" | "chat">("all");
   useTick(30_000);
+
+  // The GM can deal a roll's damage straight to the selected tokens
+  const onApply: ApplyHandler | undefined =
+    inOwlbear && player.role === "GM"
+      ? (amount, kind, label) => {
+          applyToSelected(amount, kind)
+            .then((results) => {
+              const verb = kind === "healing" ? `Healed ${amount}` : `${amount} damage`;
+              app.showToast(`${label}: ${verb}. ${describeApplied(results)}`);
+            })
+            .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
+        }
+      : undefined;
 
   const send = async () => {
     const message = text.trim();
@@ -115,7 +130,7 @@ export function LogTab({
       </div>
 
       {shown.length ? (
-        shown.map((card) => <RollCardView key={card.id} card={card} />)
+        shown.map((card) => <RollCardView key={card.id} card={card} onApply={onApply} />)
       ) : (
         <Empty>Rolls, messages and shared descriptions from everyone at the table show up here.</Empty>
       )}

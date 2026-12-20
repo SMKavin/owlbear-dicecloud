@@ -1479,3 +1479,23 @@ input[type="checkbox"] {
   background: color-mix(in srgb, var(--warn) 18%, transparent);
   color: var(--text);
 }
+
+/* GM: apply a roll's damage or healing to the selected tokens */
+.apply-row {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+}
+.apply-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  min-height: 22px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid var(--text-3);
+  color: var(--text-2);
+}
+.apply-btn:hover {
+  color: var(--text);
+  border-color: var(--primary);
+}

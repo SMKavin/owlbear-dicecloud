@@ -24,6 +24,12 @@ export interface ConcentrationCheck {
 
 export interface LocalState {
   attrDamage: Record<string, Override>;
+  /**
+   * New totals for attributes, for temporary hit points on sheets whose temp
+   * HP attribute has no room for them (DiceCloud keeps the amount as the
+   * attribute's base value).
+   */
+  attrTotal?: Record<string, Override>;
   usesUsed: Record<string, Override>;
   itemQty: Record<string, Override>;
   deathSaves: { successes: number; failures: number };
@@ -40,11 +46,14 @@ export function concentrationDC(damage: number): number {
 }
 
 export function emptyState(): LocalState {
-  return { attrDamage: {}, usesUsed: {}, itemQty: {}, deathSaves: { successes: 0, failures: 0 }, updatedAt: 0 };
+  return { attrDamage: {}, attrTotal: {}, usesUsed: {}, itemQty: {}, deathSaves: { successes: 0, failures: 0 }, updatedAt: 0 };
 }
 
 export function serverDamage(prop: DCProp): number {
   return Number(prop.damage) || 0;
+}
+export function serverTotal(prop: DCProp): number {
+  return Number(prop.total) || 0;
 }
 export function serverUsesUsed(prop: DCProp): number {
   return Number(prop.usesUsed) || 0;
@@ -58,9 +67,17 @@ export function reconcileState(state: LocalState, char: CharacterData): LocalSta
   const next: LocalState = {
     ...state,
     attrDamage: {},
+    attrTotal: {},
     usesUsed: {},
     itemQty: {},
   };
+  for (const [id, o] of Object.entries(state.attrTotal ?? {})) {
+    const prop = char.byId.get(id);
+    if (!prop) continue;
+    if (serverTotal(prop) !== o.base) continue;
+    if (o.value === o.base) continue;
+    next.attrTotal![id] = o;
+  }
   for (const [id, o] of Object.entries(state.attrDamage)) {
     const prop = char.byId.get(id);
     if (!prop) continue;
@@ -88,6 +105,7 @@ export function reconcileState(state: LocalState, char: CharacterData): LocalSta
 export function hasOverrides(state: LocalState): boolean {
   return (
     Object.keys(state.attrDamage).length > 0 ||
+    Object.keys(state.attrTotal ?? {}).length > 0 ||
     Object.keys(state.usesUsed).length > 0 ||
     Object.keys(state.itemQty).length > 0
   );
@@ -100,11 +118,14 @@ export function makeView(state: LocalState): PropView {
     const cached = cache.get(prop);
     if (cached) return cached;
     let out = prop;
-    if (prop.type === "attribute" && state.attrDamage[prop._id]) {
-      const damage = state.attrDamage[prop._id].value;
-      const total = Number(prop.total);
+    if (prop.type === "attribute" && (state.attrDamage[prop._id] || state.attrTotal?.[prop._id])) {
+      const damageOverride = state.attrDamage[prop._id];
+      const totalOverride = state.attrTotal?.[prop._id];
+      const damage = damageOverride ? damageOverride.value : Number(prop.damage) || 0;
+      const total = totalOverride ? totalOverride.value : Number(prop.total);
       out = {
         ...prop,
+        total: Number.isFinite(total) ? total : prop.total,
         damage,
         value: Number.isFinite(total) ? total - damage : prop.value,
       };

@@ -157,3 +157,139 @@ describe("CharacterStore (local tracking)", () => {
     expect(store.status.refreshError).toContain("Couldn't reach DiceCloud");
   });
 });
+
+describe("temporary hit points on sheets with no room for them", () => {
+  // Like Tameran's Library: temp HP is an attribute with no base value (total 0)
+  // that DiceCloud won't raise with a plain "set"
+  function tlpeFixture() {
+    const raw = rawFixture();
+    const temp = raw.creatureProperties.find((p: any) => p.variableName === "tempHP");
+    Object.assign(temp, { total: 0, value: 0, damage: 0, ignoreUpperLimit: undefined, baseValue: undefined });
+    return raw;
+  }
+  let serverData: any;
+
+  beforeEach(() => {
+    localStorage.clear();
+    serverData = tlpeFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(serverData), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+  });
+
+  async function makeStore(account?: { userId: string; token: string }) {
+    const store = new CharacterStore("TestCreature12345", { settings: { ...DEFAULT_SETTINGS, writeBack: true }, account });
+    await store.load({ live: false });
+    return store;
+  }
+
+  it("shows the new temp HP and takes damage from it first", async () => {
+    const store = await makeStore();
+    store.setTempHitPoints(7);
+    expect(store.vitals()).toMatchObject({ hp: 34, tempHp: 7 });
+    expect(store.unsavedChanges).toBe(1);
+    store.changeHealth(3);
+    expect(store.vitals()).toMatchObject({ hp: 34, tempHp: 4 });
+    store.changeHealth(6);
+    expect(store.vitals()).toMatchObject({ hp: 32, tempHp: 0 });
+  });
+
+  it("a lower amount fits in the existing total", async () => {
+    const store = await makeStore();
+    store.setTempHitPoints(7);
+    store.setTempHitPoints(2);
+    expect(store.vitals().tempHp).toBe(2);
+  });
+
+  it("saves it the way DiceCloud's form does: base value, then the damage", async () => {
+    const { DiceCloudLive } = await import("../src/dicecloud/live");
+    const calls: string[] = [];
+    const base = vi.spyOn(DiceCloudLive.prototype, "setBaseValue").mockImplementation(async (id, value) => {
+      calls.push(`base ${id} ${value}`);
+    });
+    const dmg = vi.spyOn(DiceCloudLive.prototype, "damageAttribute").mockImplementation(async (id, op, value) => {
+      calls.push(`damage ${id} ${op} ${value}`);
+    });
+    try {
+      serverData.creatures[0].owner = "u1";
+      const store = await makeStore({ userId: "u1", token: "t" });
+      expect(store.canWrite).toBe(true);
+      store.setTempHitPoints(7);
+      await vi.waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls).toEqual(["base p0008xxxxxxxxxxx 7", "damage p0008xxxxxxxxxxx set 7"]);
+    } finally {
+      base.mockRestore();
+      dmg.mockRestore();
+    }
+  });
+
+  it("drops the local value once DiceCloud has it", async () => {
+    const store = await makeStore();
+    store.setTempHitPoints(7);
+    const temp = serverData.creatureProperties.find((p: any) => p.variableName === "tempHP");
+    Object.assign(temp, { total: 7, value: 7, damage: 0, baseValue: { calculation: "7", value: 7 } });
+    await store.refresh();
+    expect(store.state.attrTotal ?? {}).toEqual({});
+    expect(store.vitals().tempHp).toBe(7);
+    expect(store.unsavedChanges).toBe(0);
+  });
+});
+
+describe("concentration", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(rawFixture()), { status: 200, headers: { "Content-Type": "application/json" } })),
+    );
+  });
+
+  async function concentrating() {
+    const store = new CharacterStore("TestCreature12345", { settings: DEFAULT_SETTINGS });
+    await store.load({ live: false });
+    store.apply([{ kind: "concentration", name: "Bless", propId: "blessSpell000001" }]);
+    return store;
+  }
+
+  it("starts when a concentration spell is cast", async () => {
+    const store = await concentrating();
+    expect(store.state.concentration).toMatchObject({ name: "Bless", propId: "blessSpell000001" });
+  });
+
+  it("asks for a save each time damage is taken: DC 10 or half the damage", async () => {
+    const store = await concentrating();
+    store.changeHealth(4); // temp HP takes some of it; it still counts
+    store.changeHealth(24);
+    expect(store.state.concentrationChecks?.map((c) => [c.dc, c.damage])).toEqual([
+      [10, 4],
+      [12, 24],
+    ]);
+    store.resolveConcentrationCheck(true);
+    expect(store.state.concentrationChecks).toHaveLength(1);
+    expect(store.state.concentration).toBeDefined();
+    store.resolveConcentrationCheck(false);
+    expect(store.state.concentration).toBeUndefined();
+    expect(store.state.concentrationChecks).toEqual([]);
+  });
+
+  it("ends when the character drops to 0 HP", async () => {
+    const store = await concentrating();
+    store.changeHealth(500);
+    expect(store.state.concentration).toBeUndefined();
+  });
+
+  it("healing doesn't call for a save", async () => {
+    const store = await concentrating();
+    store.changeHealth(-5);
+    expect(store.state.concentrationChecks ?? []).toEqual([]);
+  });
+
+  it("casting another concentration spell replaces the first", async () => {
+    const store = await concentrating();
+    store.changeHealth(3);
+    store.apply([{ kind: "concentration", name: "Hold Person", propId: "holdPerson000001" }]);
+    expect(store.state.concentration?.name).toBe("Hold Person");
+    expect(store.state.concentrationChecks).toEqual([]);
+  });
+});

@@ -13,7 +13,43 @@ function timeAgo(time: number): string {
   return new Date(time).toLocaleDateString();
 }
 
-function EntryView({ entry }: { entry: RollEntry }) {
+export type ApplyHandler = (amount: number, kind: "damage" | "healing", label: string) => void;
+
+function numericTotal(entry: RollEntry): number | undefined {
+  const n = typeof entry.total === "number" ? entry.total : Number(entry.total);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+/** GM buttons: deal this damage to (or heal) the selected tokens. */
+function ApplyButtons({ entry, onApply }: { entry: RollEntry; onApply: ApplyHandler }) {
+  const n = numericTotal(entry);
+  if (n === undefined || n === 0) return null;
+  const label = entry.label || (entry.kind === "healing" ? "Healing" : "Damage");
+  if (entry.kind === "healing") {
+    return (
+      <div className="apply-row">
+        <button type="button" className="apply-btn" title="Heal the selected tokens" onClick={() => onApply(n, "healing", label)}>
+          Heal selected
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="apply-row">
+      <button type="button" className="apply-btn" title="Deal this damage to the selected tokens" onClick={() => onApply(n, "damage", label)}>
+        Apply to selected
+      </button>
+      <button type="button" className="apply-btn" title="Half damage (resistance or a successful save)" onClick={() => onApply(Math.floor(n / 2), "damage", `${label} (half)`)}>
+        ½
+      </button>
+      <button type="button" className="apply-btn" title="Double damage (vulnerability)" onClick={() => onApply(n * 2, "damage", `${label} (double)`)}>
+        ×2
+      </button>
+    </div>
+  );
+}
+
+function EntryView({ entry, onApply }: { entry: RollEntry; onApply?: ApplyHandler }) {
   const total = entry.total;
   switch (entry.kind) {
     case "attack":
@@ -60,6 +96,7 @@ function EntryView({ entry }: { entry: RollEntry }) {
             </div>
           ) : null}
           {entry.text ? <div className="entry-note">{entry.text}</div> : null}
+          {onApply ? <ApplyButtons entry={entry} onApply={onApply} /> : null}
         </div>
       );
     case "roll":
@@ -153,7 +190,18 @@ function ChatCardView({ card, onClose }: { card: RollCard; onClose?: () => void 
   );
 }
 
-export function RollCardView({ card, compact, onClose }: { card: RollCard; compact?: boolean; onClose?: () => void }) {
+export function RollCardView({
+  card,
+  compact,
+  onClose,
+  onApply,
+}: {
+  card: RollCard;
+  compact?: boolean;
+  onClose?: () => void;
+  /** GM: apply damage and healing totals to the selected tokens. */
+  onApply?: ApplyHandler;
+}) {
   if (card.kind === "chat") return <ChatCardView card={card} onClose={onClose} />;
   const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
   const entries = compact && rolled.length && card.kind !== "share" ? rolled : card.entries;
@@ -184,7 +232,11 @@ export function RollCardView({ card, compact, onClose }: { card: RollCard; compa
         </div>
       </header>
       <div className="roll-card-body">
-        {entries.length ? entries.map((e, i) => <EntryView key={i} entry={e} />) : <div className="muted small">Used {card.title}.</div>}
+        {entries.length ? (
+          entries.map((e, i) => <EntryView key={i} entry={e} onApply={onApply} />)
+        ) : (
+          <div className="muted small">Used {card.title}.</div>
+        )}
       </div>
     </article>
   );

@@ -10,6 +10,7 @@ import { normalizeCharacter } from "../src/dicecloud/normalize";
 import { effectivePropTags, triggerMatchTags } from "../src/dicecloud/triggers";
 import type { ApiCreatureResponse, DCProp } from "../src/dicecloud/types";
 import { rollSkill } from "../src/engine/checks";
+import { buildSheet } from "../src/sheet/model";
 import { makeExecutor } from "./helpers";
 
 const CREATURE = "TriggerCreature1";
@@ -151,5 +152,75 @@ describe("running triggers", () => {
     const { exec } = makeExecutor(char, {});
     await exec.useAction(byId(char, "endGuidance00001"));
     expect(exec.changes).toEqual([{ kind: "applyProp", propId: "endGuidanceRem01", title: "End Guidance" }]);
+  });
+});
+
+describe("death saves kept in DiceCloud", () => {
+  // Tameran's Library: attributes that count successes and failures, and an
+  // event action that rolls the save and adjusts them (active only at 0 HP)
+  function dyingCharacter() {
+    order = 100;
+    const props = [
+      prop({ _id: "hitPoints0000001", type: "attribute", attributeType: "healthBar", name: "Hit Points", variableName: "hitPoints", total: 20, value: 0, damage: 20, tags: [] }),
+      prop({ _id: "dsSuccesses00001", type: "attribute", attributeType: "spellSlot", name: "Succeeded Saves", variableName: "deathSaveSuccesses", total: 3, value: 0, damage: 3 }),
+      prop({ _id: "dsFails000000001", type: "attribute", attributeType: "spellSlot", name: "Failed Saves", variableName: "deathSaveFails", total: 3, value: 1, damage: 2 }),
+      prop({ _id: "dsSkill000000001", type: "skill", skillType: "save", name: "Death Save", variableName: "deathSave", value: 0 }),
+      prop({ _id: "dsAction00000001", type: "action", actionType: "event", name: "Death Save", target: "singleTarget" }),
+      prop({ _id: "dsSave0000000001", type: "savingThrow", target: "self", stat: "deathSave", dc: calc("10", 10) }, "dsAction00000001"),
+      prop({ _id: "dsFailBranch0001", type: "branch", branchType: "failedSave" }, "dsAction00000001", "dsSave0000000001"),
+      prop({ _id: "dsFailAdj0000001", type: "adjustment", target: "self", stat: "deathSaveFails", operation: "increment", amount: calc("-1", -1) }, "dsAction00000001", "dsSave0000000001", "dsFailBranch0001"),
+      prop({ _id: "dsWinBranch00001", type: "branch", branchType: "successfulSave" }, "dsAction00000001", "dsSave0000000001"),
+      prop({ _id: "dsWinAdj00000001", type: "adjustment", target: "self", stat: "deathSaveSuccesses", operation: "increment", amount: calc("-1", -1) }, "dsAction00000001", "dsSave0000000001", "dsWinBranch00001"),
+      prop({ _id: "dsNat20Branch001", type: "branch", branchType: "if", condition: calc("~saveDiceRoll = 20", false) }, "dsAction00000001", "dsSave0000000001"),
+      prop({ _id: "dsNat20Adj000001", type: "adjustment", target: "self", stat: "hitPoints", operation: "set", amount: calc("1", 1) }, "dsAction00000001", "dsSave0000000001", "dsNat20Branch001"),
+      prop({ _id: "dsNat1Branch0001", type: "branch", branchType: "if", condition: calc("~saveDiceRoll = 1", false) }, "dsAction00000001", "dsSave0000000001"),
+      prop({ _id: "dsNat1Adj0000001", type: "adjustment", target: "self", stat: "deathSaveFails", operation: "increment", amount: calc("-1", -1) }, "dsAction00000001", "dsSave0000000001", "dsNat1Branch0001"),
+    ];
+    return normalizeCharacter({
+      creatures: [{ _id: CREATURE, name: "Bob" }],
+      creatureProperties: props,
+      // As DiceCloud has them while the character is dying: copies of the active properties
+      creatureVariables: [
+        {
+          _creatureId: CREATURE,
+          ...Object.fromEntries(
+            props.filter((p: any) => p.variableName).map((p: any) => [p.variableName, { ...p }]),
+          ),
+        },
+      ],
+    } as unknown as ApiCreatureResponse);
+  }
+
+  it("finds the counters and the action, and keeps the action out of the event buttons", () => {
+    const char = dyingCharacter();
+    const sheet = buildSheet(char, (p) => p);
+    expect(sheet.deathSaves?.successes._id).toBe("dsSuccesses00001");
+    expect(sheet.deathSaves?.failures._id).toBe("dsFails000000001");
+    expect(sheet.deathSaves?.action?._id).toBe("dsAction00000001");
+    expect(sheet.events.map((e) => e._id)).not.toContain("dsAction00000001");
+  });
+
+  const adjustments = (changes: any[]) =>
+    changes.filter((c) => c.kind === "attribute").map((c) => `${c.propId}:${c.operation}:${c.value}`);
+
+  it("a success adds a success", async () => {
+    const char = dyingCharacter();
+    const { exec } = makeExecutor(char, { 20: [14] });
+    await exec.useAction(byId(char, "dsAction00000001"));
+    expect(adjustments(exec.changes)).toEqual(["dsSuccesses00001:increment:-1"]);
+  });
+
+  it("a natural 1 adds two failures", async () => {
+    const char = dyingCharacter();
+    const { exec } = makeExecutor(char, { 20: [1] });
+    await exec.useAction(byId(char, "dsAction00000001"));
+    expect(adjustments(exec.changes)).toEqual(["dsFails000000001:increment:-1", "dsFails000000001:increment:-1"]);
+  });
+
+  it("a natural 20 brings the character back with 1 HP", async () => {
+    const char = dyingCharacter();
+    const { exec } = makeExecutor(char, { 20: [20] });
+    await exec.useAction(byId(char, "dsAction00000001"));
+    expect(adjustments(exec.changes)).toEqual(["dsSuccesses00001:increment:-1", "hitPoints0000001:set:1"]);
   });
 });

@@ -112,3 +112,86 @@ export async function writeInitiative(items: Item[], total: number) {
     },
   );
 }
+
+/** New HP for a token after damage (temp HP first, never below 0) or healing (up to max). */
+export function applyHpChange(
+  b: { hp?: number; tempHp?: number; maxHp?: number },
+  amount: number,
+  kind: "damage" | "healing",
+): { hp: number; tempHp: number } {
+  let hp = b.hp ?? 0;
+  let tempHp = b.tempHp ?? 0;
+  amount = Math.max(0, Math.floor(amount));
+  if (kind === "damage") {
+    const fromTemp = Math.min(Math.max(0, tempHp), amount);
+    tempHp -= fromTemp;
+    hp = Math.max(0, hp - (amount - fromTemp));
+  } else {
+    hp = b.maxHp !== undefined && b.maxHp > 0 ? Math.max(hp, Math.min(b.maxHp, hp + amount)) : hp + amount;
+  }
+  return { hp, tempHp };
+}
+
+export interface AppliedChange {
+  name: string;
+  before?: number;
+  after?: number;
+  tempBefore?: number;
+  tempAfter?: number;
+  /** Why the token was left alone. */
+  skipped?: string;
+}
+
+/**
+ * Deal damage to, or heal, the selected tokens through their Stat Bubbles HP.
+ * Linked characters pick the change up from their token and save it to
+ * DiceCloud, like an edit to the token's HP.
+ */
+export async function applyToSelected(amount: number, kind: "damage" | "healing"): Promise<AppliedChange[]> {
+  if (!(await sceneReady())) throw new Error("Open a scene first.");
+  const ids = (await OBR.player.getSelection()) ?? [];
+  if (!ids.length) throw new Error("Select the tokens to apply it to first.");
+  const items = await OBR.scene.items.getItems(ids);
+  const plans = new Map<string, { hp: number; tempHp: number; hadTemp: boolean }>();
+  const results: AppliedChange[] = [];
+  for (const item of items) {
+    const name = item.name || "Token";
+    const b = readBubbles(item);
+    if (b.hp === undefined) {
+      results.push({ name, skipped: "it has no HP (Stat Bubbles)" });
+      continue;
+    }
+    const next = applyHpChange(b, amount, kind);
+    plans.set(item.id, { ...next, hadTemp: b.tempHp !== undefined });
+    results.push({ name, before: b.hp, after: next.hp, tempBefore: b.tempHp, tempAfter: b.tempHp !== undefined ? next.tempHp : undefined });
+  }
+  if (plans.size) {
+    await OBR.scene.items.updateItems([...plans.keys()], (drafts) => {
+      for (const item of drafts) {
+        const plan = plans.get(item.id);
+        if (!plan) continue;
+        const existing = item.metadata[BUBBLES_KEY];
+        const bubbles: Record<string, unknown> =
+          existing && typeof existing === "object" ? { ...(existing as Record<string, unknown>) } : {};
+        bubbles["health"] = plan.hp;
+        if (plan.hadTemp) bubbles["temporary health"] = plan.tempHp;
+        item.metadata[BUBBLES_KEY] = bubbles;
+      }
+    });
+  }
+  return results;
+}
+
+/** "Goblin 7 → 0 HP, Orc 15 → 8 HP" */
+export function describeApplied(results: AppliedChange[]): string {
+  return results
+    .map((r) => {
+      if (r.skipped) return `${r.name}: skipped, ${r.skipped}`;
+      const temp =
+        r.tempBefore !== undefined && r.tempAfter !== undefined && r.tempBefore !== r.tempAfter
+          ? ` (temp ${r.tempBefore} → ${r.tempAfter})`
+          : "";
+      return `${r.name} ${r.before} → ${r.after} HP${temp}`;
+    })
+    .join(", ");
+}

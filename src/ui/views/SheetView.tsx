@@ -137,7 +137,7 @@ export function SheetView({
   const tempValue = viewer && tokenVitals?.tempHp !== undefined ? tokenVitals.tempHp : temp ? Number(temp.value) || 0 : 0;
   const hpPct = hpMax ? Math.max(0, Math.min(100, ((hpValue ?? 0) / hpMax) * 100)) : 0;
   const perception = sheet.skills.find((s) => s.variableName === "perception");
-  const dying = !!hp && (hpValue ?? 1) <= 0 && !viewer;
+  const dying = !!hp && (hpValue ?? 1) <= 0;
 
   const roll = app.roll;
 
@@ -160,7 +160,29 @@ export function SheetView({
     if (typeof total === "number") postFrameMessage({ type: "initiative", characterId: store.id, total });
   }
 
+  // Death saves: the character's own DiceCloud tracking if it has one, else tracked here
+  const dcDeathSaves = sheet.deathSaves;
+  const deathSaves = dcDeathSaves
+    ? {
+        successes: Number(dcDeathSaves.successes.value) || 0,
+        failures: Number(dcDeathSaves.failures.value) || 0,
+        maxSuccesses: Number(dcDeathSaves.successes.total) || 3,
+        maxFailures: Number(dcDeathSaves.failures.total) || 3,
+      }
+    : { ...store.state.deathSaves, maxSuccesses: 3, maxFailures: 3 };
+  const setDeathSaves = (successes: number, failures: number) => {
+    if (!dcDeathSaves) return store.setDeathSaves(successes, failures);
+    if (successes !== deathSaves.successes) store.setAttributeValue(dcDeathSaves.successes._id, successes);
+    if (failures !== deathSaves.failures) store.setAttributeValue(dcDeathSaves.failures._id, failures);
+  };
+
   async function doDeathSave(e: React.MouseEvent) {
+    if (dcDeathSaves?.action) {
+      // The character's own Death Save action keeps DiceCloud's count right
+      const action = dcDeathSaves.action;
+      await roll(store, { title: "Death saving throw", subtitle: propTitle(action), run: (exec) => exec.useAction(action) }, e);
+      return;
+    }
     let result: { natural: number; success: boolean } | undefined;
     await roll(
       store,
@@ -173,16 +195,16 @@ export function SheetView({
       e,
     );
     if (!result) return;
-    const ds = store.state.deathSaves;
+    const ds = deathSaves;
     if (result.natural === 20) {
-      store.setDeathSaves(0, 0);
+      setDeathSaves(0, 0);
       store.changeHealth(-1);
     } else if (result.natural === 1) {
-      store.setDeathSaves(ds.successes, ds.failures + 2);
+      setDeathSaves(ds.successes, Math.min(ds.maxFailures, ds.failures + 2));
     } else if (result.success) {
-      store.setDeathSaves(ds.successes + 1, ds.failures);
+      setDeathSaves(Math.min(ds.maxSuccesses, ds.successes + 1), ds.failures);
     } else {
-      store.setDeathSaves(ds.successes, ds.failures + 1);
+      setDeathSaves(ds.successes, Math.min(ds.maxFailures, ds.failures + 1));
     }
   }
 
@@ -384,16 +406,18 @@ export function SheetView({
         <div className="death-saves">
           <span className="ds-group">
             <span className="muted small">Successes</span>
-            <Pips value={store.state.deathSaves.successes} total={3} onChange={(v) => store.setDeathSaves(v, store.state.deathSaves.failures)} label="Death save success" />
+            <Pips value={deathSaves.successes} total={deathSaves.maxSuccesses} onChange={(v) => setDeathSaves(v, deathSaves.failures)} disabled={viewer} label="Death save success" />
           </span>
           <span className="ds-group">
             <span className="muted small">Failures</span>
-            <Pips value={store.state.deathSaves.failures} total={3} onChange={(v) => store.setDeathSaves(store.state.deathSaves.successes, v)} label="Death save failure" />
+            <Pips value={deathSaves.failures} total={deathSaves.maxFailures} onChange={(v) => setDeathSaves(deathSaves.successes, v)} disabled={viewer} label="Death save failure" />
           </span>
-          {store.state.deathSaves.successes >= 3 ? (
+          {deathSaves.successes >= deathSaves.maxSuccesses ? (
             <span className="ds-status good">Stable</span>
-          ) : store.state.deathSaves.failures >= 3 ? (
+          ) : deathSaves.failures >= deathSaves.maxFailures ? (
             <span className="ds-status bad">Dead</span>
+          ) : viewer ? (
+            <span className="ds-status">Dying</span>
           ) : (
             <button type="button" className="primary small" onClick={(e) => void doDeathSave(e)}>
               Death save
@@ -556,7 +580,7 @@ function HpDialog({ store, onClose }: { store: CharacterStore; onClose: () => vo
       />
       <div className="row gap wrap top-gap">
         {sheet.tempHp ? (
-          <button type="button" disabled={!valid} onClick={() => act(() => store.changeAttribute(sheet.tempHp!._id, "set", n, "Temporary hit points"))}>
+          <button type="button" disabled={!valid} onClick={() => act(() => store.setTempHitPoints(n))}>
             Set temp HP
           </button>
         ) : null}

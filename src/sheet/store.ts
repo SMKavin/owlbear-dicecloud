@@ -30,6 +30,7 @@ import {
   makeView,
   reconcileState,
   serverDamage,
+  serverTotal,
   serverQuantity,
   serverUsesUsed,
 } from "./state";
@@ -288,6 +289,46 @@ export class CharacterStore {
     const base = existing?.base ?? serverDamage(this.char!.byId.get(prop._id) ?? prop);
     this.state = { ...this.state, attrDamage: { ...this.state.attrDamage, [prop._id]: { value: damage, base } } };
     this.cached = undefined;
+  }
+
+  private setAttrTotal(prop: DCProp, total: number) {
+    const existing = this.state.attrTotal?.[prop._id];
+    const base = existing?.base ?? serverTotal(this.char!.byId.get(prop._id) ?? prop);
+    this.state = { ...this.state, attrTotal: { ...(this.state.attrTotal ?? {}), [prop._id]: { value: total, base } } };
+    this.cached = undefined;
+  }
+
+  /** The base value that makes an attribute's total come to `total`, given its effects. */
+  private baseValueFor(prop: DCProp, total: number): number {
+    const server = this.char?.byId.get(prop._id) ?? prop;
+    const fromEffects = (Number(server.total) || 0) - (Number(server.baseValue?.value) || 0);
+    return Math.max(0, total - fromEffects);
+  }
+
+  /**
+   * Set temporary hit points. Sheets often keep temp HP as an attribute with
+   * nothing in it (total 0), which DiceCloud can't raise with a plain "set";
+   * like DiceCloud's own form, raise its base value to the new amount.
+   */
+  setTempHitPoints(value: number, save = true) {
+    const temp = this.sheet?.tempHp;
+    if (!temp || !this.char || !this.editable) return;
+    const prop = this.prop(temp._id);
+    if (!prop) return;
+    value = Math.max(0, Math.round(value));
+    const total = Number(prop.total) || 0;
+    if (value <= total || prop.ignoreUpperLimit) {
+      this.changeAttribute(prop._id, "set", value, "Temporary hit points", save);
+      return;
+    }
+    this.setAttrTotal(prop, value);
+    this.setAttrDamage(prop, 0);
+    const base = this.baseValueFor(prop, value);
+    this.write([prop._id], "Temporary hit points", async () => {
+      await this.live().setBaseValue(prop._id, base, this.token);
+      await this.live().damageAttribute(prop._id, "set", value, this.token);
+    });
+    if (save) this.saveState();
   }
 
   private setUsesUsed(prop: DCProp, usesUsed: number) {
@@ -628,9 +669,10 @@ export class CharacterStore {
 
   /** Changes tracked in Owlbear that DiceCloud doesn't have (e.g. made before logging in). */
   get unsavedChanges(): number {
-    const { attrDamage, usesUsed, itemQty } = this.state;
+    const { attrDamage, attrTotal, usesUsed, itemQty } = this.state;
+    const ids = new Set([...Object.keys(attrDamage), ...Object.keys(attrTotal ?? {})]);
     let n = 0;
-    for (const id of [...Object.keys(attrDamage), ...Object.keys(usesUsed), ...Object.keys(itemQty)]) {
+    for (const id of [...ids, ...Object.keys(usesUsed), ...Object.keys(itemQty)]) {
       if (!this.pending.has(id)) n++;
     }
     return n;
@@ -641,9 +683,20 @@ export class CharacterStore {
     if (!this.char || !this.canWrite) return;
     const char = this.char;
     this.setStatus({ syncError: undefined });
-    for (const [id, o] of Object.entries(this.state.attrDamage)) {
+    const totals = this.state.attrTotal ?? {};
+    for (const [id, o] of Object.entries(totals)) {
       const prop = char.byId.get(id);
       if (!prop || this.pending.has(id)) continue;
+      const damage = this.state.attrDamage[id]?.value ?? (Number(prop.damage) || 0);
+      const base = this.baseValueFor(prop, o.value);
+      this.write([id], propTitle(prop), async () => {
+        await this.live().setBaseValue(id, base, this.token);
+        await this.live().damageAttribute(id, "set", o.value - damage, this.token);
+      });
+    }
+    for (const [id, o] of Object.entries(this.state.attrDamage)) {
+      const prop = char.byId.get(id);
+      if (!prop || this.pending.has(id) || totals[id]) continue;
       const total = Number(prop.total) || 0;
       this.write([id], propTitle(prop), () => this.live().damageAttribute(id, "set", total - o.value, this.token));
     }
@@ -689,7 +742,7 @@ export class CharacterStore {
     }
     if (v.tempHp !== undefined && sheet.tempHp && v.tempHp !== Number(sheet.tempHp.value)) {
       damage += Math.max(0, (Number(sheet.tempHp.value) || 0) - v.tempHp);
-      this.changeAttribute(sheet.tempHp._id, "set", v.tempHp, "Temporary hit points", false);
+      this.setTempHitPoints(v.tempHp, false);
     }
     if (damage > 0) this.tookDamage(damage);
     this.saveState();

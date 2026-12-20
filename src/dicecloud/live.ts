@@ -163,6 +163,11 @@ export class DiceCloudLive {
     return this.call("creatureProperties.doAction", { actionId: propId, targetIds: [creatureId] }, token);
   }
 
+  /** Set an attribute's base value (how DiceCloud's own form stores e.g. temporary hit points). */
+  setBaseValue(propId: string, value: number, token: string) {
+    return this.call("creatureProperties.update", { _id: propId, path: ["baseValue", "calculation"], value: String(value) }, token);
+  }
+
   updateProperty(propId: string, path: string[], value: unknown, token: string) {
     return this.call("creatureProperties.update", { _id: propId, path, value }, token);
   }
