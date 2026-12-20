@@ -114,7 +114,7 @@ export const DEFAULT_SETTINGS: Settings = {
   visibility: "public",
   use3dDice: true,
   syncBubbles: true,
-  syncInitiative: true,
+  syncInitiative: false,
   writeBack: true,
   notifyRolls: true,
   preparedOnly: false,

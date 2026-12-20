@@ -62,11 +62,17 @@ export function MainTab({ store }: { store: CharacterStore }) {
   const unmatchedSaves = sheet.saves.filter((s) => !sheet.abilities.some((a) => a.variableName === s.ability));
   const conMod = Number(propFromVariable(store.char!, store.view, "constitution")?.modifier) || 0;
 
+  const dcAdvantage = (p: DCProp) => {
+    const a = Number(p.advantage) || 0;
+    return (a > 0 ? 1 : a < 0 ? -1 : 0) as -1 | 0 | 1;
+  };
+
   const rollCheck = (ability: DCProp, e: React.MouseEvent) =>
     void app.roll(
       store,
       {
         title: `${propTitle(ability)} check`,
+        blind: { kind: "check", bonus: Number(ability.modifier) || 0, advantage: dcAdvantage(ability), autoFail: Number(ability.fail) > 0 },
         run: async (exec) => {
           const fromClick = e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : 0;
           const adv = fromClick || app.nextAdvantage || Number(ability.advantage) || 0;
@@ -81,6 +87,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
       store,
       {
         title: skill.skillType === "save" ? propTitle(skill) : `${propTitle(skill)} check`,
+        blind: { kind: skill.skillType === "save" ? "save" : "check", bonus: Number(skill.value) || 0, advantage: dcAdvantage(skill), autoFail: Number(skill.fail) > 0 },
         run: async (exec) => {
           const fromClick = e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : 0;
           const adv = fromClick || app.nextAdvantage || Number(skill.advantage) || 0;

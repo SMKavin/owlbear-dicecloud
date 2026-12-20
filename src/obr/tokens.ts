@@ -1,8 +1,12 @@
 import OBR, { Item } from "@owlbear-rodeo/sdk";
+import { readMonsterLink } from "../dm/tokens";
+import { damage, getInstance, heal, saveInstance } from "../dm/instances";
+import { getMonster } from "../dm/library";
 import { inOwlbear, whenReady } from "./env";
 import {
   BUBBLES_KEY,
   INITIATIVE_KEY,
+  INIT_ROLL_KEY,
   LINK_KEY,
   TokenLink,
   TokenVitals,
@@ -99,13 +103,19 @@ export function readBubbles(item: Item): { hp?: number; tempHp?: number; maxHp?:
   return { hp: num(b["health"]), tempHp: num(b["temporary health"]), maxHp: num(b["max health"]) };
 }
 
-/** Put an initiative result into the official Initiative Tracker for these tokens. */
-export async function writeInitiative(items: Item[], total: number) {
+/**
+ * Put an initiative result on these tokens: for the DM's turn order, and for
+ * Owlbear's own Initiative Tracker if asked.
+ */
+export async function writeInitiative(items: Item[], total: number, owlbearTracker: boolean) {
   if (!items.length) return;
+  const t = Date.now();
   await OBR.scene.items.updateItems(
     items.map((i) => i.id),
     (drafts) => {
       for (const item of drafts) {
+        item.metadata[INIT_ROLL_KEY] = { v: total, t };
+        if (!owlbearTracker) continue;
         const existing = item.metadata[INITIATIVE_KEY] as { active?: boolean } | undefined;
         item.metadata[INITIATIVE_KEY] = { count: String(total), active: !!existing?.active };
       }
@@ -140,6 +150,8 @@ export interface AppliedChange {
   tempAfter?: number;
   /** Why the token was left alone. */
   skipped?: string;
+  /** "resistant", "immune", "concentration: DC 12"… */
+  note?: string;
 }
 
 /**
@@ -147,7 +159,7 @@ export interface AppliedChange {
  * Linked characters pick the change up from their token and save it to
  * DiceCloud, like an edit to the token's HP.
  */
-export async function applyToSelected(amount: number, kind: "damage" | "healing"): Promise<AppliedChange[]> {
+export async function applyToSelected(amount: number, kind: "damage" | "healing", damageType?: string): Promise<AppliedChange[]> {
   if (!(await sceneReady())) throw new Error("Open a scene first.");
   const ids = (await OBR.player.getSelection()) ?? [];
   if (!ids.length) throw new Error("Select the tokens to apply it to first.");
@@ -156,6 +168,12 @@ export async function applyToSelected(amount: number, kind: "damage" | "healing"
   const results: AppliedChange[] = [];
   for (const item of items) {
     const name = item.name || "Token";
+    // A monster: its HP is kept in the DM's browser, with its resistances
+    const monsterLink = readMonsterLink(item.metadata);
+    if (monsterLink) {
+      results.push(await applyToMonster(monsterLink.i, name, amount, kind, damageType));
+      continue;
+    }
     const b = readBubbles(item);
     if (b.hp === undefined) {
       results.push({ name, skipped: "it has no HP (Stat Bubbles)" });
@@ -182,6 +200,29 @@ export async function applyToSelected(amount: number, kind: "damage" | "healing"
   return results;
 }
 
+async function applyToMonster(instanceId: string, name: string, amount: number, kind: "damage" | "healing", damageType?: string): Promise<AppliedChange> {
+  const inst = await getInstance(instanceId);
+  if (!inst) return { name, skipped: "its stat block is in another browser" };
+  const monster = await getMonster(inst.monsterId);
+  const before = inst.hp;
+  const tempBefore = inst.tempHp;
+  const notes: string[] = [];
+  if (kind === "damage") {
+    const r = damage(inst, monster, amount, damageType);
+    if (r.reason) notes.push(r.reason);
+    if (r.concentrationDc) notes.push(`concentration save DC ${r.concentrationDc}`);
+  } else heal(inst, amount);
+  await saveInstance(inst);
+  return {
+    name: inst.name,
+    before,
+    after: inst.hp,
+    tempBefore: tempBefore || undefined,
+    tempAfter: tempBefore ? inst.tempHp : undefined,
+    note: notes.join(", ") || undefined,
+  };
+}
+
 /** "Goblin 7 → 0 HP, Orc 15 → 8 HP" */
 export function describeApplied(results: AppliedChange[]): string {
   return results
@@ -191,7 +232,7 @@ export function describeApplied(results: AppliedChange[]): string {
         r.tempBefore !== undefined && r.tempAfter !== undefined && r.tempBefore !== r.tempAfter
           ? ` (temp ${r.tempBefore} → ${r.tempAfter})`
           : "";
-      return `${r.name} ${r.before} → ${r.after} HP${temp}`;
+      return `${r.name} ${r.before} → ${r.after} HP${temp}${r.note ? ` (${r.note})` : ""}`;
     })
     .join(", ");
 }

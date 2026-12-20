@@ -45,6 +45,8 @@ interface AppState {
   setNextAdvantage: (a: Advantage) => void;
   lastCard?: RollCard;
   dismissCard: () => void;
+  /** Show a roll made outside the sheet (the DM's monster rolls). */
+  showCard: (card: RollCard) => void;
   rolling: boolean;
   roll: (store: CharacterStore, request: RollRequest, event?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => Promise<RollCard | undefined>;
   choice?: ChoiceState;
@@ -208,6 +210,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setNextAdvantage,
       lastCard,
       dismissCard: () => setLastCard(undefined),
+      showCard: (card: RollCard) => setLastCard(card),
       rolling,
       roll,
       choice,

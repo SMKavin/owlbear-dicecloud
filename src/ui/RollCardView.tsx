@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { RollCard, RollEntry } from "../engine/rollCard";
 import { Breakdown, Markdown } from "./Markdown";
 import { Icon } from "./Icon";
@@ -13,7 +14,7 @@ function timeAgo(time: number): string {
   return new Date(time).toLocaleDateString();
 }
 
-export type ApplyHandler = (amount: number, kind: "damage" | "healing", label: string) => void;
+export type ApplyHandler = (amount: number, kind: "damage" | "healing", label: string, damageType?: string) => void;
 
 function numericTotal(entry: RollEntry): number | undefined {
   const n = typeof entry.total === "number" ? entry.total : Number(entry.total);
@@ -49,21 +50,85 @@ function ApplyButtons({ entry, onApply, onHealSelf }: { entry: RollEntry; onAppl
   if (!onApply) return null;
   return (
     <div className="apply-row">
-      <button type="button" className="apply-btn" title="Deal this damage to the selected tokens" onClick={() => onApply(n, "damage", label)}>
+      <button type="button" className="apply-btn" title="Deal this damage to the selected tokens" onClick={() => onApply(n, "damage", label, entry.damageType)}>
         Apply to selected
       </button>
-      <button type="button" className="apply-btn" title="Half damage (resistance or a successful save)" onClick={() => onApply(Math.floor(n / 2), "damage", `${label} (half)`)}>
+      <button type="button" className="apply-btn" title="Half damage (resistance or a successful save)" onClick={() => onApply(Math.floor(n / 2), "damage", `${label} (half)`, entry.damageType)}>
         ½
       </button>
-      <button type="button" className="apply-btn" title="Double damage (vulnerability)" onClick={() => onApply(n * 2, "damage", `${label} (double)`)}>
+      <button type="button" className="apply-btn" title="Double damage (vulnerability)" onClick={() => onApply(n * 2, "damage", `${label} (double)`, entry.damageType)}>
         ×2
       </button>
     </div>
   );
 }
 
-function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?: ApplyHandler; onHealSelf?: (amount: number) => void }) {
-  const total = entry.total;
+/** A roll's total; the GM can change it (an override everyone's copy follows). */
+function Total({ entry, onEdit }: { entry: RollEntry; onEdit?: (total: number) => void }) {
+  const [edit, setEdit] = useState(false);
+  const [text, setText] = useState("");
+  const shown = entry.total === undefined ? "?" : entry.total;
+  const mark = entry.edited ? (
+    <span className="edited-mark" title={entry.was !== undefined ? `Changed by the GM (was ${entry.was})` : "Changed by the GM"}>
+      ✎
+    </span>
+  ) : null;
+  if (!onEdit || entry.total === undefined) {
+    return (
+      <span className="entry-total" title={entry.total === undefined ? "The GM kept this to themselves" : undefined}>
+        {shown}
+        {mark}
+      </span>
+    );
+  }
+  if (edit) {
+    return (
+      <input
+        className="entry-total-input"
+        autoFocus
+        inputMode="numeric"
+        value={text}
+        aria-label="New result"
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => setEdit(false)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setEdit(false);
+          if (e.key === "Enter") {
+            const n = Number(text);
+            if (text.trim() !== "" && Number.isFinite(n)) onEdit(Math.round(n));
+            setEdit(false);
+          }
+        }}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="entry-total editable"
+      title="Change the result"
+      onClick={() => {
+        setText(String(entry.total));
+        setEdit(true);
+      }}
+    >
+      {shown}
+      {mark}
+    </button>
+  );
+}
+
+function EntryView({
+  entry,
+  onApply,
+  onHealSelf,
+  onEdit,
+}: {
+  entry: RollEntry;
+  onApply?: ApplyHandler;
+  onHealSelf?: (amount: number) => void;
+  onEdit?: (total: number) => void;
+}) {
   switch (entry.kind) {
     case "attack":
     case "check":
@@ -78,7 +143,7 @@ function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?:
               {entry.advantage === -1 && entry.label !== "Disadvantage" ? <span className="adv-badge dis">DIS</span> : null}
               {entry.dc !== undefined ? <span className="muted"> vs DC {entry.dc}</span> : null}
             </span>
-            <span className="entry-total">{total}</span>
+            <Total entry={entry} onEdit={onEdit} />
           </div>
           <div className="entry-detail">
             <Breakdown text={entry.breakdown} />
@@ -95,7 +160,7 @@ function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?:
               {entry.label}
               {entry.damageType ? <span className="dmg-type"> {entry.damageType}</span> : null}
             </span>
-            <span className="entry-total">{total}</span>
+            <Total entry={entry} onEdit={onEdit} />
           </div>
           {entry.breakdown ? (
             <div className="entry-detail">
@@ -117,7 +182,7 @@ function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?:
         <div className="entry entry-roll">
           <div className="entry-main">
             <span className="entry-label">{entry.label}</span>
-            <span className="entry-total">{total}</span>
+            <Total entry={entry} onEdit={onEdit} />
           </div>
           {entry.breakdown ? (
             <div className="entry-detail">
@@ -176,7 +241,31 @@ function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?:
   }
 }
 
+const REVEAL_TEXT = { hidden: "Players only see that you rolled", total: "Players see the totals, not the dice or modifiers", dice: "Players see the dice, not the modifiers or totals" } as const;
+const REDACTED_TEXT = { hidden: "Rolled in secret", total: "The GM keeps the dice and modifiers to themselves", dice: "The GM keeps the modifiers and totals to themselves" } as const;
+
 function VisibilityBadge({ card }: { card: RollCard }) {
+  if (card.stub) {
+    return (
+      <span className="vis-badge" title="Rolled in secret: only the GM sees the result">
+        <Icon name="eye-off" size={14} />
+      </span>
+    );
+  }
+  if (card.reveal) {
+    return (
+      <span className="vis-badge reveal" title={REVEAL_TEXT[card.reveal]}>
+        <Icon name="eye-off" size={14} /> {card.reveal === "hidden" ? "secret" : card.reveal === "total" ? "totals" : "dice"}
+      </span>
+    );
+  }
+  if (card.redacted) {
+    return (
+      <span className="vis-badge" title={REDACTED_TEXT[card.redacted]}>
+        <Icon name="eye-off" size={14} />
+      </span>
+    );
+  }
   if (card.visibility === "public") return null;
   return (
     <span className="vis-badge" title={card.visibility === "gm" ? "Shown to the GM only" : "Only you can see this"}>
@@ -216,6 +305,7 @@ export function RollCardView({
   onClose,
   onApply,
   onHealSelf,
+  onEdit,
 }: {
   card: RollCard;
   compact?: boolean;
@@ -224,6 +314,8 @@ export function RollCardView({
   onApply?: ApplyHandler;
   /** The roller's own healing, taken by their open character. */
   onHealSelf?: (amount: number) => void;
+  /** GM: change a result (entry index in the card, new total). */
+  onEdit?: (index: number, total: number) => void;
 }) {
   if (card.kind === "chat") return <ChatCardView card={card} onClose={onClose} />;
   const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
@@ -256,7 +348,10 @@ export function RollCardView({
       </header>
       <div className="roll-card-body">
         {entries.length ? (
-          entries.map((e, i) => <EntryView key={i} entry={e} onApply={onApply} onHealSelf={onHealSelf} />)
+          entries.map((e, i) => {
+            const index = card.entries.indexOf(e);
+            return <EntryView key={i} entry={e} onApply={onApply} onHealSelf={onHealSelf} onEdit={onEdit && !card.stub ? (total) => onEdit(index, total) : undefined} />;
+          })
         ) : (
           <div className="muted small">Used {card.title}.</div>
         )}

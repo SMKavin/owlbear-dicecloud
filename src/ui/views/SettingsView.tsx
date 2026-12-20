@@ -40,7 +40,7 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
     }
   }
 
-  async function useToken() {
+  async function saveToken() {
     setBusy(true);
     setError(undefined);
     try {
@@ -154,7 +154,7 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
                 </p>
                 <div className="row gap">
                   <input type="password" placeholder="Login token" value={token} onChange={(e) => setToken(e.target.value)} aria-label="DiceCloud login token" />
-                  <button type="button" disabled={busy || !token.trim()} onClick={() => void useToken()}>
+                  <button type="button" disabled={busy || !token.trim()} onClick={() => void saveToken()}>
                     Use
                   </button>
                 </div>
@@ -185,7 +185,7 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
       <Section title="Sync">
         {toggle("writeBack", "Save changes back to DiceCloud", account ? "HP, spell slots, resources, uses, items, rests and toggles go to your DiceCloud sheet." : "Needs a DiceCloud login. Without one, changes are tracked in Owlbear only.")}
         {toggle("syncBubbles", "Show HP and AC on the linked token", "Works with the Stat Bubbles for D&D extension. HP changes the GM makes there come back to your sheet.")}
-        {toggle("syncInitiative", "Send initiative rolls to the Initiative Tracker")}
+        {toggle("syncInitiative", "Also send initiative rolls to Owlbear's Initiative Tracker extension")}
         {inOwlbear && activeId ? (
           <button type="button" className="top-gap" onClick={() => void linkSelected()}>
             <Icon name="link" size={16} /> Link the selected token to this character

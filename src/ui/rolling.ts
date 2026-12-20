@@ -5,7 +5,7 @@ import { RollCard, Visibility, Advantage, newCardId } from "../engine/rollCard";
 import type { CharacterStore } from "../sheet/store";
 import type { PlayerInfo } from "../obr/env";
 import { DicePlusRoller, isDicePlusReady } from "../obr/dicePlus";
-import { publishCard } from "../obr/rollLog";
+import { publishCard, requestBlindRoll } from "../obr/rollLog";
 import type { Settings } from "../storage";
 
 export interface RollRequest {
@@ -14,6 +14,11 @@ export interface RollRequest {
   /** Advantage chosen by the player (shift/ctrl click or the header toggle). */
   advantage?: Advantage;
   run: (exec: ActionExecutor) => Promise<void>;
+  /**
+   * A plain d20 check or save: with secret checks on, the GM's browser rolls
+   * it from this instead (so the player never sees the dice).
+   */
+  blind?: { kind: "check" | "save"; bonus: number; advantage?: Advantage; autoFail?: boolean };
 }
 
 export interface RollEnvironment {
@@ -27,7 +32,8 @@ export interface RollEnvironment {
 }
 
 async function pickRoller(env: RollEnvironment): Promise<DiceRoller> {
-  if (!env.settings.use3dDice) return localRoller;
+  // 3D dice are seen by everyone: only for rolls everyone may see
+  if (!env.settings.use3dDice || env.visibility !== "public") return localRoller;
   try {
     if (await isDicePlusReady()) return new DicePlusRoller(env.player, env.visibility);
   } catch {
@@ -42,6 +48,22 @@ export async function performRoll(env: RollEnvironment, request: RollRequest): P
   const char = store.char;
   const sheet = store.sheet;
   if (!char || !sheet) return undefined;
+  if (env.visibility === "blind" && request.blind) {
+    const b = request.blind;
+    return requestBlindRoll(
+      {
+        title: request.title,
+        subtitle: request.subtitle,
+        kind: b.kind,
+        bonus: b.bonus,
+        advantage: request.advantage || b.advantage || 0,
+        autoFail: b.autoFail || undefined,
+        character: { id: char.id, name: sheet.name, color: sheet.color },
+        player: { id: env.player.id, name: env.player.name, color: env.player.color },
+      },
+      env.player,
+    );
+  }
   const roller = await pickRoller(env);
   const input: InputProvider = {
     async advantage(suggested) {
@@ -81,6 +103,5 @@ export async function performRoll(env: RollEnvironment, request: RollRequest): P
     entries: exec.entries,
     physical: exec.physical || undefined,
   };
-  await publishCard(card, env.player);
-  return card;
+  return publishCard(card, env.player);
 }

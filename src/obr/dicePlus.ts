@@ -70,7 +70,7 @@ interface DicePlusResult {
   };
 }
 
-const TARGETS: Record<Visibility, string> = { public: "everyone", gm: "dm", self: "self" };
+const TARGETS: Record<Visibility, string> = { public: "everyone", gm: "dm", self: "self", blind: "dm" };
 
 export class DicePlusRoller implements DiceRoller {
   readonly isLocal = false;

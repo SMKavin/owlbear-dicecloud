@@ -314,9 +314,9 @@ function applyOperator(op: string, left: any, right: any): ConstantValue {
     case "|":
     case "||": return left || right;
     case "=":
-    case "==": return left == right; // eslint-disable-line eqeqeq
+    case "==": return left == right; // DiceCloud compares loosely
     case "===": return left === right;
-    case "!=": return left != right; // eslint-disable-line eqeqeq
+    case "!=": return left != right; // DiceCloud compares loosely
     case "!==": return left !== right;
     case ">": return left > right;
     case "<": return left < right;

@@ -1,0 +1,406 @@
+/**
+ * The quick combat sheet for one monster on the map: HP with damage and
+ * healing (resistances applied), conditions, concentration, legendary
+ * actions and resistances, and its stat block with every roll a click.
+ */
+import { MouseEvent, useEffect, useState } from "react";
+import { advantageFromEvent, useApp } from "../context";
+import { publishCard } from "../../obr/rollLog";
+import type { RollCard } from "../../engine/rollCard";
+import {
+  CONDITIONS,
+  DAMAGE_TYPES,
+  Monster,
+  MonsterAction,
+  crLabel,
+  hasNonmagicalClause,
+  typeLine,
+} from "../../dm/monster";
+import {
+  DamageResult,
+  HEALTH_LABEL,
+  MonsterInstance,
+  damage,
+  heal,
+  healthTier,
+  saveInstance,
+  setHp,
+  setTempHp,
+  undoHp,
+} from "../../dm/instances";
+import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, Roller } from "../../dm/rolls";
+import { cardSharing, renameMonster } from "../../dm/tokens";
+import { StatBlock, StatBlockRolls } from "./StatBlock";
+import { useDmSettings, useInstance, useMonster } from "./hooks";
+import { Empty } from "../components";
+import { setInitiativeForInstance } from "../../dm/combatStore";
+
+function cap(s: string) {
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** Rolls for a monster, shared to the log as the DM chose. */
+export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null | undefined) {
+  const app = useApp();
+  const [settings] = useDmSettings();
+  const roller: Roller = { inst, player: app.player, ...cardSharing(settings.rollVisibility) };
+  const advantage = (e?: MouseEvent) => {
+    const fromEvent = advantageFromEvent(e);
+    const adv = fromEvent !== 0 ? fromEvent : app.nextAdvantage;
+    if (app.nextAdvantage !== 0) app.setNextAdvantage(0);
+    return adv;
+  };
+  const post = (card: RollCard | undefined) => {
+    if (!card) return;
+    app.showCard(card);
+    void publishCard(card, app.player);
+  };
+  const rolls: StatBlockRolls | undefined = monster
+    ? {
+        check: (a, e) => post(checkCard(roller, monster, a, advantage(e))),
+        save: (a, e) => post(saveCard(roller, monster, a, advantage(e))),
+        skill: (k, e) => post(skillCard(roller, monster, k, advantage(e))),
+        initiative: (e) => {
+          const card = initiativeCard(roller, monster, advantage(e));
+          post(card);
+          // In a fight: that's its initiative now
+          const total = card.entries[0]?.total;
+          if (typeof total === "number") void setInitiativeForInstance(inst.id, total).catch(() => undefined);
+        },
+        attack: (action, atk, e) => post(attackCard(roller, action, atk, advantage(e))),
+        damage: (action, dmg, e) => post(damageCard(roller, action.name, dmg, !!e.shiftKey)),
+        saveAction: (action) => post(saveActionCard(roller, action)),
+      }
+    : undefined;
+  return { rolls, post, roller, advantage };
+}
+
+export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster: Monster | null | undefined }) {
+  const app = useApp();
+  const { rolls, post, roller, advantage } = useMonsterRolls(inst, monster);
+  const [amount, setAmount] = useState("");
+  const [type, setType] = useState("");
+  const [magical, setMagical] = useState(false);
+  const [last, setLast] = useState<{ text: string; dc?: number }>();
+  const [editing, setEditing] = useState<"name" | "hp" | "ac" | undefined>();
+  const [draft, setDraft] = useState("");
+  const [concentrationDraft, setConcentrationDraft] = useState("");
+  useEffect(() => setLast(undefined), [inst.id]);
+
+  const save = (next: MonsterInstance) => void saveInstance(next).catch((err) => app.showToast(String(err), "error"));
+  const value = Math.floor(Number(amount));
+  const valid = amount.trim() !== "" && Number.isFinite(value) && value >= 0;
+
+  const applyDamage = () => {
+    if (!valid) return;
+    const next = structuredClone(inst);
+    const r: DamageResult = damage(next, monster ?? undefined, value, type || undefined, magical);
+    const why = r.reason === "immune" ? " (immune)" : r.reason === "resistant" ? ` (resistant, from ${value})` : r.reason === "vulnerable" ? ` (vulnerable, from ${value})` : "";
+    const temp = r.absorbed ? `, ${r.absorbed} from temporary HP` : "";
+    setLast({ text: `Took ${r.dealt}${type ? " " + type : ""} damage${why}${temp}.${r.dropped ? " Down!" : ""}`, dc: r.concentrationDc });
+    save(next);
+    setAmount("");
+  };
+  const applyHeal = () => {
+    if (!valid) return;
+    const next = structuredClone(inst);
+    heal(next, value);
+    setLast({ text: `Healed ${next.hp - inst.hp}.` });
+    save(next);
+    setAmount("");
+  };
+  const applyTemp = () => {
+    if (!valid) return;
+    const next = structuredClone(inst);
+    setTempHp(next, value);
+    setLast({ text: `${next.tempHp} temporary HP.` });
+    save(next);
+    setAmount("");
+  };
+  const undo = () => {
+    const next = structuredClone(inst);
+    if (undoHp(next)) {
+      setLast({ text: "Undone." });
+      save(next);
+    }
+  };
+
+  const rollConcentration = (dc: number, e?: MouseEvent) => {
+    if (!inst.concentration) return;
+    const card = concentrationCard(roller, monster ?? undefined, dc, inst.concentration, advantage(e));
+    post(card);
+    const kept = card.entries[0]?.success;
+    setLast(undefined);
+    if (!kept) {
+      const spell = inst.concentration;
+      save({ ...inst, concentration: undefined });
+      app.showToast(`${inst.name} loses concentration on ${spell}.`, "info", {
+        label: "Undo",
+        run: () => save({ ...inst, concentration: spell }),
+      });
+    }
+  };
+
+  const toggleCondition = (c: string) => {
+    const has = inst.conditions.includes(c);
+    save({ ...inst, conditions: has ? inst.conditions.filter((x) => x !== c) : [...inst.conditions, c] });
+  };
+
+  const spend = (action: MonsterAction, delta: number) => {
+    const spent = { ...(inst.spent ?? {}) };
+    spent[action.name] = Math.max(0, (spent[action.name] ?? 0) + delta);
+    if (!spent[action.name]) delete spent[action.name];
+    save({ ...inst, spent });
+  };
+
+  const finishEdit = () => {
+    const text = draft.trim();
+    if (editing === "name" && text && text !== inst.name) void renameMonster(inst, text);
+    if (editing === "ac") {
+      const n = Number(text);
+      if (Number.isFinite(n) && n >= 0) save({ ...inst, ac: Math.round(n) });
+    }
+    if (editing === "hp") {
+      // "12" sets HP; "12/30" sets both
+      const m = text.match(/^(\d+)\s*(?:\/\s*(\d+))?$/);
+      if (m) {
+        const next = structuredClone(inst);
+        setHp(next, Number(m[1]), m[2] ? Number(m[2]) : undefined);
+        save(next);
+      }
+    }
+    setEditing(undefined);
+  };
+  const startEdit = (what: "name" | "hp" | "ac") => {
+    setEditing(what);
+    setDraft(what === "name" ? inst.name : what === "ac" ? String(inst.ac) : `${inst.hp}/${inst.maxHp}`);
+  };
+
+  const tier = healthTier(inst);
+  const pct = inst.maxHp ? Math.round((inst.hp / inst.maxHp) * 100) : 0;
+  const immune = new Set(monster?.conditionImmunities ?? []);
+  const legendary = monster?.legendaryCount ?? 0;
+  const resistances = monster?.legendaryResistance ?? 0;
+
+  return (
+    <div className="combat-sheet">
+      <div className="cs-head">
+        <div className="cs-title">
+          {editing === "name" ? (
+            <input
+              autoFocus
+              className="cs-name-input"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={finishEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") finishEdit();
+                if (e.key === "Escape") setEditing(undefined);
+              }}
+              aria-label="Name"
+            />
+          ) : (
+            <button type="button" className="cs-name" title="Rename" onClick={() => startEdit("name")}>
+              {inst.name}
+            </button>
+          )}
+          <div className="muted small">
+            {monster ? `${typeLine(monster)} · CR ${crLabel(monster.cr)}` : inst.monsterName}
+            {inst.name !== inst.monsterName && monster ? ` · ${monster.name}` : ""}
+          </div>
+        </div>
+      </div>
+
+      <div className="cs-vitals">
+        <button type="button" className="cs-box" title="Change AC" onClick={() => startEdit("ac")}>
+          <span className="cs-box-k">AC</span>
+          {editing === "ac" ? (
+            <input
+              autoFocus
+              className="cs-num-input"
+              inputMode="numeric"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={finishEdit}
+              onKeyDown={(e) => e.key === "Enter" && finishEdit()}
+              onClick={(e) => e.stopPropagation()}
+              aria-label="Armor Class"
+            />
+          ) : (
+            <span className="cs-box-v">{inst.ac}</span>
+          )}
+        </button>
+        <button type="button" className={`cs-box cs-hp ${tier}`} title="Set HP (type 12 or 12/30)" onClick={() => startEdit("hp")}>
+          <span className="cs-box-k">HP · {HEALTH_LABEL[tier]}</span>
+          {editing === "hp" ? (
+            <input
+              autoFocus
+              className="cs-num-input"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={finishEdit}
+              onKeyDown={(e) => e.key === "Enter" && finishEdit()}
+              onClick={(e) => e.stopPropagation()}
+              aria-label="Hit points"
+            />
+          ) : (
+            <span className="cs-box-v">
+              {inst.hp}
+              <span className="muted">/{inst.maxHp}</span>
+              {inst.tempHp ? <span className="cs-temp"> +{inst.tempHp}</span> : null}
+            </span>
+          )}
+          <span className="hp-bar">
+            <span style={{ width: `${pct}%` }} />
+          </span>
+        </button>
+      </div>
+
+      <div className="cs-damage">
+        <input
+          type="number"
+          min={0}
+          inputMode="numeric"
+          className="cs-amount"
+          placeholder="0"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") (e.shiftKey ? applyHeal : applyDamage)();
+          }}
+          aria-label="Amount"
+        />
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Damage type">
+          <option value="">untyped</option>
+          {DAMAGE_TYPES.map((t) => (
+            <option key={t} value={t}>
+              {t}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="danger" disabled={!valid} onClick={applyDamage}>
+          Damage
+        </button>
+        <button type="button" disabled={!valid} onClick={applyHeal}>
+          Heal
+        </button>
+        <button type="button" className="ghost" disabled={!valid} onClick={applyTemp} title="Temporary hit points">
+          Temp
+        </button>
+      </div>
+      {monster && hasNonmagicalClause(monster) && ["bludgeoning", "piercing", "slashing"].includes(type) ? (
+        <label className="check-row cs-magical">
+          <input type="checkbox" checked={magical} onChange={(e) => setMagical(e.target.checked)} /> Magical attack (gets past “nonmagical” resistance)
+        </label>
+      ) : null}
+      {last ? (
+        <div className="cs-last small">
+          <span>{last.text}</span>
+          {inst.history?.length ? (
+            <button type="button" className="link-btn" onClick={undo}>
+              Undo
+            </button>
+          ) : null}
+          {last.dc && inst.concentration ? (
+            <button type="button" className="roll-chip dc" onClick={(e) => rollConcentration(last.dc!, e)}>
+              Concentration save, DC {last.dc}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="cs-conditions">
+        {inst.conditions.map((c) => (
+          <button key={c} type="button" className="chip condition on" title="Remove" onClick={() => toggleCondition(c)}>
+            {cap(c)} ×
+          </button>
+        ))}
+        <select
+          className="cs-add-condition"
+          value=""
+          onChange={(e) => e.target.value && toggleCondition(e.target.value)}
+          aria-label="Add a condition"
+        >
+          <option value="">+ Condition</option>
+          {CONDITIONS.filter((c) => !inst.conditions.includes(c)).map((c) => (
+            <option key={c} value={c} disabled={immune.has(c)}>
+              {cap(c)}
+              {immune.has(c) ? " (immune)" : ""}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="cs-row">
+        {inst.concentration ? (
+          <span className="chip concentration">
+            Concentrating: {inst.concentration}
+            <button type="button" className="chip-x" title="Stop concentrating" onClick={() => save({ ...inst, concentration: undefined })}>
+              ×
+            </button>
+          </span>
+        ) : (
+          <form
+            className="cs-concentrate"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const name = concentrationDraft.trim();
+              if (!name) return;
+              save({ ...inst, concentration: name });
+              setConcentrationDraft("");
+            }}
+          >
+            <input value={concentrationDraft} onChange={(e) => setConcentrationDraft(e.target.value)} placeholder="Concentrating on…" aria-label="Concentrating on" />
+          </form>
+        )}
+        {legendary ? (
+          <span className="cs-counter" title="Legendary actions left this round">
+            Legendary
+            {Array.from({ length: legendary }, (_, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`pip ${i < legendary - (inst.legendaryUsed ?? 0) ? "filled" : ""}`}
+                onClick={() => {
+                  const left = legendary - (inst.legendaryUsed ?? 0);
+                  save({ ...inst, legendaryUsed: Math.max(0, Math.min(legendary, (inst.legendaryUsed ?? 0) + (i < left ? 1 : -1))) });
+                }}
+              />
+            ))}
+          </span>
+        ) : null}
+        {resistances ? (
+          <span className="cs-counter" title="Legendary Resistance uses left today">
+            Resist
+            {Array.from({ length: resistances }, (_, i) => (
+              <button
+                key={i}
+                type="button"
+                className={`pip ${i < resistances - (inst.legendaryResistanceUsed ?? 0) ? "filled" : ""}`}
+                onClick={() => {
+                  const left = resistances - (inst.legendaryResistanceUsed ?? 0);
+                  save({ ...inst, legendaryResistanceUsed: Math.max(0, Math.min(resistances, (inst.legendaryResistanceUsed ?? 0) + (i < left ? 1 : -1))) });
+                }}
+              />
+            ))}
+          </span>
+        ) : null}
+      </div>
+
+      {monster ? (
+        <StatBlock monster={monster} rolls={rolls} uses={{ spent: inst.spent ?? {}, onSpend: spend }} showHeader={false} />
+      ) : monster === undefined ? null : (
+        <p className="hint">This monster's stat block isn't in this browser (it was made on another computer, or deleted).</p>
+      )}
+    </div>
+  );
+}
+
+/** The combat sheet of one monster on the map, by instance id. */
+export function InstanceSheet({ id }: { id: string }) {
+  const inst = useInstance(id);
+  const monster = useMonster(inst?.monsterId);
+  if (inst === undefined) return null;
+  if (inst === null) return <Empty>This monster's details are in another browser, or it was removed.</Empty>;
+  return <CombatSheet inst={inst} monster={monster} />;
+}

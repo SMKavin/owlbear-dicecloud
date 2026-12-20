@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
@@ -15,7 +15,8 @@ import { extensionPath, pluginId, readLink, TokenVitals } from "../../obr/ids";
 import { linkTokens, linkedTokens } from "../../obr/tokens";
 import { postFrameMessage } from "../../obr/frames";
 import { useApp, useStore } from "../context";
-import { Avatar, Dialog, IconButton, Pips, Spinner } from "../components";
+import { Avatar, Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
+import { TurnBanner } from "../CombatOrder";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
@@ -30,13 +31,14 @@ import { classSummary } from "./ImportView";
 
 type Tab = "main" | "actions" | "spells" | "gear" | "features" | "notes" | "log";
 
-const VIS_NEXT: Record<Visibility, Visibility> = { public: "gm", gm: "self", self: "public" };
+const VIS_NEXT: Record<Visibility, Visibility> = { public: "gm", gm: "blind", blind: "self", self: "public" };
 const VIS_LABEL: Record<Visibility, string> = {
   public: "Rolls are shown to everyone",
   gm: "Rolls are shown to you and the GM",
+  blind: "Secret checks: the GM rolls checks and saves, you don't see the result (other rolls go to the GM)",
   self: "Rolls are private",
 };
-const VIS_ICON: Record<Visibility, string> = { public: "public", gm: "gm", self: "private" };
+const VIS_ICON: Record<Visibility, string> = { public: "public", gm: "gm", blind: "eye-off", self: "private" };
 
 export function SheetView({
   store,
@@ -45,6 +47,7 @@ export function SheetView({
   onSwitch,
   onSettings,
   onParty,
+  onDm,
   onClose,
   ownerName,
   sharing,
@@ -56,6 +59,8 @@ export function SheetView({
   onSettings?: () => void;
   /** GM only: open the party list. */
   onParty?: () => void;
+  /** GM only: the DM tools (monsters, combat). */
+  onDm?: () => void;
   onClose?: () => void;
   /** Whose character this is, when viewing someone else's. */
   ownerName?: string;
@@ -164,11 +169,11 @@ export function SheetView({
     if (typeof total !== "number") return;
     postFrameMessage({ type: "initiative", characterId: store.id, total });
     // Say where the roll went, so it's clear how to get it into the tracker
-    if (!inOwlbear || !app.settings.syncInitiative || viewer) return;
+    if (!inOwlbear || viewer) return;
     try {
       const mine = (await linkedTokens(store.id)).filter((t) => readLink(t.metadata)?.ownerId === app.player.id);
       if (mine.length) {
-        app.showToast(`Initiative ${total} is in the Initiative Tracker.`);
+        app.showToast(`Initiative ${total} is in the turn order.`);
         return;
       }
       // Nothing linked yet: with your token selected, link it now
@@ -177,11 +182,11 @@ export function SheetView({
       if (token && !readLink(token.metadata) && (token.layer === "CHARACTER" || token.layer === "MOUNT")) {
         await linkTokens([token.id], { characterId: store.id, name: sheet!.name, ownerId: app.player.id, ownerName: app.player.name });
         postFrameMessage({ type: "initiative", characterId: store.id, total });
-        app.showToast(`Linked ${token.name ? `"${token.name}"` : "the selected token"} to ${sheet!.name} and put initiative ${total} in the Initiative Tracker.`);
+        app.showToast(`Linked ${token.name ? `"${token.name}"` : "the selected token"} to ${sheet!.name} and put initiative ${total} in the turn order.`);
         return;
       }
       app.showToast(
-        `Initiative ${total}. To put it in the Initiative Tracker, select your token and roll again, or right-click the token and choose "Link DiceCloud character".`,
+        `Initiative ${total}. To put it in the turn order, select your token and roll again, or right-click the token and choose "Link DiceCloud character".`,
       );
     } catch {
       /* no scene open */
@@ -324,6 +329,7 @@ export function SheetView({
               }
             />
           ) : null}
+          {onDm ? <IconButton icon="monster" label="DM tools: monsters and combat" onClick={onDm} /> : null}
           {onParty ? <IconButton icon="token" label="Party: every player's characters" onClick={onParty} /> : null}
           {onSettings ? <IconButton icon="settings" label="Settings" onClick={onSettings} /> : null}
           {onClose ? <IconButton icon="close" label="Close" onClick={onClose} /> : null}
@@ -501,6 +507,8 @@ export function SheetView({
           {store.canWrite ? <AddButton store={store} kind="buff" label="Effect" className="chip add-chip" /> : null}
         </div>
       ) : null}
+
+      <TurnBanner me={app.player.id} />
 
       <nav className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -701,32 +709,5 @@ function FormulaDialog({ onClose, onRoll }: { onClose: () => void; onRoll: (form
       />
       <p className="hint">Uses DiceCloud formulas, so your character's variables work (like dexterity.modifier or proficiencyBonus).</p>
     </Dialog>
-  );
-}
-
-/**
- * The last roll, docked at the bottom of the sheet. Its height is kept in
- * --card-space so that messages (Added Rope., Undo...) show above it rather
- * than over what was rolled.
- */
-function DockedCard({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const root = document.documentElement;
-    const set = () => root.style.setProperty("--card-space", `${el.offsetHeight + 8}px`);
-    set();
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(set);
-    observer?.observe(el);
-    return () => {
-      observer?.disconnect();
-      root.style.removeProperty("--card-space");
-    };
-  }, []);
-  return (
-    <div className="toast-card" ref={ref}>
-      {children}
-    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { Children, ReactNode, useEffect, useRef, useState } from "react";
+import { Children, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { signed } from "../engine/format";
 
@@ -242,4 +242,56 @@ export function Empty({ children }: { children: ReactNode }) {
 
 export function Spinner() {
   return <span className="spinner" aria-label="Loading" />;
+}
+
+/**
+ * The last roll, docked at the bottom of the sheet. Its height is kept in
+ * --card-space so that messages (Added Rope., Undo...) show above it rather
+ * than over what was rolled.
+ */
+export function DockedCard({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const root = document.documentElement;
+    const set = () => root.style.setProperty("--card-space", `${el.offsetHeight + 8}px`);
+    set();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(set);
+    observer?.observe(el);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty("--card-space");
+    };
+  }, []);
+  return (
+    <div className="toast-card" ref={ref}>
+      {children}
+    </div>
+  );
+}
+
+/** A small drop-down: closes when one of its buttons is used, or on a click elsewhere. */
+export function Menu({ label, children, align }: { label: ReactNode; children: ReactNode; align?: "right" }) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const d = ref.current;
+      if (d?.open && !d.contains(e.target as Node)) d.open = false;
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, []);
+  return (
+    <details
+      className="menu"
+      ref={ref}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest(".menu-list > button") && ref.current) ref.current.open = false;
+      }}
+    >
+      <summary className="ghost small">{label}</summary>
+      <div className={`menu-list ${align ?? ""}`}>{children}</div>
+    </details>
+  );
 }

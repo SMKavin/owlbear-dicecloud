@@ -1,5 +1,15 @@
-/** Who can see a roll. */
-export type Visibility = "public" | "gm" | "self";
+/**
+ * Who can see a roll. "gm": the roller and the GM (sealed so only the GM's
+ * browser can read it). "blind": a secret check the GM's browser rolls, so
+ * the roller never learns the result.
+ */
+export type Visibility = "public" | "gm" | "self" | "blind";
+
+/**
+ * What players get of the GM's public roll: that it happened, the totals
+ * without the dice and modifiers, or the dice without modifiers and totals.
+ */
+export type Reveal = "hidden" | "total" | "dice";
 
 export type Advantage = -1 | 0 | 1;
 
@@ -37,6 +47,10 @@ export interface RollEntry {
   natural?: number;
   /** Damage or healing already applied to the roller's own sheet. */
   appliedToSelf?: boolean;
+  /** The GM changed the result. */
+  edited?: boolean;
+  /** What it was before the GM changed it (kept in the GM's browser only). */
+  was?: number | string;
 }
 
 export interface RollCard {
@@ -55,6 +69,12 @@ export interface RollCard {
   physical?: boolean;
   /** Chat message text (markdown). */
   text?: string;
+  /** The GM's card: what players get of it. */
+  reveal?: Reveal;
+  /** The copy players got: what was left out. */
+  redacted?: Reveal;
+  /** Stands in for a secret roll: says it happened, nothing more. */
+  stub?: boolean;
 }
 
 export function newCardId(): string {
@@ -113,4 +133,55 @@ export function compactCard(card: RollCard, maxBytes = 15000): RollCard {
     copy.entries.splice(idx >= 0 ? idx : copy.entries.length - 1, 1);
   }
   return copy;
+}
+
+/** Just the dice of a breakdown: "1d20 [14] + 7" → "1d20 [14]". */
+export function diceOnly(breakdown: string | undefined): string | undefined {
+  if (!breakdown) return undefined;
+  const dice = breakdown.match(/\d*d\d+\s*\[[^\]]*\]/g);
+  return dice?.length ? dice.join(" + ") : undefined;
+}
+
+/**
+ * The copy of the GM's card that players get. Whatever is left out isn't in
+ * the copy at all, so players' browsers never have it.
+ */
+export function redactCard(card: RollCard, reveal: Reveal | undefined = card.reveal): RollCard {
+  const base = { ...card };
+  delete base.reveal;
+  if (!reveal) return base;
+  if (reveal === "hidden") {
+    return {
+      v: 1,
+      id: card.id,
+      time: card.time,
+      title: "Secret roll",
+      character: { name: "The GM" },
+      player: card.player,
+      visibility: "public",
+      entries: [{ kind: "info", text: "The GM rolled something in secret." }],
+      redacted: "hidden",
+      stub: true,
+    };
+  }
+  const entries = card.entries.map((e): RollEntry => {
+    const out: RollEntry = { ...e };
+    delete out.was;
+    if (reveal === "total") {
+      delete out.breakdown;
+      delete out.natural;
+      delete out.advantage;
+    } else {
+      // The dice, without the modifiers or the total they make
+      if (out.breakdown !== undefined || out.total !== undefined) {
+        const dice = diceOnly(out.breakdown);
+        if (dice) out.breakdown = dice;
+        else delete out.breakdown;
+        delete out.total;
+        delete out.success;
+      }
+    }
+    return out;
+  });
+  return { ...base, entries, redacted: reveal };
 }

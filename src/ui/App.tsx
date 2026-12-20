@@ -10,6 +10,9 @@ import { SettingsView } from "./views/SettingsView";
 import { LinkView } from "./views/LinkView";
 import { LogTab } from "./views/LogTab";
 import { PartyView } from "./views/PartyView";
+import { DmView } from "./dm/DmView";
+import { MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
+import { TokenImageView } from "./TokenImage";
 import { IconButton } from "./components";
 import { findPartyCharacter, getPartyMembers, onPartyChange } from "../obr/party";
 import { requestSharedSheet } from "../obr/sheetShare";
@@ -32,7 +35,19 @@ function Shell() {
   const app = useApp();
   return (
     <>
-      {VIEW === "link" ? <LinkView itemId={params.get("item") ?? ""} /> : VIEW === "sheet" ? <ModalSheet /> : <PopoverApp />}
+      {VIEW === "link" ? (
+        <LinkView itemId={params.get("item") ?? ""} />
+      ) : VIEW === "sheet" ? (
+        <ModalSheet />
+      ) : VIEW === "monster-link" ? (
+        <MonsterLinkView itemId={params.get("item") ?? ""} />
+      ) : VIEW === "monster" ? (
+        <MonsterSheetView instanceId={params.get("inst") ?? ""} />
+      ) : VIEW === "token-image" ? (
+        <TokenImageView itemId={params.get("item") ?? ""} />
+      ) : (
+        <PopoverApp />
+      )}
       {app.choice ? (
         <Dialog title={app.choice.title} onClose={() => app.answerChoice([])}>
           <div className="cast-options">
@@ -67,7 +82,7 @@ function Shell() {
   );
 }
 
-type Screen = "sheet" | "import" | "settings" | "log" | "party";
+type Screen = "sheet" | "import" | "settings" | "log" | "party" | "dm";
 
 function PopoverApp() {
   const { characters, player } = useApp();
@@ -75,7 +90,12 @@ function PopoverApp() {
     const saved = readJSON<string | null>("active", null);
     return saved ?? undefined;
   });
-  const [screen, setScreen] = useState<Screen>("sheet");
+  const [screen, setScreenState] = useState<Screen>(() => (readJSON<string | null>("screen", null) === "dm" ? "dm" : "sheet"));
+  // The DM tools stay open between sessions for the GM
+  const setScreen = (s: Screen) => {
+    setScreenState(s);
+    writeJSON("screen", s === "dm" ? "dm" : null);
+  };
 
   // Fall back to the first saved character
   useEffect(() => {
@@ -95,6 +115,7 @@ function PopoverApp() {
   };
 
   const isGM = player.role === "GM";
+  if (screen === "dm" && isGM) return <DmView onBack={() => setScreen(activeId ? "sheet" : "import")} />;
   if (screen === "settings") {
     return <SettingsView onBack={() => setScreen("sheet")} onImport={() => setScreen("import")} activeId={activeId} />;
   }
@@ -119,6 +140,7 @@ function PopoverApp() {
         onSettings={() => setScreen("settings")}
         onLog={() => setScreen("log")}
         onParty={isGM ? () => setScreen("party") : undefined}
+        onDm={isGM ? () => setScreen("dm") : undefined}
         onCancel={activeId ? () => setScreen("sheet") : undefined}
       />
     );
@@ -130,6 +152,7 @@ function PopoverApp() {
       onSwitch={() => setScreen("import")}
       onSettings={() => setScreen("settings")}
       onParty={isGM ? () => setScreen("party") : undefined}
+      onDm={isGM ? () => setScreen("dm") : undefined}
     />
   );
 }

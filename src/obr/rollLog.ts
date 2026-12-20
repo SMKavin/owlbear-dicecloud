@@ -8,7 +8,10 @@
  * anyone else after a short random delay unless someone already has.
  */
 import OBR from "@owlbear-rodeo/sdk";
-import { RollCard, compactCard, jsonBytes, summarizeCard } from "../engine/rollCard";
+import { Advantage, RollCard, RollEntry, compactCard, jsonBytes, redactCard, summarizeCard } from "../engine/rollCard";
+import { RandomDice } from "../engine/dice";
+import { d20Result } from "../engine/executor";
+import { Envelope, Recipient, gmRecipients, isEnvelope, myKeys, open, seal } from "./sealed";
 import { onStorageKey, readJSON, writeJSON, loadSettings } from "../storage";
 import { inOwlbear, notify, PlayerInfo } from "./env";
 import { HISTORY_CHANNEL, ROLL_CHANNEL } from "./ids";
@@ -41,12 +44,27 @@ export function clearLog(roomId: string) {
   window.dispatchEvent(new CustomEvent("dcs-log", { detail: roomId }));
 }
 
-/** Add cards (ignoring ones already there). Returns the cards that were new. */
+/**
+ * Add cards (ignoring ones already there). A full card replaces the stub that
+ * stood in for it (the GM's copy of a secret roll). Returns the cards that
+ * were new.
+ */
 function mergeIntoLog(roomId: string, cards: RollCard[]): RollCard[] {
   if (!cards.length) return [];
-  const log = loadLog(roomId);
-  const known = new Set(log.map((c) => c.id));
-  const added = cards.filter((c) => !known.has(c.id));
+  let log = loadLog(roomId);
+  const byId = new Map(log.map((c) => [c.id, c]));
+  const added: RollCard[] = [];
+  for (const c of cards) {
+    const old = byId.get(c.id);
+    if (!old) {
+      added.push(c);
+      byId.set(c.id, c);
+    } else if (old.stub && !c.stub) {
+      log = log.filter((x) => x.id !== c.id);
+      added.push(c);
+      byId.set(c.id, c);
+    }
+  }
   if (!added.length) return [];
   saveLog(roomId, [...added, ...log]);
   return added;
@@ -66,10 +84,60 @@ export function onLogChange(roomId: string, cb: () => void): () => void {
 
 /** Whether a player may see a card: GM-only cards go to the GM and the roller. */
 export function canSee(card: RollCard, me: Pick<PlayerInfo, "id" | "role">): boolean {
+  if (card.visibility === "blind") return me.role === "GM";
   if (card.player.id === me.id) return true;
   if (card.visibility === "self") return false;
   if (card.visibility === "gm") return me.role === "GM";
   return true;
+}
+
+/** Sealed for one GM: only that GM's browser can read `env`. */
+interface SealedMessage {
+  sealed: 1;
+  to: string;
+  from: string;
+  env: Envelope;
+}
+
+function isSealedMessage(x: unknown): x is SealedMessage {
+  const m = x as SealedMessage;
+  return !!m && typeof m === "object" && m.sealed === 1 && typeof m.to === "string" && typeof m.from === "string" && isEnvelope(m.env);
+}
+
+/** A secret check for the GM's browser to roll: the roller never sees the dice. */
+export interface BlindRequest {
+  type: "blind";
+  stubId: string;
+  title: string;
+  subtitle?: string;
+  kind: "check" | "save";
+  bonus: number;
+  advantage: Advantage;
+  autoFail?: boolean;
+  character: RollCard["character"];
+  player: RollCard["player"];
+}
+
+type SealedInner = { type: "card"; card: RollCard } | BlindRequest;
+
+/** The GM changed a result; everyone's copy follows. */
+interface EditMessage {
+  type: "edit";
+  cardId: string;
+  index: number;
+  total: number;
+}
+
+function isEditMessage(x: unknown): x is EditMessage {
+  const m = x as EditMessage;
+  return !!m && typeof m === "object" && m.type === "edit" && typeof m.cardId === "string" && Number.isInteger(m.index) && typeof m.total === "number";
+}
+
+async function sendSealed(recipients: Recipient[], inner: SealedInner, from: PlayerInfo) {
+  for (const r of recipients) {
+    const message: SealedMessage = { sealed: 1, to: r.playerId, from: from.id, env: await seal(r, inner) };
+    await OBR.broadcast.sendMessage(ROLL_CHANNEL, message, { destination: "REMOTE" });
+  }
 }
 
 function notificationText(card: RollCard): string {
@@ -81,20 +149,121 @@ function notificationText(card: RollCard): string {
   return summarizeCard(card);
 }
 
-/** Add a card to the log, send it to the table and (optionally) show a notification. */
-export async function publishCard(card: RollCard, player: PlayerInfo) {
+/**
+ * Add a card to the log, send it to the table and (optionally) show a
+ * notification. Public cards go to everyone (a GM's card as much of it as
+ * the GM reveals); GM-only cards are sealed so only GMs' browsers can read
+ * them; private cards stay here. Returns the card as logged.
+ */
+export async function publishCard(card: RollCard, player: PlayerInfo): Promise<RollCard> {
+  // A GM's roll "to the GM" is just the GM's own
+  if (card.visibility === "gm" && player.role === "GM") card = { ...card, visibility: "self" };
+  if (card.visibility === "blind") card = { ...card, visibility: "gm" };
+  let recipients: Recipient[] = [];
+  if (card.visibility === "gm" && inOwlbear) {
+    recipients = await gmRecipients().catch(() => []);
+    if (!recipients.length) card = { ...card, entries: [...card.entries, { kind: "info", text: "No GM is online, so this stayed in your browser." }] };
+  }
   mergeIntoLog(player.roomId, [card]);
   const settings = loadSettings();
   if (settings.notifyRolls) {
     const prefix = card.visibility === "gm" ? "(to GM) " : card.visibility === "self" ? "(private) " : "";
     void notify(prefix + notificationText(card));
   }
-  if (!inOwlbear || card.visibility === "self") return;
+  if (!inOwlbear || card.visibility === "self") return card;
   try {
-    await OBR.broadcast.sendMessage(ROLL_CHANNEL, compactCard(card), { destination: "REMOTE" });
+    if (card.visibility === "gm") await sendSealed(recipients, { type: "card", card: compactCard(card, 9000) }, player);
+    else await OBR.broadcast.sendMessage(ROLL_CHANNEL, compactCard(card.reveal ? redactCard(card) : card), { destination: "REMOTE" });
   } catch (err) {
     console.warn("Couldn't send to the table", err);
   }
+  return card;
+}
+
+/**
+ * A secret check: ask the GM's browser to roll it. The roller's log only
+ * gets a stub saying it happened, and so does everyone else's.
+ */
+export async function requestBlindRoll(req: Omit<BlindRequest, "type" | "stubId">, player: PlayerInfo): Promise<RollCard> {
+  const recipients = inOwlbear ? await gmRecipients().catch(() => []) : [];
+  if (!recipients.length) throw new Error("No GM is online to roll it in secret.");
+  const stub: RollCard = {
+    v: 1,
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    time: Date.now(),
+    title: `Secret ${req.title.toLowerCase().startsWith("secret") ? req.title.slice(7) : req.title}`,
+    character: req.character,
+    player: req.player,
+    visibility: "public",
+    entries: [{ kind: "info", text: "The GM rolls this in secret." }],
+    stub: true,
+  };
+  await sendSealed(recipients, { ...req, type: "blind", stubId: stub.id }, player);
+  mergeIntoLog(player.roomId, [stub]);
+  try {
+    await OBR.broadcast.sendMessage(ROLL_CHANNEL, stub, { destination: "REMOTE" });
+  } catch (err) {
+    console.warn("Couldn't send to the table", err);
+  }
+  return stub;
+}
+
+/** GM: roll a player's secret check here, and keep the result here. */
+function rollBlind(req: BlindRequest): RollCard {
+  const r = d20Result(new RandomDice().roll(req.advantage === 0 ? 1 : 2, 20), req.advantage, Number(req.bonus) || 0);
+  const entries: RollEntry[] = [
+    {
+      kind: req.kind,
+      label: req.advantage === 1 ? "Advantage" : req.advantage === -1 ? "Disadvantage" : undefined,
+      breakdown: r.breakdown,
+      total: r.total,
+      advantage: req.advantage,
+      natural: r.natural,
+      crit: r.natural === 20,
+      fumble: r.natural === 1,
+    },
+  ];
+  if (req.autoFail) entries.push({ kind: "error", text: "An effect makes this roll fail automatically." });
+  entries.push({ kind: "info", text: `Rolled in secret: ${req.player.name} doesn't know the result.` });
+  return { v: 1, id: req.stubId, time: Date.now(), title: req.title, subtitle: req.subtitle, character: req.character, player: req.player, visibility: "gm", entries };
+}
+
+function isBlindRequest(x: unknown): x is BlindRequest {
+  const r = x as BlindRequest;
+  return (
+    !!r &&
+    r.type === "blind" &&
+    typeof r.stubId === "string" &&
+    typeof r.title === "string" &&
+    (r.kind === "check" || r.kind === "save") &&
+    typeof r.bonus === "number" &&
+    [-1, 0, 1].includes(r.advantage) &&
+    !!r.character &&
+    !!r.player &&
+    typeof r.player.id === "string"
+  );
+}
+
+/** Change a result in this browser's log. */
+function editInLog(roomId: string, cardId: string, index: number, total: number, keepWas: boolean): RollCard | undefined {
+  const log = loadLog(roomId);
+  const card = log.find((c) => c.id === cardId);
+  const entry = card?.entries[index];
+  if (!card || !entry || entry.total === undefined) return undefined;
+  if (keepWas && entry.was === undefined) entry.was = entry.total;
+  entry.total = total;
+  entry.edited = true;
+  saveLog(roomId, log);
+  return card;
+}
+
+/** GM: change a roll's result. Everyone's copy of a public card follows. */
+export async function editCardResult(player: PlayerInfo, cardId: string, index: number, total: number) {
+  if (player.role !== "GM") throw new Error("Only the GM can change results.");
+  const card = editInLog(player.roomId, cardId, index, total, true);
+  if (!card || !inOwlbear || card.visibility !== "public") return;
+  const message: EditMessage = { type: "edit", cardId, index, total };
+  await OBR.broadcast.sendMessage(ROLL_CHANNEL, message, { destination: "REMOTE" });
 }
 
 
@@ -135,9 +304,15 @@ function cleanCard(data: RollCard): RollCard {
       color: typeof data.player.color === "string" ? data.player.color.slice(0, 40) : undefined,
     },
     visibility: data.visibility === "gm" || data.visibility === "self" ? data.visibility : "public",
-    entries: data.entries.slice(0, 60),
+    entries: data.entries.slice(0, 60).map((e) => {
+      const out = { ...e };
+      delete out.was;
+      return out;
+    }),
     text: data.text ? String(data.text).slice(0, 4000) : undefined,
     physical: data.physical ? true : undefined,
+    stub: data.stub ? true : undefined,
+    redacted: data.redacted === "hidden" || data.redacted === "total" || data.redacted === "dice" ? data.redacted : undefined,
   };
   return compactCard(card, STORED_CARD_BYTES);
 }
@@ -176,10 +351,22 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
   const answered = new Set<string>();
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
-  const stopCards = OBR.broadcast.onMessage(ROLL_CHANNEL, ({ data }) => {
-    if (!isCard(data)) return;
+  const stopCards = OBR.broadcast.onMessage(ROLL_CHANNEL, ({ data, connectionId }) => {
     const me = getPlayer();
-    if (!me || !canSee(data, me)) return;
+    if (!me) return;
+    if (isSealedMessage(data)) {
+      // For one GM: anyone else can't read it, and ignores it
+      if (data.to === me.id && me.role === "GM") void receiveSealed(data, me);
+      return;
+    }
+    if (isEditMessage(data)) {
+      void senderIsGM(connectionId).then((isGM) => {
+        if (isGM) editInLog(me.roomId, data.cardId, data.index, data.total, false);
+      });
+      return;
+    }
+    if (!isCard(data)) return;
+    if (!canSee(data, me)) return;
     const card = cleanCard(data);
     const added = mergeIntoLog(me.roomId, [card]);
     if (added.length && loadSettings().notifyRolls) {
@@ -188,13 +375,25 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     }
   });
 
-  const respond = async (requestId: string, to: string, toRole: "GM" | "PLAYER", since: number) => {
+  const sealedAnswered = new Set<string>();
+  /** A GM who just joined may not have published their key yet: wait a little for it. */
+  const sendOwnToGm = async (gmId: string, cards: RollCard[], me: PlayerInfo) => {
+    let recipients: Recipient[] = [];
+    for (let tries = 0; tries < 20 && !recipients.length; tries++) {
+      if (tries) await new Promise((r) => setTimeout(r, 500));
+      recipients = await gmRecipients(gmId).catch(() => []);
+    }
+    for (const card of cards.slice(0, 30)) await sendSealed(recipients, { type: "card", card: compactCard(card, 9000) }, me).catch(() => undefined);
+  };
+
+  const respond = async (requestId: string, to: string, since: number) => {
     const me = getPlayer();
     if (!me || answered.has(requestId)) return;
     answered.add(requestId);
-    // Only send what the asker may see (GM-only cards go to the GM)
+    // Only public cards, as much of them as everyone may see
     const cards = loadLog(me.roomId)
-      .filter((c) => c.time > since && c.visibility !== "self" && canSee(c, { id: to, role: toRole }))
+      .filter((c) => c.time > since && c.visibility === "public")
+      .map((c) => (c.reveal ? redactCard(c) : c))
       .slice(0, HISTORY_LIMIT)
       .reverse();
     const chunks = chunkCards(cards);
@@ -216,15 +415,19 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     if (message.type === "request" && typeof message.requestId === "string" && typeof message.from === "string" && message.from !== me.id) {
       const since = Number(message.since) || 0;
       const toRole = message.role === "GM" ? "GM" : "PLAYER";
-      const hasNewer = loadLog(me.roomId).some(
-        (c) => c.time > since && c.visibility !== "self" && canSee(c, { id: message.from, role: toRole }),
-      );
+      // Everyone sends a GM who missed them their own rolls for the GM, sealed
+      if (toRole === "GM" && !sealedAnswered.has(message.requestId)) {
+        sealedAnswered.add(message.requestId);
+        const mine = loadLog(me.roomId).filter((c) => c.time > since && c.visibility === "gm" && c.player.id === me.id);
+        if (mine.length) void sendOwnToGm(message.from, mine, me);
+      }
+      const hasNewer = loadLog(me.roomId).some((c) => c.time > since && c.visibility === "public");
       if (!hasNewer || answered.has(message.requestId)) return;
       // The GM answers at once; others wait a moment in case someone else does
       const delay = me.role === "GM" ? 0 : 400 + Math.random() * 1200;
       timers.set(message.requestId, setTimeout(() => {
         timers.delete(message.requestId);
-        void respond(message.requestId, message.from, toRole, since);
+        void respond(message.requestId, message.from, since);
       }, delay));
     } else if (message.type === "response" && typeof message.requestId === "string") {
       // Someone answered: nobody else needs to
@@ -268,6 +471,29 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     stopCards();
     stopHistory();
   };
+}
+
+/** GM: a sealed message for us: a card for our eyes, or a secret check to roll. */
+async function receiveSealed(message: SealedMessage, me: PlayerInfo) {
+  let inner: unknown;
+  try {
+    inner = await open(await myKeys(), message.env);
+  } catch {
+    return;
+  }
+  if (!inner || typeof inner !== "object") return;
+  const msg = inner as SealedInner;
+  if (msg.type === "card" && isCard(msg.card)) {
+    // A card says who made it; it must be whoever sent it
+    if (msg.card.player.id !== message.from) return;
+    const card = cleanCard(msg.card);
+    const added = mergeIntoLog(me.roomId, [card]);
+    if (added.length && loadSettings().notifyRolls) void notify("(to GM) " + notificationText(card));
+  } else if (isBlindRequest(msg) && msg.player.id === message.from) {
+    const card = rollBlind(msg);
+    mergeIntoLog(me.roomId, [card]);
+    void notify("(secret) " + notificationText(card));
+  }
 }
 
 async function senderIsGM(connectionId: string | undefined): Promise<boolean> {

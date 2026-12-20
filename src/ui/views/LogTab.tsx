@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApp } from "../context";
 import { useRollLog, useTick } from "../hooks";
-import { clearLog, clearLogForEveryone, sendChat } from "../../obr/rollLog";
+import { clearLog, clearLogForEveryone, editCardResult, sendChat } from "../../obr/rollLog";
 import { ApplyHandler, RollCardView } from "../RollCardView";
 import { inOwlbear } from "../../obr/env";
 import { applyToSelected, describeApplied } from "../../obr/tokens";
@@ -11,8 +11,8 @@ import { Icon } from "../Icon";
 /** The GM can deal a roll's damage straight to the selected tokens. */
 export function gmApplyHandler(app: ReturnType<typeof useApp>): ApplyHandler | undefined {
   if (!inOwlbear || app.player.role !== "GM") return undefined;
-  return (amount, kind, label) => {
-    applyToSelected(amount, kind)
+  return (amount, kind, label, damageType) => {
+    applyToSelected(amount, kind, damageType)
       .then((results) => {
         const verb = kind === "healing" ? `Healed ${amount}` : `${amount} damage`;
         app.showToast(`${label}: ${verb}. ${describeApplied(results)}`);
@@ -42,7 +42,7 @@ export function LogTab({
   const [text, setText] = useState("");
   const [to, setTo] = useState<"public" | "gm">("public");
   const [confirmClear, setConfirmClear] = useState(false);
-  const [filter, setFilter] = useState<"all" | "rolls" | "chat">("all");
+  const [filter, setFilter] = useState<"all" | "rolls" | "chat" | "secret">("all");
   useTick(30_000);
 
   const onApply = gmApplyHandler(app);
@@ -59,8 +59,19 @@ export function LogTab({
     }
   };
 
-  const shown = log.filter((c) => (filter === "all" ? true : filter === "chat" ? c.kind === "chat" || c.kind === "share" : !c.kind));
   const isGM = player.role === "GM";
+  // The GM's history of what players didn't see in full: their secret and partial rolls, and rolls sent to the GM
+  const secret = (c: (typeof log)[number]) => c.visibility !== "public" || !!c.reveal;
+  const shown = log.filter((c) =>
+    filter === "all" ? true : filter === "chat" ? c.kind === "chat" || c.kind === "share" : filter === "secret" ? !c.kind && secret(c) : !c.kind,
+  );
+  const onEdit = (cardId: string) =>
+    isGM
+      ? (index: number, total: number) =>
+          void editCardResult(player, cardId, index, total)
+            .then(() => app.showToast("Result changed."))
+            .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
+      : undefined;
 
   return (
     <div className="log-tab">
@@ -105,9 +116,9 @@ export function LogTab({
 
       <div className="row gap between log-tools">
         <div className="segmented" role="group" aria-label="Show">
-          {(["all", "rolls", "chat"] as const).map((f) => (
-            <button type="button" key={f} className={filter === f ? "selected" : ""} onClick={() => setFilter(f)}>
-              {f === "all" ? "All" : f === "rolls" ? "Rolls" : "Chat"}
+          {(isGM ? (["all", "rolls", "secret", "chat"] as const) : (["all", "rolls", "chat"] as const)).map((f) => (
+            <button type="button" key={f} className={filter === f ? "selected" : ""} onClick={() => setFilter(f)} title={f === "secret" ? "Rolls players didn't see in full" : undefined}>
+              {f === "all" ? "All" : f === "rolls" ? "Rolls" : f === "secret" ? "Secret" : "Chat"}
             </button>
           ))}
         </div>
@@ -141,6 +152,7 @@ export function LogTab({
             card={card}
             onApply={onApply}
             onHealSelf={onHealSelf && character?.id && card.character.id === character.id && card.player.id === player.id ? onHealSelf : undefined}
+            onEdit={onEdit(card.id)}
           />
         ))
       ) : (

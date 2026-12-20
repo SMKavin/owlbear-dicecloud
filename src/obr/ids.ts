@@ -17,6 +17,8 @@ export const VITALS_KEY = pluginId("vitals");
 export const BUBBLES_KEY = "com.owlbear-rodeo-bubbles-extension/metadata";
 /** Official Initiative Tracker item metadata. */
 export const INITIATIVE_KEY = "rodeo.owlbear.initiative-tracker/metadata";
+/** On a character's token: the player's latest initiative roll, { v, t }, for the turn order. */
+export const INIT_ROLL_KEY = pluginId("initiative");
 
 /** Same-origin channel between this extension's frames (popover, modal, background). */
 export const FRAME_CHANNEL = "dicecloud-sheets";

@@ -106,13 +106,10 @@ export class CharacterScope implements ScopeLike {
    * roll made earlier in the same action (`~target.tollTheDeadDamage`).
    */
   private selfAsTarget(): unknown {
-    const scope = this;
     return new Proxy(
       {},
       {
-        get(_target, key) {
-          return typeof key === "string" && key !== "~target" ? scope.get(key) : undefined;
-        },
+        get: (_target, key) => (typeof key === "string" && key !== "~target" ? this.get(key) : undefined),
       },
     );
   }

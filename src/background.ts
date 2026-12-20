@@ -16,6 +16,8 @@ import { startSheetSharing } from "./obr/sheetShare";
 import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
+import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
+import { readPublicCombat } from "./dm/combat";
 
 let player: PlayerInfo | undefined;
 
@@ -46,6 +48,34 @@ function ownsLink(item: Item): boolean {
 async function setupContextMenu(me: PlayerInfo) {
   const linked = { key: ["metadata", LINK_KEY], value: undefined, operator: "!=" as const };
   const mine = { key: ["metadata", LINK_KEY, "ownerId"], value: me.id };
+
+  // A token's picture and size: the GM's for any token, a player's for their own character's
+  await OBR.contextMenu.create({
+    id: pluginId("menu/token-image"),
+    icons: [
+      {
+        icon: extensionPath("icons/picture.svg"),
+        label: "Token picture and size",
+        filter: { roles: ["GM"], every: [{ key: "layer", value: "CHARACTER", coordinator: "||" }, { key: "layer", value: "MOUNT" }], max: 1 },
+      },
+      {
+        icon: extensionPath("icons/picture.svg"),
+        label: "Token picture and size",
+        filter: { roles: ["PLAYER"], every: [linked, mine], max: 1 },
+      },
+    ],
+    onClick(context, elementId) {
+      const item = context.items[0];
+      if (!item) return;
+      void OBR.popover.open({
+        id: pluginId("token-image"),
+        url: extensionPath(`index.html?view=token-image&item=${encodeURIComponent(item.id)}`),
+        height: 620,
+        width: 300,
+        anchorElementId: elementId,
+      });
+    },
+  });
 
   await OBR.contextMenu.create({
     id: pluginId("menu/link"),
@@ -217,11 +247,10 @@ async function handleVitals(characterId: string, vitals: { hp?: number; maxHp?: 
 }
 
 async function handleInitiative(characterId: string, total: number) {
-  if (!loadSettings().syncInitiative) return;
   const tokens = (await linkedTokens(characterId)).filter(ownsLink);
   if (!tokens.length) return;
   try {
-    await writeInitiative(tokens, total);
+    await writeInitiative(tokens, total, loadSettings().syncInitiative);
   } catch (err) {
     console.warn("Couldn't set initiative", err);
   }
@@ -272,16 +301,54 @@ async function handleItemsChange(items: Item[]) {
   }
 }
 
+/** Tell a player when it's their character's turn. */
+function watchTurns() {
+  let last: string | undefined;
+  let primed = false;
+  const check = async (metadata: Record<string, unknown>) => {
+    const combat = readPublicCombat(metadata);
+    const key = combat?.started && combat.turn ? `${combat.id}:${combat.round}:${combat.turn}` : undefined;
+    if (primed && key === last) return;
+    // Not on the first look: only when the turn moves on
+    const announce = primed && key !== undefined;
+    last = key;
+    primed = true;
+    if (!announce || !combat) return;
+    const c = combat.list.find((x) => x.id === combat.turn);
+    if (!c?.tokenId || c.kind !== "character") return;
+    const [token] = await OBR.scene.items.getItems([c.tokenId]);
+    const link = token && readLink(token.metadata);
+    if (link && player && link.ownerId === player.id) void notify(`${c.name}: it's your turn!`, "INFO");
+  };
+  const look = async (ready: boolean) => {
+    if (!ready) return;
+    try {
+      await check(await OBR.scene.getMetadata());
+    } catch {
+      /* no scene */
+    }
+  };
+  OBR.scene.onMetadataChange((m) => void check(m).catch(() => undefined));
+  OBR.scene.onReadyChange((r) => void look(r));
+  void OBR.scene.isReady().then((r) => look(r));
+}
+
 async function main() {
   await whenReady();
   player = await getPlayer();
+  // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
+  const dmRole = runWhileGm(() => player?.role);
   OBR.player.onChange((p) => {
     if (player) player = { ...player, name: p.name, color: p.color, role: p.role };
+    dmRole(p.role);
   });
 
   startTableLog(() => player);
   startSheetSharing(() => player);
   await setupContextMenu(player);
+  await setupMonsterMenus();
+  await setupCombatMenu();
+  watchTurns();
 
   // Share this player's characters with the GM, and keep it current
   schedulePartyPublish(1500);
