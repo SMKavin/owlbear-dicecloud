@@ -172,11 +172,14 @@ export function Dialog({
   children,
   onClose,
   actions,
+  className,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   actions?: ReactNode;
+  /** "dialog-tall": the body fills the height and scrolls inside itself (a list of results) */
+  className?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
@@ -202,7 +205,7 @@ export function Dialog({
   }, []);
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+      <div className={`dialog ${className ?? ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <div className="dialog-head">
           <h2>{title}</h2>
           <IconButton icon="close" label="Close" onClick={onClose} />

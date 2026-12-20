@@ -136,7 +136,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const showToast = useCallback((message: string, kind: "info" | "error" = "info", action?: ToastAction) => {
     setToast({ message, kind, action });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(undefined), action ? 8000 : kind === "error" ? 7000 : 3500);
+    toastTimer.current = setTimeout(() => setToast(undefined), action ? 10000 : kind === "error" ? 7000 : 3500);
   }, []);
 
   const choose = useCallback(

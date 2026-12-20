@@ -1305,7 +1305,9 @@ input[type="checkbox"] {
   border: 1px solid var(--line);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   font-size: 13px;
-  max-width: calc(100% - 24px);
+  /* Its own width, not what's left right of the middle (which wrapped short messages) */
+  width: max-content;
+  max-width: calc(100vw - 24px);
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1703,6 +1705,43 @@ p.blocked-reason {
   max-height: min(52vh, 420px);
   overflow-y: auto;
   border-top: 1px solid var(--line);
+}
+/* The add dialog: search and choices stay put, only the results scroll */
+.dialog.dialog-tall {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dialog-tall .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dialog-tall .add-dialog,
+.dialog-tall .library-picker {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.dialog-tall .library-results {
+  flex: 1 1 auto;
+  min-height: 96px;
+  max-height: none;
+}
+.dialog-tall .custom-form,
+.dialog-tall .dialog-body > .hint {
+  overflow-y: auto;
+  min-height: 0;
+}
+/* Everything keeps its height except what scrolls */
+.dialog-tall .add-dialog > *,
+.dialog-tall .library-picker > * {
+  flex-shrink: 0;
+}
+.dialog-tall .add-dialog > .library-picker,
+.dialog-tall .add-dialog > .custom-form,
+.dialog-tall .library-picker > .library-results {
+  flex-shrink: 1;
 }
 .library-result {
   border-bottom: 1px solid var(--line);

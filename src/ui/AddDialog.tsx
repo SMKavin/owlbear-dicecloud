@@ -130,7 +130,7 @@ export function AddDialog({
   const placeLabel = places.find((p) => p.id === place)?.label ?? places[0]?.label;
 
   return (
-    <Dialog title={info.title} onClose={onClose}>
+    <Dialog title={info.title} onClose={onClose} className="dialog-tall">
       {!store.canWrite ? (
         <p className="hint">{store.writeBlockedReason}</p>
       ) : (
