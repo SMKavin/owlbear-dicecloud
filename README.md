@@ -50,8 +50,12 @@ Every player who wants their own sheet just opens the extension from the toolbar
 - **HP:** click the HP box to take damage, heal, set temp HP or set HP. When you drop to 0, death saves appear.
 - **Table log:** the Log tab (or *Table log* on the start screen) shows everyone's rolls and messages. Press Enter to send a message, Shift+Enter for a new line. Choose *To the GM only* for a private message. Clear the log from there; the GM can clear it for everyone.
 - **Share a description:** open a spell, action, feature or item and press **Share to log**.
+- **Healing yourself:** if you were the target of your own healing roll (Lay on Hands, Cure Wounds), press **Heal me** on it in the log.
 - **GM:** the token button in the sheet's header (or *Party* on the start screen) opens the Party screen. To deal a player's damage to monsters, select the tokens and press **Apply to selected**, **½** or **×2** on the roll in the log.
 - **Spells:** pick a slot when casting. Higher slots upcast automatically.
+- **Actions that need a number:** some features spend an amount you choose, like Lay on Hands (the *Amount* field in many DiceCloud libraries). Press **Use** and the sheet asks how much, shows what it will spend and stops you going over what's left.
+- **Effects that bring choices:** when an action applies an effect with its own buttons, like Arcane Recovery's *Recover Level N Spell Slot*, those buttons appear right under the action in the Actions tab.
+- **Initiative:** click INIT. With your token linked, the roll goes straight into the Initiative Tracker; if it isn't linked yet, the sheet tells you how to link it.
 - **Rests:** use the buttons at the bottom of the Main tab. A long rest also gives back half your hit dice.
 - **Bigger sheet:** the expand icon opens the sheet in a large window.
 - **Link your token:** select it and use *Settings → Link the selected token*, or right-click the token.
@@ -82,7 +86,7 @@ If changes made in Owlbear haven't reached DiceCloud (you weren't signed in yet,
 
 ```bash
 npm install
-npm test          # 99 tests: formulas, actions, triggers, spells, sheet model, tracking, table log, DiceCloud live protocol
+npm test          # 108 tests: formulas, actions, triggers, spells, sheet model, tracking, table log, DiceCloud live protocol
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
 ```

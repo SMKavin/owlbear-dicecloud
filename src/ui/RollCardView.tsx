@@ -20,20 +20,33 @@ function numericTotal(entry: RollEntry): number | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
-/** GM buttons: deal this damage to (or heal) the selected tokens. */
-function ApplyButtons({ entry, onApply }: { entry: RollEntry; onApply: ApplyHandler }) {
+/**
+ * Buttons to use a roll's total: the GM deals damage to (or heals) the
+ * selected tokens; a player can take their own healing roll themselves.
+ */
+function ApplyButtons({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?: ApplyHandler; onHealSelf?: (amount: number) => void }) {
   const n = numericTotal(entry);
-  if (n === undefined || n === 0) return null;
+  // Already applied to the roller's sheet (Second Wind and the like)
+  if (n === undefined || n === 0 || entry.appliedToSelf) return null;
   const label = entry.label || (entry.kind === "healing" ? "Healing" : "Damage");
   if (entry.kind === "healing") {
+    if (!onApply && !onHealSelf) return null;
     return (
       <div className="apply-row">
-        <button type="button" className="apply-btn" title="Heal the selected tokens" onClick={() => onApply(n, "healing", label)}>
-          Heal selected
-        </button>
+        {onApply ? (
+          <button type="button" className="apply-btn" title="Heal the selected tokens" onClick={() => onApply(n, "healing", label)}>
+            Heal selected
+          </button>
+        ) : null}
+        {onHealSelf ? (
+          <button type="button" className="apply-btn" title="You were the target: heal your character" onClick={() => onHealSelf(n)}>
+            Heal me
+          </button>
+        ) : null}
       </div>
     );
   }
+  if (!onApply) return null;
   return (
     <div className="apply-row">
       <button type="button" className="apply-btn" title="Deal this damage to the selected tokens" onClick={() => onApply(n, "damage", label)}>
@@ -49,7 +62,7 @@ function ApplyButtons({ entry, onApply }: { entry: RollEntry; onApply: ApplyHand
   );
 }
 
-function EntryView({ entry, onApply }: { entry: RollEntry; onApply?: ApplyHandler }) {
+function EntryView({ entry, onApply, onHealSelf }: { entry: RollEntry; onApply?: ApplyHandler; onHealSelf?: (amount: number) => void }) {
   const total = entry.total;
   switch (entry.kind) {
     case "attack":
@@ -96,7 +109,7 @@ function EntryView({ entry, onApply }: { entry: RollEntry; onApply?: ApplyHandle
             </div>
           ) : null}
           {entry.text ? <div className="entry-note">{entry.text}</div> : null}
-          {onApply ? <ApplyButtons entry={entry} onApply={onApply} /> : null}
+          {onApply || onHealSelf ? <ApplyButtons entry={entry} onApply={onApply} onHealSelf={onHealSelf} /> : null}
         </div>
       );
     case "roll":
@@ -195,12 +208,15 @@ export function RollCardView({
   compact,
   onClose,
   onApply,
+  onHealSelf,
 }: {
   card: RollCard;
   compact?: boolean;
   onClose?: () => void;
   /** GM: apply damage and healing totals to the selected tokens. */
   onApply?: ApplyHandler;
+  /** The roller's own healing, taken by their open character. */
+  onHealSelf?: (amount: number) => void;
 }) {
   if (card.kind === "chat") return <ChatCardView card={card} onClose={onClose} />;
   const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
@@ -233,7 +249,7 @@ export function RollCardView({
       </header>
       <div className="roll-card-body">
         {entries.length ? (
-          entries.map((e, i) => <EntryView key={i} entry={e} onApply={onApply} />)
+          entries.map((e, i) => <EntryView key={i} entry={e} onApply={onApply} onHealSelf={onHealSelf} />)
         ) : (
           <div className="muted small">Used {card.title}.</div>
         )}

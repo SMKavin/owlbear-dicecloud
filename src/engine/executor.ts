@@ -372,6 +372,29 @@ export class ActionExecutor {
     return problems.length ? `This ${prop.type === "spell" ? "spell" : "action"} ${problems.join("; ")}` : undefined;
   }
 
+  /**
+   * What using this action spends, worked out with the sheet's current values
+   * (e.g. Lay on Hands spends whatever its Amount is set to).
+   */
+  resourceCosts(prop: DCProp): { label: string; quantity: number; available?: number; propId?: string }[] {
+    const costs: { label: string; quantity: number; available?: number; propId?: string }[] = [];
+    for (const att of prop.resources?.attributesConsumed ?? []) {
+      if (!att.variableName) continue;
+      const stat: any = this.scope.get(att.variableName);
+      const quantity = numberFromCalc(att.quantity, this.scope.withProp(prop), this.ctx()) ?? 0;
+      if (!quantity) continue;
+      const isAttr = stat && typeof stat === "object";
+      const available = isAttr ? Number(stat.value) : Number(stat);
+      costs.push({
+        label: (isAttr && (stat.name || stat.variableName)) || att.statName || att.variableName,
+        quantity,
+        available: Number.isFinite(available) ? available : undefined,
+        propId: isAttr && typeof stat._id === "string" ? stat._id : undefined,
+      });
+    }
+    return costs;
+  }
+
   private async spendResources(prop: DCProp, targets: Targets) {
     if (prop.uses && prop.usesLeft !== undefined && Number(prop.usesLeft) > 0) {
       this.changes.push({ kind: "uses", propId: prop._id, delta: 1 });
@@ -612,6 +635,7 @@ export class ActionExecutor {
       toApply = this.applyMultipliers(toApply, damageType, isHealing);
       this.changes.push({ kind: "health", amount: isHealing ? -toApply : toApply, damageType: isHealing ? "healing" : damageType });
       entry.text = isHealing ? `Healed ${toApply} HP` : `Took ${toApply} damage`;
+      entry.appliedToSelf = true;
     }
 
     this.push(entry, prop);

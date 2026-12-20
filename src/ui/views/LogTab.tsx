@@ -15,10 +15,13 @@ import { Icon } from "../Icon";
 export function LogTab({
   onFormula,
   character,
+  onHealSelf,
 }: {
   onFormula?: () => void;
   /** Who the player speaks as: their open character, if any. */
   character?: { id?: string; name: string; color?: string };
+  /** Heal the open character with one of its own healing rolls. */
+  onHealSelf?: (amount: number) => void;
 }) {
   const app = useApp();
   const { player } = app;
@@ -130,7 +133,14 @@ export function LogTab({
       </div>
 
       {shown.length ? (
-        shown.map((card) => <RollCardView key={card.id} card={card} onApply={onApply} />)
+        shown.map((card) => (
+          <RollCardView
+            key={card.id}
+            card={card}
+            onApply={onApply}
+            onHealSelf={onHealSelf && character?.id && card.character.id === character.id && card.player.id === player.id ? onHealSelf : undefined}
+          />
+        ))
       ) : (
         <Empty>Rolls, messages and shared descriptions from everyone at the table show up here.</Empty>
       )}

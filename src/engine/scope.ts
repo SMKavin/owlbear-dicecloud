@@ -64,6 +64,25 @@ export class CharacterScope implements ScopeLike {
     return new CharacterScope(this.char, this.view, this.action, prop);
   }
 
+  /**
+   * True if the calculation reads a property changed in Owlbear that
+   * DiceCloud hasn't recomputed yet: its stored result is then out of date
+   * (e.g. Lay on Hands' Amount set a moment ago).
+   */
+  readsLocalChanges(calc: CalcField | undefined): boolean {
+    if (this.view === identity) return false;
+    const node = calcParseNode(calc);
+    if (!node) return false;
+    for (const name of referencedNames(node)) {
+      const raw: any = this.char.variables[name];
+      if (!raw || typeof raw !== "object") continue;
+      const id = typeof raw._id === "string" ? raw._id : typeof raw._propId === "string" ? raw._propId.split("_")[0] : undefined;
+      const prop = id ? this.char.byId.get(id) : undefined;
+      if (prop && this.view(prop) !== prop) return true;
+    }
+    return false;
+  }
+
   get(name: string): unknown {
     if (this.action?.has(name)) {
       return this.unlink(this.action.get(name));
@@ -319,10 +338,11 @@ export function compiledCalc(
   ctx: EvalContext,
 ): ParseNode | undefined {
   if (!calc) return undefined;
-  if (!needsActionScope(calc, scope) && calc.valueNode) {
+  const stored = !needsActionScope(calc, scope) && !scope.readsLocalChanges(calc);
+  if (stored && calc.valueNode) {
     return resolve("compile", calc.valueNode, scope, ctx);
   }
-  if (!needsActionScope(calc, scope) && !calcParseNode(calc) && calc.value !== undefined) {
+  if (stored && !calcParseNode(calc) && calc.value !== undefined) {
     if (typeof calc.value === "string") {
       const parsed = tryParseFormula(calc.value);
       if (parsed) return resolve("compile", parsed, scope, ctx);
@@ -339,7 +359,7 @@ export function numberFromCalc(
   ctx: EvalContext,
 ): number | undefined {
   if (!calc) return undefined;
-  if (!needsActionScope(calc, scope) && typeof calc.value === "number") return calc.value;
+  if (typeof calc.value === "number" && !needsActionScope(calc, scope) && !scope.readsLocalChanges(calc)) return calc.value;
   const node = recalculate(calc, scope, "reduce", ctx);
   if (node?.parseType === "constant" && typeof node.value === "number" && Number.isFinite(node.value)) {
     return node.value;
@@ -351,7 +371,7 @@ export function numberFromCalc(
 /** Truthiness of a calculation (for toggles and branch conditions). */
 export function truthyCalc(calc: CalcField | undefined, scope: CharacterScope, ctx: EvalContext): boolean {
   if (!calc) return false;
-  if (!needsActionScope(calc, scope) && calc.value !== undefined && typeof calc.value !== "string") {
+  if (calc.value !== undefined && typeof calc.value !== "string" && !needsActionScope(calc, scope) && !scope.readsLocalChanges(calc)) {
     return !!calc.value;
   }
   const node = recalculate(calc, scope, "reduce", ctx);

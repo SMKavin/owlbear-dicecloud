@@ -9,7 +9,8 @@ import { rollAbilityCheck, rollDeathSave, rollFormula, rollInitiative, rollSkill
 import { signed } from "../../engine/format";
 import type { Visibility } from "../../engine/rollCard";
 import { inOwlbear } from "../../obr/env";
-import { extensionPath, pluginId, TokenVitals } from "../../obr/ids";
+import { extensionPath, pluginId, readLink, TokenVitals } from "../../obr/ids";
+import { linkedTokens } from "../../obr/tokens";
 import { postFrameMessage } from "../../obr/frames";
 import { useApp, useStore } from "../context";
 import { Avatar, Dialog, IconButton, Pips, Spinner } from "../components";
@@ -157,7 +158,20 @@ export function SheetView({
       e,
     );
     const total = card?.entries.find((x) => x.kind === "check")?.total;
-    if (typeof total === "number") postFrameMessage({ type: "initiative", characterId: store.id, total });
+    if (typeof total !== "number") return;
+    postFrameMessage({ type: "initiative", characterId: store.id, total });
+    // Say where the roll went, so it's clear how to get it into the tracker
+    if (!inOwlbear || !app.settings.syncInitiative || viewer) return;
+    try {
+      const mine = (await linkedTokens(store.id)).filter((t) => readLink(t.metadata)?.ownerId === app.player.id);
+      app.showToast(
+        mine.length
+          ? `Initiative ${total} is in the Initiative Tracker.`
+          : `Initiative ${total}. To put it in the Initiative Tracker, link your token: right-click it and choose "Link DiceCloud character".`,
+      );
+    } catch {
+      /* no scene open */
+    }
   }
 
   // Death saves: the character's own DiceCloud tracking if it has one, else tracked here
@@ -480,7 +494,18 @@ export function SheetView({
         {tab === "features" ? <FeaturesTab store={store} /> : null}
         {tab === "notes" ? <NotesTab store={store} /> : null}
         {tab === "log" ? (
-          <LogTab onFormula={() => setFormulaOpen(true)} character={viewer ? undefined : { id: store.id, name: sheet.name, color: sheet.color }} />
+          <LogTab
+            onFormula={() => setFormulaOpen(true)}
+            character={viewer ? undefined : { id: store.id, name: sheet.name, color: sheet.color }}
+            onHealSelf={
+              viewer
+                ? undefined
+                : (amount) => {
+                    store.changeHealth(-amount);
+                    app.showToast(`${sheet.name} healed ${amount} HP`);
+                  }
+            }
+          />
         ) : null}
         <p className="footer-link">
           <a href={characterUrl(store.id, app.settings.dicecloudUrl)} target="_blank" rel="noopener noreferrer">

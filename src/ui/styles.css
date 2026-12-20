@@ -1499,3 +1499,37 @@ input[type="checkbox"] {
   color: var(--text);
   border-color: var(--primary);
 }
+
+/* A number asked for when the action is used (Lay on Hands' Amount) */
+.input-chip {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--chip);
+  color: var(--primary);
+  white-space: nowrap;
+}
+.input-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 6px 0 10px;
+  font-size: 13px;
+}
+.input-field input {
+  width: 96px;
+}
+
+/* Choices an applied effect brings, under the action that applied it */
+.follow-ups {
+  margin: 2px 0 8px 14px;
+  padding-left: 8px;
+  border-left: 2px solid var(--primary);
+}
+.follow-ups-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  margin: 4px 0 2px;
+}

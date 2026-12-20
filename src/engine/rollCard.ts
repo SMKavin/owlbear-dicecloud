@@ -34,6 +34,8 @@ export interface RollEntry {
   success?: boolean;
   /** Natural d20 result, for highlighting. */
   natural?: number;
+  /** Damage or healing already applied to the roller's own sheet. */
+  appliedToSelf?: boolean;
 }
 
 export interface RollCard {

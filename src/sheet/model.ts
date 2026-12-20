@@ -64,6 +64,8 @@ export interface Sheet {
 
   actions: Record<string, DCProp[]>;
   events: DCProp[];
+  /** Event actions an applied effect brings, shown under the action that applied it (Arcane Recovery's choices). */
+  effectEvents: DCProp[];
   /**
    * Death saves kept in DiceCloud (libraries like Tameran's track them as
    * attributes that switch on at 0 HP), with the action that rolls them.
@@ -253,6 +255,18 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
     deathSaves = { successes: dsSuccesses, failures: dsFailures, action };
   }
 
+  // Events an applied effect brings go with the action that applied it (Arcane
+  // Recovery's choices); the rest stay with the rests, like a library's
+  // introduction card that no action applied
+  const listedEvents = deathSaves?.action ? events.filter((e) => e._id !== deathSaves!.action!._id) : events;
+  const inEffect = listedEvents.filter((e) => ancestors(char, e).some((a) => a.type === "buff" && !a.inactive));
+  const followUpIds = new Set<string>();
+  for (const entry of effectFollowUps(char, { actions }, inEffect).bySource.values()) {
+    for (const a of entry.actions) followUpIds.add(a._id);
+  }
+  const effectEvents = listedEvents.filter((e) => followUpIds.has(e._id));
+  const standaloneEvents = listedEvents.filter((e) => !followUpIds.has(e._id));
+
   // Spells
   const spellLists = props.filter((p) => p.type === "spellList" && !p.inactive);
   const spellListIds = new Set(spellLists.map((l) => l._id));
@@ -349,7 +363,8 @@ export function buildSheet(char: CharacterData, view: PropView): Sheet {
     buffs,
     multipliers,
     actions,
-    events: deathSaves?.action ? events.filter((e) => e._id !== deathSaves!.action!._id) : events,
+    events: standaloneEvents,
+    effectEvents,
     deathSaves,
     spellGroups,
     hasSpells,
@@ -404,3 +419,27 @@ export const SPELL_SCHOOLS: Record<string, string> = {
   necromancy: "Necromancy",
   transmutation: "Transmutation",
 };
+
+/**
+ * Actions that an applied effect brings, placed under the action that applied
+ * it: using Arcane Recovery puts its "Recover Level N Spell Slot" choices
+ * right below it.
+ */
+export function effectFollowUps(char: CharacterData, sheet: { actions: Record<string, DCProp[]> }, effectActions: DCProp[]) {
+  const bySource = new Map<string, { buff: DCProp; actions: DCProp[] }>();
+  const unplaced = new Map<string, { buff: DCProp; actions: DCProp[] }>();
+  const sources = Object.values(sheet.actions).flat();
+  for (const action of effectActions) {
+    const buff = ancestors(char, action).find((a) => a.type === "buff" && !a.inactive);
+    if (!buff) continue;
+    const source = sources.find(
+      (s) => s._id !== action._id && descendants(char, s._id).some((d) => d.type === "buff" && d.inactive && d.name && d.name === buff.name),
+    );
+    const map = source ? bySource : unplaced;
+    const key = source ? source._id : buff._id;
+    const entry = map.get(key) ?? { buff, actions: [] };
+    entry.actions.push(action);
+    map.set(key, entry);
+  }
+  return { bySource, unplaced: [...unplaced.values()] };
+}

@@ -1,20 +1,37 @@
+import { useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { CharacterData, DCProp } from "../../dicecloud/types";
 import { childrenOf, propTitle } from "../../dicecloud/normalize";
-import { ACTION_TYPE_LABELS, ACTION_TYPE_ORDER } from "../../sheet/model";
+import {
+  ACTION_TYPE_LABELS,
+  ACTION_TYPE_ORDER,
+  effectFollowUps,
+} from "../../sheet/model";
+import { actionInputs } from "../../sheet/inputs";
 import { ActionExecutor } from "../../engine/executor";
 import { localRoller } from "../../engine/dice";
-import { ActionScope, CharacterScope, PropView, compiledCalc, needsActionScope, truthyCalc } from "../../engine/scope";
+import {
+  ActionScope,
+  CharacterScope,
+  PropView,
+  compiledCalc,
+  needsActionScope,
+  truthyCalc,
+} from "../../engine/scope";
 import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
 import { useApp } from "../context";
-import { Collapsible, Empty, Pips, Section } from "../components";
+import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 
 /** Damage, save and roll children shown as a preview on an action. */
-export function actionPreview(char: CharacterData, prop: DCProp, view: PropView = (p) => p) {
+export function actionPreview(
+  char: CharacterData,
+  prop: DCProp,
+  view: PropView = (p) => p,
+) {
   const damages: { formula: string; type: string }[] = [];
   // Spells scale with the slot they're cast with: preview at the spell's own level
   const action = new ActionScope();
@@ -34,7 +51,15 @@ export function actionPreview(char: CharacterData, prop: DCProp, view: PropView 
     // Skip "if" branches that can't apply to this character (e.g. another class's feature)
     if (p.type === "branch" && p.branchType === "if" && p.condition) {
       const owned = scope.withProp(p);
-      if (!needsActionScope(p.condition, owned) && !truthyCalc(p.condition, owned, new EvalContext({ dice: new RandomDice() }))) continue;
+      if (
+        !needsActionScope(p.condition, owned) &&
+        !truthyCalc(
+          p.condition,
+          owned,
+          new EvalContext({ dice: new RandomDice() }),
+        )
+      )
+        continue;
     }
     parts.push(p);
     stack.unshift(...childrenOf(char, p._id));
@@ -52,7 +77,11 @@ export function actionPreview(char: CharacterData, prop: DCProp, view: PropView 
       return value;
     };
     try {
-      const node = compiledCalc(calc, probe, new EvalContext({ dice: new RandomDice() }));
+      const node = compiledCalc(
+        calc,
+        probe,
+        new EvalContext({ dice: new RandomDice() }),
+      );
       if (node && !missing.length) return toString(node);
     } catch {
       /* fall back to the stored formula */
@@ -64,7 +93,11 @@ export function actionPreview(char: CharacterData, prop: DCProp, view: PropView 
   for (const p of parts) {
     if (p.type !== "roll" || !p.variableName || !p.roll) continue;
     try {
-      const node = compiledCalc(p.roll, scope.withProp(p), new EvalContext({ dice: new RandomDice() }));
+      const node = compiledCalc(
+        p.roll,
+        scope.withProp(p),
+        new EvalContext({ dice: new RandomDice() }),
+      );
       if (node) action.push(p.variableName, { valueNode: node });
     } catch {
       /* leave it undefined */
@@ -75,10 +108,19 @@ export function actionPreview(char: CharacterData, prop: DCProp, view: PropView 
   for (const p of parts) {
     if (p.type === "damage" && p.amount) {
       const formula = formulaFor(p.amount, p);
-      if (formula) damages.push({ formula, type: p.damageType === "healing" ? "healing" : p.damageType || "" });
-      if (p.save?.stat) saves.push({ dc: p.save.dc?.value ?? "?", stat: shortStat(p.save.stat) });
+      if (formula)
+        damages.push({
+          formula,
+          type: p.damageType === "healing" ? "healing" : p.damageType || "",
+        });
+      if (p.save?.stat)
+        saves.push({
+          dc: p.save.dc?.value ?? "?",
+          stat: shortStat(p.save.stat),
+        });
     }
-    if (p.type === "savingThrow" && p.stat) saves.push({ dc: p.dc?.value ?? "?", stat: shortStat(p.stat) });
+    if (p.type === "savingThrow" && p.stat)
+      saves.push({ dc: p.dc?.value ?? "?", stat: shortStat(p.stat) });
   }
   return { damages: damages.slice(0, 4), saves: saves.slice(0, 2) };
 }
@@ -96,13 +138,29 @@ function shortStat(variableName: string): string {
   return map[base] ?? variableName;
 }
 
-export function resourceInfo(store: CharacterStore, prop: DCProp) {
+function executorFor(store: CharacterStore, view: PropView = store.view) {
+  return new ActionExecutor({
+    char: store.char!,
+    view,
+    roller: localRoller,
+    input: { advantage: async (a) => a, choose: async () => [] },
+    characterName: "",
+  });
+}
+
+export function resourceInfo(
+  store: CharacterStore,
+  prop: DCProp,
+  view: PropView = store.view,
+) {
+  const exec = executorFor(store, view);
+  const viewed = view(prop);
   const costs: string[] = [];
-  for (const att of prop.resources?.attributesConsumed ?? []) {
-    const q = att.quantity?.value;
-    if (!q) continue;
-    const name = att.statName || att.variableName || "resource";
-    costs.push(`${q} ${name}`);
+  // Worked out with the sheet's current values, so a cost like "Amount" shows what will really be spent
+  for (const c of exec.resourceCosts(viewed)) {
+    costs.push(
+      `${c.quantity} ${c.label}${c.available !== undefined ? ` (${c.available} left)` : ""}`,
+    );
   }
   for (const item of prop.resources?.itemsConsumed ?? []) {
     const q = item.quantity?.value;
@@ -111,24 +169,122 @@ export function resourceInfo(store: CharacterStore, prop: DCProp) {
     if (!linked && item.tag) {
       // No item picked in DiceCloud: the roll uses the only item with this tag
       const tagged = store.char!.props.filter(
-        (p) => p.type === "item" && !p.removed && !p.inactive && Array.isArray(p.tags) && p.tags.includes(item.tag!),
+        (p) =>
+          p.type === "item" &&
+          !p.removed &&
+          !p.inactive &&
+          Array.isArray(p.tags) &&
+          p.tags.includes(item.tag!),
       );
       if (tagged.length === 1) linked = store.view(tagged[0]);
     }
-    const name = linked ? propTitle(linked) : item.itemName || item.tag || "ammo";
+    const name = linked
+      ? propTitle(linked)
+      : item.itemName || item.tag || "ammo";
     costs.push(`${q} ${name}${linked ? ` (${linked.quantity} left)` : ""}`);
   }
-  const exec = new ActionExecutor({
-    char: store.char!,
-    view: store.view,
-    roller: localRoller,
-    input: { advantage: async (a) => a, choose: async () => [] },
-    characterName: "",
-  });
-  return { costs, shortfall: exec.resourceShortfall(store.view(prop)) };
+  return { costs, shortfall: exec.resourceShortfall(viewed) };
 }
 
-export function UsesPips({ store, prop }: { store: CharacterStore; prop: DCProp }) {
+type Modifiers = {
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+};
+
+/**
+ * Asks for the numbers an action needs before it's used (Lay on Hands'
+ * Amount), showing what it will spend as you type.
+ */
+function ActionInputsDialog({
+  store,
+  action,
+  inputs,
+  onCancel,
+  onConfirm,
+}: {
+  store: CharacterStore;
+  action: DCProp;
+  inputs: DCProp[];
+  onCancel: () => void;
+  onConfirm: (values: Record<string, number>) => void;
+}) {
+  const [text, setText] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      inputs.map((i) => [i._id, String(Number(i.value) || 0)]),
+    ),
+  );
+  const values: Record<string, number> = {};
+  let valid = true;
+  for (const input of inputs) {
+    const n = Number(text[input._id]);
+    if (text[input._id] === "" || !Number.isFinite(n) || n < 0) valid = false;
+    values[input._id] = Number.isFinite(n) ? Math.floor(n) : 0;
+  }
+  // Preview with the typed values in place
+  const preview: PropView = (p) => {
+    const v = store.view(p);
+    if (!(p._id in values)) return v;
+    const total = Number(v.total) || 0;
+    return { ...v, value: values[p._id], damage: total - values[p._id] };
+  };
+  const { costs, shortfall } = resourceInfo(store, action, preview);
+  const ok = valid && !shortfall;
+  const confirm = () => ok && onConfirm(values);
+  return (
+    <Dialog
+      title={propTitle(action)}
+      onClose={onCancel}
+      actions={
+        <>
+          <button type="button" className="ghost" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary"
+            disabled={!ok}
+            onClick={confirm}
+          >
+            Use
+          </button>
+        </>
+      }
+    >
+      {inputs.map((input) => (
+        <label key={input._id} className="input-field">
+          <span>{propTitle(input)}</span>
+          <input
+            type="number"
+            min={0}
+            inputMode="numeric"
+            value={text[input._id]}
+            onChange={(e) =>
+              setText((t) => ({ ...t, [input._id]: e.target.value }))
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Enter") confirm();
+            }}
+            aria-label={propTitle(input)}
+          />
+        </label>
+      ))}
+      {costs.length ? (
+        <p className="muted small">Spends {costs.join(", ")}</p>
+      ) : null}
+      {shortfall ? <p className="error-text small">{shortfall}</p> : null}
+    </Dialog>
+  );
+}
+
+export function UsesPips({
+  store,
+  prop,
+}: {
+  store: CharacterStore;
+  prop: DCProp;
+}) {
   const total = Number(prop.uses?.value);
   if (!prop.uses || !Number.isFinite(total) || total <= 0) return null;
   const left = Math.max(0, Number(prop.usesLeft ?? total));
@@ -140,94 +296,220 @@ export function UsesPips({ store, prop }: { store: CharacterStore; prop: DCProp 
     );
   }
   return (
-    <span className="row gap-s" title={`${left} of ${total} uses left${prop.reset ? `, resets on ${prop.reset === "longRest" ? "a long rest" : prop.reset === "shortRest" ? "a short rest" : prop.reset}` : ""}`}>
-      <Pips value={left} total={total} onChange={store.editable ? (v) => store.setUses(prop, total - v) : undefined} label={`${propTitle(prop)} uses`} />
+    <span
+      className="row gap-s"
+      title={`${left} of ${total} uses left${prop.reset ? `, resets on ${prop.reset === "longRest" ? "a long rest" : prop.reset === "shortRest" ? "a short rest" : prop.reset}` : ""}`}
+    >
+      <Pips
+        value={left}
+        total={total}
+        onChange={
+          store.editable ? (v) => store.setUses(prop, total - v) : undefined
+        }
+        label={`${propTitle(prop)} uses`}
+      />
     </span>
   );
 }
 
-export function ActionRow({ store, prop }: { store: CharacterStore; prop: DCProp }) {
+export function ActionRow({
+  store,
+  prop,
+}: {
+  store: CharacterStore;
+  prop: DCProp;
+}) {
   const app = useApp();
   const char = store.char!;
   const { damages, saves } = actionPreview(char, prop, store.view);
   const { costs, shortfall } = resourceInfo(store, prop);
-  const attack = prop.attackRoll?.calculation || prop.attackRoll?.parseNode ? Number(prop.attackRoll?.value) : undefined;
+  const inputs = store.editable ? actionInputs(char, store.view, prop) : [];
+  const [asking, setAsking] = useState<Modifiers | null>(null);
+  const attack =
+    prop.attackRoll?.calculation || prop.attackRoll?.parseNode
+      ? Number(prop.attackRoll?.value)
+      : undefined;
   const noUses = !!prop.uses && Number(prop.usesLeft) <= 0;
-  const blocked = noUses || !!shortfall;
+  // With inputs, the dialog can fix a shortfall (a smaller Amount), so let it open
+  const blocked = noUses || (!!shortfall && !inputs.length);
   const summary = prop.summary?.value || prop.summary?.text;
   const description = prop.description?.value || prop.description?.text;
 
-  const use = (e: React.MouseEvent) =>
+  const run = (mods?: Modifiers) =>
     void app.roll(
       store,
       {
         title: propTitle(prop),
-        subtitle: ACTION_TYPE_LABELS[prop.actionType]?.replace(/s$/, "") ?? undefined,
+        subtitle:
+          ACTION_TYPE_LABELS[prop.actionType]?.replace(/s$/, "") ?? undefined,
         run: async (exec) => exec.useAction(prop),
       },
-      e,
+      mods,
     );
+  const use = (e: React.MouseEvent) => {
+    const mods = {
+      shiftKey: e.shiftKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      altKey: e.altKey,
+    };
+    if (inputs.length) setAsking(mods);
+    else run(mods);
+  };
+  const confirmInputs = (values: Record<string, number>) => {
+    for (const input of inputs) {
+      if (values[input._id] !== (Number(input.value) || 0))
+        store.setAttributeValue(input._id, values[input._id]);
+    }
+    const mods = asking ?? undefined;
+    setAsking(null);
+    run(mods);
+  };
 
   return (
-    <Collapsible
-      className="action-row"
-      header={
-        <div className="action-head" style={prop.color ? { borderLeftColor: prop.color } : undefined}>
-          <div className="action-text">
-            <span className="action-name">{propTitle(prop)}</span>
-            <span className="action-meta">
-              {damages.map((d, i) => (
-                <span key={i} className={`dmg-chip ${d.type === "healing" ? "heal" : ""}`}>
-                  {d.formula} {d.type}
-                </span>
-              ))}
-              {saves.map((s, i) => (
-                <span key={`s${i}`} className="dc-chip">
-                  DC {s.dc} {s.stat}
-                </span>
-              ))}
-              {costs.length ? <span className="muted small">{costs.join(", ")}</span> : null}
-            </span>
+    <>
+      <Collapsible
+        className="action-row"
+        header={
+          <div
+            className="action-head"
+            style={prop.color ? { borderLeftColor: prop.color } : undefined}
+          >
+            <div className="action-text">
+              <span className="action-name">{propTitle(prop)}</span>
+              <span className="action-meta">
+                {damages.map((d, i) => (
+                  <span
+                    key={i}
+                    className={`dmg-chip ${d.type === "healing" ? "heal" : ""}`}
+                  >
+                    {d.formula} {d.type}
+                  </span>
+                ))}
+                {saves.map((s, i) => (
+                  <span key={`s${i}`} className="dc-chip">
+                    DC {s.dc} {s.stat}
+                  </span>
+                ))}
+                {inputs.map((input) => (
+                  <span
+                    key={input._id}
+                    className="input-chip"
+                    title="Asked for when you use it"
+                  >
+                    {propTitle(input)}: {Number(input.value) || 0}
+                  </span>
+                ))}
+                {costs.length ? (
+                  <span className="muted small">{costs.join(", ")}</span>
+                ) : null}
+              </span>
+            </div>
+            <div className="action-controls">
+              <UsesPips store={store} prop={prop} />
+              <button
+                type="button"
+                className={`use-btn ${attack !== undefined && Number.isFinite(attack) ? "attack" : ""}`}
+                onClick={use}
+                disabled={blocked}
+                title={
+                  blocked
+                    ? noUses
+                      ? "No uses left"
+                      : shortfall
+                    : attack !== undefined
+                      ? "Attack (shift: advantage, ctrl: disadvantage)"
+                      : "Use"
+                }
+              >
+                {attack !== undefined && Number.isFinite(attack)
+                  ? signed(attack)
+                  : "Use"}
+              </button>
+            </div>
           </div>
-          <div className="action-controls">
-            <UsesPips store={store} prop={prop} />
-            <button
-              type="button"
-              className={`use-btn ${attack !== undefined && Number.isFinite(attack) ? "attack" : ""}`}
-              onClick={use}
-              disabled={blocked}
-              title={blocked ? (noUses ? "No uses left" : shortfall) : attack !== undefined ? "Attack (shift: advantage, ctrl: disadvantage)" : "Use"}
-            >
-              {attack !== undefined && Number.isFinite(attack) ? signed(attack) : "Use"}
-            </button>
-          </div>
-        </div>
-      }
-    >
-      {summary || description ? (
-        <>
-          {summary ? <Markdown text={summary} /> : null}
-          {description && description !== summary ? <Markdown text={description} className="muted-md" /> : null}
-        </>
+        }
+      >
+        {summary || description ? (
+          <>
+            {summary ? <Markdown text={summary} /> : null}
+            {description && description !== summary ? (
+              <Markdown text={description} className="muted-md" />
+            ) : null}
+          </>
+        ) : null}
+        {shortfall ? <p className="error-text small">{shortfall}</p> : null}
+        <ShareButton store={store} prop={prop} />
+      </Collapsible>
+      {/* Outside the row's body, which only renders while it's expanded */}
+      {asking ? (
+        <ActionInputsDialog
+          store={store}
+          action={prop}
+          inputs={inputs}
+          onCancel={() => setAsking(null)}
+          onConfirm={confirmInputs}
+        />
       ) : null}
-      {shortfall ? <p className="error-text small">{shortfall}</p> : null}
-      <ShareButton store={store} prop={prop} />
-    </Collapsible>
+    </>
   );
 }
 
 export function ActionsTab({ store }: { store: CharacterStore }) {
   const sheet = store.sheet!;
-  const types = [...ACTION_TYPE_ORDER, ...Object.keys(sheet.actions).filter((t) => !(ACTION_TYPE_ORDER as readonly string[]).includes(t))];
+  const char = store.char!;
+  const types = [
+    ...ACTION_TYPE_ORDER,
+    ...Object.keys(sheet.actions).filter(
+      (t) => !(ACTION_TYPE_ORDER as readonly string[]).includes(t),
+    ),
+  ];
   const groups = types.filter((t) => sheet.actions[t]?.length);
-  if (!groups.length) return <Empty>This character has no actions. Weapons and abilities with actions in DiceCloud show up here.</Empty>;
+  const { bySource, unplaced } = effectFollowUps(
+    char,
+    sheet,
+    sheet.effectEvents,
+  );
+  if (!groups.length && !unplaced.length) {
+    return (
+      <Empty>
+        This character has no actions. Weapons and abilities with actions in
+        DiceCloud show up here.
+      </Empty>
+    );
+  }
+  const followUps = (actionId: string) => {
+    const entry = bySource.get(actionId);
+    if (!entry) return null;
+    return (
+      <div className="follow-ups">
+        <div className="follow-ups-head">{propTitle(entry.buff)} is active</div>
+        {entry.actions.map((ev) => (
+          <ActionRow key={ev._id} store={store} prop={ev} />
+        ))}
+      </div>
+    );
+  };
   return (
     <div className="actions-tab">
-      <p className="hint">Click the button to roll. Shift-click for advantage, ctrl-click for disadvantage.</p>
+      <p className="hint">
+        Click the button to roll. Shift-click for advantage, ctrl-click for
+        disadvantage.
+      </p>
+      {unplaced.map(({ buff, actions }) => (
+        <Section key={buff._id} title={`${propTitle(buff)} (active)`}>
+          {actions.map((a) => (
+            <ActionRow key={a._id} store={store} prop={a} />
+          ))}
+        </Section>
+      ))}
       {groups.map((t) => (
         <Section key={t} title={ACTION_TYPE_LABELS[t] ?? t}>
           {sheet.actions[t].map((a) => (
-            <ActionRow key={a._id} store={store} prop={a} />
+            <div key={a._id}>
+              <ActionRow store={store} prop={a} />
+              {followUps(a._id)}
+            </div>
           ))}
         </Section>
       ))}
