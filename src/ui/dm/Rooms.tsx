@@ -150,7 +150,7 @@ function RoomEditor({ room, onDone }: { room: Room; onDone: (saved?: Room) => vo
       </div>
       <label className="field">
         Name
-        <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Room A: guard post" aria-label="Room name" autoFocus={!room.name} />
+        <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Room A: guard post" aria-label="Room name" autoFocus={!room.name} onFocus={(e) => e.target.select()} />
       </label>
       <label className="field">
         Notes

@@ -333,3 +333,20 @@ describe("monster rolls", () => {
     expect(saveCard(roller, goblin, "dex", 1).entries[0]).toMatchObject({ kind: "save", advantage: 1, label: "Advantage" });
   });
 });
+
+describe("where new tokens go", () => {
+  it("starts at the middle and rings around it, skipping squares other tokens stand on", async () => {
+    const { pickSpots } = await import("../src/dm/tokens");
+    const taken = [{ x: 100, y: 100 }, { x: 200, y: 100 }];
+    const spots = pickSpots({ x: 100, y: 100 }, 3, 100, taken);
+    expect(spots).toHaveLength(3);
+    for (const s of spots) expect(taken.some((t) => t.x === s.x && t.y === s.y)).toBe(false);
+    expect(new Set(spots.map((s) => `${s.x},${s.y}`)).size).toBe(3);
+    // All in the first ring around the middle
+    expect(spots.every((s) => Math.abs(s.x - 100) <= 100 && Math.abs(s.y - 100) <= 100)).toBe(true);
+  });
+  it("uses the middle when it's free, and big tokens step by their size", async () => {
+    const { pickSpots } = await import("../src/dm/tokens");
+    expect(pickSpots({ x: 0, y: 0 }, 4, 300, [])).toEqual([{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 0, y: 300 }, { x: -300, y: 0 }]);
+  });
+});

@@ -22,9 +22,13 @@ function tokenHeight(item: Item, sceneDpi: number): number {
   return (item.image.height / (item.grid.dpi || sceneDpi)) * sceneDpi * Math.abs(item.scale.y || 1);
 }
 
-/** Where a token's label goes: centred under it. */
+/**
+ * Where a token's label goes: centred just above it. An Owlbear label sits
+ * above the point it's placed at, so this keeps it off the token and off
+ * the token's own name, which Owlbear draws at its bottom edge.
+ */
 function labelSpot(item: Item, sceneDpi: number) {
-  return { x: item.position.x, y: item.position.y + tokenHeight(item, sceneDpi) / 2 + sceneDpi * 0.05 };
+  return { x: item.position.x, y: item.position.y - tokenHeight(item, sceneDpi) / 2 - sceneDpi * 0.02 };
 }
 
 /** Start drawing HP labels; returns a function that stops and removes them. */
@@ -98,9 +102,9 @@ export function startHpBars(): () => void {
           .locked(true)
           .disableHit(true)
           .visible(token.visible)
-          .fontSize(Math.max(14, Math.round(sceneDpi * 0.17)))
+          .fontSize(Math.max(12, Math.round(sceneDpi * 0.14)))
           .fontWeight(600)
-          .padding(Math.round(sceneDpi * 0.04))
+          .padding(Math.round(sceneDpi * 0.03))
           .backgroundColor(color)
           .backgroundOpacity(0.85)
           .pointerHeight(0)

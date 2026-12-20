@@ -152,6 +152,43 @@ export async function viewCenter(): Promise<{ x: number; y: number }> {
   return OBR.scene.grid.snapPosition(p);
 }
 
+/**
+ * Grid spots around `start` for `count` tokens `cells` squares wide, where
+ * no other token stands: the start first, then rings around it.
+ */
+export function pickSpots(start: { x: number; y: number }, count: number, step: number, taken: { x: number; y: number }[]): { x: number; y: number }[] {
+  const spots: { x: number; y: number }[] = [];
+  const near = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.abs(a.x - b.x) < step * 0.75 && Math.abs(a.y - b.y) < step * 0.75;
+  for (let ring = 0; spots.length < count && ring < 40; ring++) {
+    // This ring's squares, nearest first, then going round from the right
+    const ringCells: { dx: number; dy: number }[] = [];
+    for (let dy = -ring; dy <= ring; dy++) for (let dx = -ring; dx <= ring; dx++) if (Math.max(Math.abs(dx), Math.abs(dy)) === ring) ringCells.push({ dx, dy });
+    const angle = (c: { dx: number; dy: number }) => (Math.atan2(c.dy, c.dx) + 2 * Math.PI) % (2 * Math.PI);
+    ringCells.sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy) || angle(a) - angle(b));
+    for (const c of ringCells) {
+      if (spots.length >= count) break;
+      const p = { x: start.x + c.dx * step, y: start.y + c.dy * step };
+      if (taken.some((t) => near(t, p)) || spots.some((t) => near(t, p))) continue;
+      spots.push(p);
+    }
+  }
+  // A crowded map: stack the rest at the start rather than fail
+  while (spots.length < count) spots.push({ ...start });
+  return spots;
+}
+
+/** Free spots near `start` on this scene, for new tokens. */
+export async function freeSpots(start: { x: number; y: number }, count: number, cells: number): Promise<{ x: number; y: number }[]> {
+  const gridDpi = await OBR.scene.grid.getDpi();
+  const others = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT");
+  return pickSpots(
+    start,
+    count,
+    Math.max(1, cells) * gridDpi,
+    others.map((i) => i.position),
+  );
+}
+
 export function buildMonsterToken(monster: Monster, inst: MonsterInstance, position: { x: number; y: number }): Image {
   const cells = sizeCells(monster.size);
   const px = 256;
@@ -176,10 +213,9 @@ export function buildMonsterToken(monster: Monster, inst: MonsterInstance, posit
 export async function addMonsterTokens(monster: Monster, count: number, opts: { hidden?: boolean; at?: { x: number; y: number } } = {}): Promise<MonsterInstance[]> {
   if (!(await sceneReady())) throw new Error("Open a scene in Owlbear first.");
   const settings = await loadDmSettings();
-  const gridDpi = await OBR.scene.grid.getDpi();
   const start = opts.at ?? (await viewCenter());
   const cells = Math.max(1, sizeCells(monster.size));
-  const perRow = Math.max(1, Math.ceil(Math.sqrt(count)));
+  const spots = await freeSpots(start, count, cells);
   const made: MonsterInstance[] = [];
   const items: Image[] = [];
   let number = await numberFor(monster);
@@ -187,8 +223,7 @@ export async function addMonsterTokens(monster: Monster, count: number, opts: { 
   for (let i = 0; i < count; i++) {
     const inst = newInstance(monster, { number, hpMode: settings.hpMode });
     if (number !== undefined) number++;
-    const position = { x: start.x + (i % perRow) * cells * gridDpi, y: start.y + Math.floor(i / perRow) * cells * gridDpi };
-    const token = buildMonsterToken(monster, inst, position);
+    const token = buildMonsterToken(monster, inst, spots[i]);
     token.visible = !opts.hidden;
     inst.tokenId = token.id;
     items.push(token);

@@ -3003,8 +3003,11 @@ button.add-chip:hover {
   font-size: 12px;
   padding: 2px 4px;
 }
+.dm-view .import-head h1 {
+  white-space: nowrap;
+}
 .dm-roll input {
-  width: 110px;
+  width: 92px;
   font-size: 12px;
   padding: 3px 6px;
 }
@@ -3115,4 +3118,9 @@ button.add-chip:hover {
   justify-content: flex-end;
   gap: 6px;
   margin-top: 10px;
+}
+
+/* The effect dialog's "counted at the start of X's turn" takes a whole row */
+.effect-dialog .me-row label.me-grow:has(select[aria-label="Counted at"]) {
+  flex-basis: 100%;
 }

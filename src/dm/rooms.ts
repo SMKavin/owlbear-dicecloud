@@ -10,7 +10,7 @@ import { Monster, monsterXp, sizeCells } from "./monster";
 import { MonsterInstance, allInstances, getInstance, getInstances, initiativeOf, newInstance, nextNumber, saveInstance } from "./instances";
 import { getMonster } from "./library";
 import { dmGet, dmSet, newId, notifyDm } from "./store";
-import { buildMonsterToken, loadDmSettings, monsterTokens, readMonsterLink, viewCenter } from "./tokens";
+import { buildMonsterToken, freeSpots, loadDmSettings, monsterTokens, readMonsterLink, viewCenter } from "./tokens";
 import { changeCombat } from "./combatStore";
 import { addCombatants, log } from "./combat";
 
@@ -81,7 +81,7 @@ export function newRoom(name: string, monsters: { monsterId: string; count: numb
   const now = Date.now();
   return {
     id: newId("r"),
-    name: name.trim() || "Room",
+    name: name.trim(),
     notes: notes?.trim() || undefined,
     creatures: monsters.flatMap((m) => Array.from({ length: Math.max(0, Math.min(50, m.count)) }, () => ({ key: newId("k"), monsterId: m.monsterId }))),
     createdAt: now,
@@ -181,10 +181,8 @@ export async function revealRoom(roomId: string, keys?: string[]): Promise<{ pla
       for (const item of items) item.visible = true;
     });
   }
-  const gridDpi = await OBR.scene.grid.getDpi();
   const start = room.spot ?? (await viewCenter());
   const toPlace = chosen.filter((c) => !c.tokenId || !onMap.has(c.tokenId));
-  const perRow = Math.max(1, Math.ceil(Math.sqrt(toPlace.length)));
   const instances = await getInstances(toPlace.map((c) => c.instanceId!));
   const tokens: Image[] = [];
   const placed: { creature: RoomCreature; inst: MonsterInstance; tokenId: string }[] = [];
@@ -196,12 +194,12 @@ export async function revealRoom(roomId: string, keys?: string[]): Promise<{ pla
     if (m) monsters.set(c.monsterId, m);
     if (m) maxCells = Math.max(maxCells, sizeCells(m.size));
   }
+  const spots = await freeSpots(start, toPlace.length, maxCells);
   for (const c of toPlace) {
     const monster = monsters.get(c.monsterId);
     const inst = instances.get(c.instanceId!);
     if (!monster || !inst) continue;
-    const position = { x: start.x + (cell % perRow) * maxCells * gridDpi, y: start.y + Math.floor(cell / perRow) * maxCells * gridDpi };
-    cell++;
+    const position = spots[cell++];
     const token = buildMonsterToken(monster, inst, position);
     tokens.push(token);
     placed.push({ creature: c, inst, tokenId: token.id });

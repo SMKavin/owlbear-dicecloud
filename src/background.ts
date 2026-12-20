@@ -17,6 +17,7 @@ import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } fro
 import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
 import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
+import { MONSTER_KEY } from "./dm/tokens";
 import { readPublicCombat } from "./dm/combat";
 
 let player: PlayerInfo | undefined;
@@ -87,6 +88,8 @@ async function setupContextMenu(me: PlayerInfo) {
           every: [
             { key: "layer", value: "CHARACTER" },
             { key: ["metadata", LINK_KEY], value: undefined },
+            // A monster's token gets its stat block, not a character
+            { key: ["metadata", MONSTER_KEY], value: undefined },
           ],
           max: 1,
         },
