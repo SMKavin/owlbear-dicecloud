@@ -1473,14 +1473,6 @@ input[type="checkbox"] {
 .party-view {
   padding: 10px 12px 16px;
 }
-.import-links {
-  margin: 4px 0 10px;
-}
-.import-links button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
 /* ---------- party (GM) ---------- */
 .party-member h3 {

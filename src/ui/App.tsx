@@ -12,7 +12,6 @@ import { LogTab } from "./views/LogTab";
 import { PartyView } from "./views/PartyView";
 import { LastRollCard, MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
 import { TokenImageView } from "./TokenImage";
-import { Probe, ProbePop } from "./Probe";
 import { Icon } from "./Icon";
 import { findPartyCharacter, getPartyMembers, onPartyChange } from "../obr/party";
 import { requestSharedSheet, watchOwnerState } from "../obr/sheetShare";
@@ -58,10 +57,7 @@ function Shell() {
         <PanelView panel={params.get("panel") ?? "log"} />
       ) : VIEW === "encounter-pick" ? (
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
-      ) : VIEW === "probe" ? (
-        <Probe />
-      ) : VIEW === "probe-pop" ? (
-        <ProbePop />
+
       ) : (
         <PopoverApp />
       )}

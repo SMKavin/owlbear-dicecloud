@@ -134,7 +134,7 @@ describe("changing a monster on its token", () => {
     const next = produce(token, (d) => {
       changeInstanceOn(d as Item, (inst) => {
         inst.concentration = "Hold Person";
-        inst.spent["Nimble Escape"] = 2;
+        inst.spent = { ...inst.spent, "Nimble Escape": 2 };
       });
     });
     const rec = next.metadata[MONSTER_KEY] as Record<string, unknown>;

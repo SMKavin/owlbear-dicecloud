@@ -9,6 +9,48 @@ import { readLink } from "../../obr/ids";
 import { useApp } from "../context";
 import { Avatar, IconButton, Section, Spinner } from "../components";
 import { Icon } from "../Icon";
+import { useDmSettings } from "../dm/hooks";
+import type { DmSettings } from "../../dm/tokens";
+
+/** The GM's settings for the DM tools (kept in the GM's browser). */
+function DmToolsSettings() {
+  const [dm, saveDm] = useDmSettings();
+  const set = (patch: Partial<DmSettings>) => saveDm({ ...dm, ...patch });
+  const check = (key: "placeHidden" | "groupInitiative" | "concentrationMarkers" | "revealLocation", label: string, hint?: string) => (
+    <label className="setting-row">
+      <input type="checkbox" checked={!!dm[key]} onChange={(e) => set({ [key]: e.target.checked })} />
+      <span>
+        {label}
+        {hint ? <span className="hint block">{hint}</span> : null}
+      </span>
+    </label>
+  );
+  return (
+    <Section title="DM tools">
+      <label className="setting-row">
+        <span>Monster HP and AC on the map</span>
+        <select value={dm.mapStats} onChange={(e) => set({ mapStats: e.target.value as DmSettings["mapStats"] })} aria-label="Monster HP and AC on the map">
+          <option value="auto">Stat Bubbles, or this extension without it</option>
+          <option value="stat-bubbles">Stat Bubbles only</option>
+          <option value="own">This extension's bars</option>
+          <option value="off">Don't show them</option>
+        </select>
+      </label>
+      <p className="hint">Monsters keep their HP and AC on their token in Stat Bubbles' format, hidden from players, so Stat Bubbles for D&D draws them when it's installed. This extension's bars are drawn on your screen only.</p>
+      <label className="setting-row">
+        <span>New monsters' HP</span>
+        <select value={dm.hpMode} onChange={(e) => set({ hpMode: e.target.value as DmSettings["hpMode"] })} aria-label="New monsters' HP">
+          <option value="average">Average (7 for 2d6)</option>
+          <option value="roll">Rolled (2d6)</option>
+        </select>
+      </label>
+      {check("placeHidden", "Put new monsters on the map hidden", "Only you see them until you reveal them.")}
+      {check("groupInitiative", "Monsters of one kind share an initiative roll")}
+      {check("concentrationMarkers", "Show Condition Markers' “Concentrating” marker on whoever concentrates", "Needs the Condition Markers extension.")}
+      {check("revealLocation", "Revealing an encounter also shares its Map Location Key with players", "Players then see the key's player notes. Needs the Map Location Keys extension.")}
+    </Section>
+  );
+}
 
 export function SettingsView({ onBack, onImport, activeId }: { onBack: () => void; onImport: () => void; activeId?: string }) {
   const app = useApp();
@@ -193,6 +235,8 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
         ) : null}
         <p className="hint">You can also right-click a token and choose "Link DiceCloud character".</p>
       </Section>
+
+      {app.player.role === "GM" ? <DmToolsSettings /> : null}
 
       <Section title="Characters" right={<button type="button" className="small" onClick={onImport}>Import</button>}>
         {characters.map((c) => (
