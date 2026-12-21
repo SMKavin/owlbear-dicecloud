@@ -1,27 +1,33 @@
 /**
- * Monster tokens on the map. A token only carries a random instance id; the
- * stat block, HP and everything else stay in the DM's browser.
+ * Monster tokens on the map: making them, numbering copies ("Goblin 2"),
+ * and telling Owlbear's own copies apart. A monster's state lives on its
+ * token (see instances.ts).
  */
 import OBR, { Item, Image, buildImage, isImage } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
-import { extensionPath, pluginId } from "../obr/ids";
+import { CONDITIONS_KEY, ENCOUNTER_KEY, extensionPath } from "../obr/ids";
 import { Monster, sizeCells } from "./monster";
-import { HpMode, MonsterInstance, allInstances, getInstance, newInstance, nextNumber, saveInstance } from "./instances";
+import {
+  HpMode,
+  MONSTER_KEY,
+  MonsterInstance,
+  isMonsterToken,
+  newInstance,
+  newUid,
+  nextNumber,
+  readInstance,
+  readLegacyLink,
+  recordTokenId,
+  rollHitDice,
+  writeInstance,
+} from "./instances";
+import { allInstances, deleteInstance, saveInstance } from "./instanceStore";
 import { getMonster } from "./library";
-import { newId, dmGet } from "./store";
+import { dmGet, newId } from "./store";
 import type { Reveal } from "../engine/rollCard";
+import { averageOf } from "./monster";
 
-export const MONSTER_KEY = pluginId("monster");
-
-export interface MonsterLink {
-  /** Instance id. */
-  i: string;
-}
-
-export function readMonsterLink(metadata: Record<string, unknown> | undefined): MonsterLink | undefined {
-  const v = metadata?.[MONSTER_KEY] as MonsterLink | undefined;
-  return v && typeof v === "object" && typeof v.i === "string" ? v : undefined;
-}
+export { MONSTER_KEY };
 
 /** The token picture for a monster: its own image, or the icon for its creature type. */
 export function tokenImageUrl(m: Pick<Monster, "image" | "type">): string {
@@ -43,17 +49,26 @@ async function sceneReady(): Promise<boolean> {
 
 export async function monsterTokens(): Promise<Item[]> {
   if (!(await sceneReady())) return [];
-  return OBR.scene.items.getItems((item) => !!readMonsterLink(item.metadata));
+  return OBR.scene.items.getItems((item) => isMonsterToken(item));
 }
+
+/** Who draws monsters' HP and AC on the map. */
+export type MapStats = "auto" | "stat-bubbles" | "own" | "off";
 
 export interface DmSettings {
   hpMode: HpMode;
-  /** Show monster HP under their tokens (drawn in the DM's browser only). */
-  hpBars: boolean;
+  /** Who draws HP and AC on the map: Stat Bubbles when it's there, or this extension. */
+  mapStats: MapStats;
   /** Who sees the DM's rolls, and how much of them. */
   rollVisibility: RollShare;
   /** Monsters of one kind share one initiative roll. */
   groupInitiative: boolean;
+  /** Monsters added from the library start hidden from players. */
+  placeHidden: boolean;
+  /** Show Condition Markers' "Concentrating" marker on whoever concentrates. */
+  concentrationMarkers: boolean;
+  /** Revealing an encounter also shows its Map Location Key to players. */
+  revealLocation: boolean;
 }
 
 /**
@@ -77,35 +92,39 @@ export function cardSharing(share: RollShare): { visibility: "self" | "public"; 
   return { visibility: "public", reveal: share };
 }
 
-export const DEFAULT_DM_SETTINGS: DmSettings = { hpMode: "average", hpBars: true, rollVisibility: "self", groupInitiative: false };
+export const DEFAULT_DM_SETTINGS: DmSettings = {
+  hpMode: "average",
+  mapStats: "auto",
+  rollVisibility: "self",
+  groupInitiative: false,
+  placeHidden: true,
+  concentrationMarkers: true,
+  revealLocation: false,
+};
 
 export async function loadDmSettings(): Promise<DmSettings> {
-  return { ...DEFAULT_DM_SETTINGS, ...((await dmGet<Partial<DmSettings>>("settings")) ?? {}) };
-}
-
-/** Instances of the monsters on the map now. */
-async function onMapInstances(): Promise<MonsterInstance[]> {
-  const ids = new Set((await monsterTokens()).map((t) => readMonsterLink(t.metadata)!.i));
-  return (await allInstances()).filter((i) => ids.has(i.id));
+  const saved = ((await dmGet<Partial<DmSettings> & { hpBars?: boolean }>("settings")) ?? {}) as Partial<DmSettings> & { hpBars?: boolean };
+  const out = { ...DEFAULT_DM_SETTINGS, ...saved };
+  // Older versions had an on/off switch for HP under tokens
+  if (saved.mapStats === undefined && saved.hpBars === false) out.mapStats = "off";
+  return out;
 }
 
 /**
  * Number a new copy of a monster. When it's the second, the first one (still
  * plainly named after the monster) becomes number 1, on its token too.
  */
-async function numberFor(monster: Monster): Promise<number | undefined> {
-  const present = (await onMapInstances()).filter((i) => i.monsterId === monster.id);
-  if (!present.length) return undefined;
-  const unnumbered = present.find((i) => !i.number);
-  if (unnumbered && present.length === 1) {
+async function numberFor(monster: Monster, present?: MonsterInstance[]): Promise<number | undefined> {
+  const same = (present ?? (await allInstances())).filter((i) => i.monsterId === monster.id);
+  if (!same.length) return undefined;
+  const unnumbered = same.find((i) => !i.number);
+  if (unnumbered && same.length === 1) {
     unnumbered.number = 1;
-    if (unnumbered.name === monster.name) {
-      unnumbered.name = `${monster.name} 1`;
-      if (unnumbered.tokenId) await renameToken(unnumbered.tokenId, monster.name, unnumbered.name);
-    }
+    if (unnumbered.name === monster.name) unnumbered.name = `${monster.name} 1`;
     await saveInstance(unnumbered);
+    await renameToken(unnumbered.id, monster.name, unnumbered.name);
   }
-  return nextNumber(monster.id, present);
+  return nextNumber(monster.id, same);
 }
 
 async function renameToken(tokenId: string, from: string | undefined, to: string) {
@@ -118,15 +137,17 @@ async function renameToken(tokenId: string, from: string | undefined, to: string
   });
 }
 
+async function hpModeNow(): Promise<HpMode> {
+  return (await loadDmSettings()).hpMode;
+}
+
 /** Make a token on the map this monster: a fresh copy with its own HP, named after it. */
 export async function linkToken(tokenId: string, monster: Monster, rename = true): Promise<MonsterInstance> {
-  const settings = await loadDmSettings();
   const number = await numberFor(monster);
-  const inst = newInstance(monster, { number, hpMode: settings.hpMode, tokenId });
-  await saveInstance(inst);
+  const inst = newInstance(monster, { number, hpMode: await hpModeNow(), tokenId });
   await OBR.scene.items.updateItems([tokenId], (items) => {
     for (const item of items) {
-      item.metadata[MONSTER_KEY] = { i: inst.id } satisfies MonsterLink;
+      writeInstance(item.metadata, inst);
       if (rename) {
         item.name = inst.name;
         if (isImage(item)) {
@@ -140,9 +161,7 @@ export async function linkToken(tokenId: string, monster: Monster, rename = true
 }
 
 export async function unlinkToken(tokenId: string): Promise<void> {
-  await OBR.scene.items.updateItems([tokenId], (items) => {
-    for (const item of items) delete item.metadata[MONSTER_KEY];
-  });
+  await deleteInstance(tokenId);
 }
 
 /** Where the middle of the DM's view is on the map, snapped to the grid. */
@@ -201,27 +220,33 @@ export async function freeSpots(start: { x: number; y: number }, count: number, 
 export function buildMonsterToken(monster: Monster, inst: MonsterInstance, position: { x: number; y: number }): Image {
   const cells = sizeCells(monster.size);
   const px = 256;
-  return buildImage(
+  const item = buildImage(
     { url: tokenImageUrl(monster), mime: "image/png", width: px, height: px },
     { dpi: px / cells, offset: { x: px / 2, y: px / 2 } },
   )
-    .id(newId("t"))
+    .id(inst.id)
     .name(inst.name)
     .plainText(inst.name)
     .textItemType("LABEL")
     .layer("CHARACTER")
     .position(position)
-    .metadata({ [MONSTER_KEY]: { i: inst.id } satisfies MonsterLink })
     .build();
+  writeInstance(item.metadata, inst);
+  return item;
 }
 
 /**
- * Put copies of a monster on the map near the middle of the DM's view, side
- * by side. Each gets its own HP and number.
+ * Put copies of a monster on the map near the middle of the DM's view (or
+ * `at`), side by side. Each gets its own HP and number. Optionally hidden
+ * from players, and part of an encounter.
  */
-export async function addMonsterTokens(monster: Monster, count: number, opts: { hidden?: boolean; at?: { x: number; y: number } } = {}): Promise<MonsterInstance[]> {
+export async function addMonsterTokens(
+  monster: Monster,
+  count: number,
+  opts: { hidden?: boolean; at?: { x: number; y: number }; encounter?: string } = {},
+): Promise<MonsterInstance[]> {
   if (!(await sceneReady())) throw new Error("Open a scene in Owlbear first.");
-  const settings = await loadDmSettings();
+  const hpMode = await hpModeNow();
   const start = opts.at ?? (await viewCenter());
   const cells = Math.max(1, sizeCells(monster.size));
   const spots = await freeSpots(start, count, cells);
@@ -230,15 +255,14 @@ export async function addMonsterTokens(monster: Monster, count: number, opts: { 
   let number = await numberFor(monster);
   if (count > 1 && number === undefined) number = 1;
   for (let i = 0; i < count; i++) {
-    const inst = newInstance(monster, { number, hpMode: settings.hpMode });
+    const inst = newInstance(monster, { number, hpMode, tokenId: newId("t") });
     if (number !== undefined) number++;
     const token = buildMonsterToken(monster, inst, spots[i]);
     token.visible = !opts.hidden;
-    inst.tokenId = token.id;
+    if (opts.encounter) token.metadata[ENCOUNTER_KEY] = opts.encounter;
     items.push(token);
     made.push(inst);
   }
-  for (const inst of made) await saveInstance(inst);
   await OBR.scene.items.addItems(items);
   return made;
 }
@@ -246,64 +270,82 @@ export async function addMonsterTokens(monster: Monster, count: number, opts: { 
 /** Copy a monster's token next to it, as a new copy of the monster with its own HP. */
 export async function duplicateToken(tokenId: string): Promise<MonsterInstance | undefined> {
   const [item] = await OBR.scene.items.getItems([tokenId]);
-  const link = item && readMonsterLink(item.metadata);
-  if (!item || !link) return undefined;
-  const source = await getInstance(link.i);
-  const monster = source && (await getMonster(source.monsterId));
-  if (!monster) throw new Error("This monster's stat block isn't in this browser, so it can't be copied here.");
-  const settings = await loadDmSettings();
+  const source = item && readInstance(item);
+  if (!item || !source) return undefined;
+  const monster = await getMonster(source.monsterId);
   const gridDpi = await OBR.scene.grid.getDpi();
-  const number = await numberFor(monster);
-  const inst = newInstance(monster, { number, hpMode: settings.hpMode });
-  const copy = { ...structuredClone(item), id: newId("t") } as Item;
-  copy.position = { x: item.position.x + Math.max(1, sizeCells(monster.size)) * gridDpi, y: item.position.y };
-  copy.metadata = { ...copy.metadata, [MONSTER_KEY]: { i: inst.id } satisfies MonsterLink };
+  const copyId = newId("t");
+  const inst = monster
+    ? newInstance(monster, { number: await numberFor(monster), hpMode: await hpModeNow(), tokenId: copyId })
+    : { ...structuredClone(source), id: copyId, tokenId: copyId, uid: newUid(), hp: source.maxHp, tempHp: 0, history: [], spent: {}, concentration: undefined };
+  const copy = { ...structuredClone(item), id: copyId } as Item;
+  copy.position = { x: item.position.x + Math.max(1, monster ? sizeCells(monster.size) : 1) * gridDpi, y: item.position.y };
+  copy.metadata = { ...copy.metadata };
+  writeInstance(copy.metadata, inst);
   copy.name = inst.name;
   if (isImage(copy)) copy.text.plainText = inst.name;
-  inst.tokenId = copy.id;
-  await saveInstance(inst);
   await OBR.scene.items.addItems([copy]);
   return inst;
 }
 
 /**
  * Tokens copied with Owlbear's own Duplicate (or copy and paste) carry the
- * original's instance id. Give each copy its own instance, so damage to one
- * doesn't hit the other. Also keeps each instance's token id current.
+ * original's monster, HP and all. Each copy becomes a fresh monster of the
+ * same kind, with its own HP and number. Returns how many were fixed.
  */
 export async function separateCopies(items: Item[]): Promise<number> {
-  const byInstance = new Map<string, Item[]>();
+  const groups = new Map<string, { item: Item; inst: MonsterInstance }[]>();
   for (const item of items) {
-    const link = readMonsterLink(item.metadata);
-    if (link) byInstance.set(link.i, [...(byInstance.get(link.i) ?? []), item]);
+    const inst = readInstance(item);
+    if (inst) groups.set(inst.uid, [...(groups.get(inst.uid) ?? []), { item, inst }]);
   }
+  const all = [...groups.values()].flat().map((g) => g.inst);
   let fixed = 0;
-  for (const [instId, tokens] of byInstance) {
-    const inst = await getInstance(instId);
-    if (!inst) continue;
-    // The token it was made for keeps it; the others are copies
-    const owner = tokens.find((t) => t.id === inst.tokenId) ?? (inst.tokenId ? undefined : tokens[0]);
-    if (owner && inst.tokenId !== owner.id) await saveInstance({ ...inst, tokenId: owner.id });
-    const copies = tokens.filter((t) => t !== owner);
-    if (!copies.length) continue;
-    const monster = await getMonster(inst.monsterId);
-    if (!monster) continue;
-    const settings = await loadDmSettings();
-    for (const copy of copies) {
-      const number = await numberFor(monster);
-      const fresh = newInstance(monster, { number, hpMode: settings.hpMode, tokenId: copy.id });
-      await saveInstance(fresh);
-      await OBR.scene.items.updateItems([copy.id], (drafts) => {
-        for (const d of drafts) {
-          d.metadata[MONSTER_KEY] = { i: fresh.id } satisfies MonsterLink;
-          if (d.name === inst.name || (isImage(d) && d.text.plainText === inst.name)) {
-            d.name = fresh.name;
-            if (isImage(d)) d.text.plainText = fresh.name;
-          }
-        }
-      });
+  const writes = new Map<string, { inst: MonsterInstance; name?: string }>();
+  for (const list of groups.values()) {
+    // The token it was made on keeps it; the others are copies
+    const owner = list.find((g) => recordTokenId(g.item.metadata) === g.item.id) ?? list[0];
+    for (const g of list) {
+      if (g === owner) {
+        if (recordTokenId(g.item.metadata) !== g.item.id) writes.set(g.item.id, { inst: { ...g.inst } });
+        continue;
+      }
+      const monster = await getMonster(g.inst.monsterId).catch(() => undefined);
+      const number = nextNumber(g.inst.monsterId, all);
+      const base = g.inst.monsterName || monster?.name || g.inst.name.replace(/\s+\d+$/, "");
+      const maxHp = monster ? (((await hpModeNow()) === "roll" && monster.hitDice ? rollHitDice(monster.hitDice) : undefined) ?? monster.hp ?? averageOf(monster.hitDice) ?? g.inst.maxHp) : g.inst.maxHp;
+      const fresh: MonsterInstance = {
+        ...g.inst,
+        uid: newUid(),
+        number,
+        name: `${base} ${number}`,
+        hp: maxHp,
+        maxHp,
+        tempHp: 0,
+        spent: {},
+        legendaryUsed: 0,
+        legendaryResistanceUsed: 0,
+        concentration: undefined,
+        history: [],
+        createdAt: Date.now(),
+      };
+      all.push(fresh);
+      writes.set(g.item.id, { inst: fresh, name: fresh.name });
       fixed++;
     }
+  }
+  if (writes.size) {
+    await OBR.scene.items.updateItems([...writes.keys()], (drafts) => {
+      for (const d of drafts) {
+        const w = writes.get(d.id);
+        if (!w) continue;
+        writeInstance(d.metadata, { ...w.inst, id: d.id, tokenId: d.id });
+        if (w.name) {
+          d.name = w.name;
+          if (isImage(d)) d.text.plainText = w.name;
+        }
+      }
+    });
   }
   return fixed;
 }
@@ -311,13 +353,85 @@ export async function separateCopies(items: Item[]): Promise<number> {
 /** Rename a monster and its token. */
 export async function renameMonster(inst: MonsterInstance, name: string): Promise<MonsterInstance> {
   const saved = await saveInstance({ ...inst, name });
-  if (inst.tokenId && (await sceneReady())) {
-    await OBR.scene.items.updateItems([inst.tokenId], (items) => {
-      for (const item of items) {
-        item.name = name;
-        if (isImage(item)) item.text.plainText = name;
-      }
+  await OBR.scene.items.updateItems([inst.id], (items) => {
+    for (const item of items) {
+      item.name = name;
+      if (isImage(item)) item.text.plainText = name;
+    }
+  });
+  return saved;
+}
+
+interface LegacyInstance {
+  monsterId: string;
+  monsterName: string;
+  type?: string;
+  size?: string;
+  name: string;
+  number?: number;
+  hp: number;
+  maxHp: number;
+  tempHp: number;
+  ac: number;
+  conditions?: string[];
+  exhaustion?: number;
+  concentration?: string;
+  spent?: Record<string, number>;
+  legendaryUsed?: number;
+  legendaryResistanceUsed?: number;
+  notes?: string;
+  createdAt?: number;
+}
+
+/**
+ * Monster tokens made by an older version keep only an id into the DM's
+ * browser storage. Move what this browser has onto the tokens. Returns how
+ * many were moved; tokens made in another browser are left as they are.
+ */
+export async function migrateLegacy(items: Item[]): Promise<number> {
+  const legacy = items.map((i) => ({ item: i, link: readLegacyLink(i.metadata) })).filter((x) => x.link);
+  if (!legacy.length) return 0;
+  const writes = new Map<string, MonsterInstance>();
+  const conditionsOf = new Map<string, string[]>();
+  for (const { item, link } of legacy) {
+    const old = await dmGet<LegacyInstance>(`inst:${link!.i}`);
+    if (!old) continue;
+    if (old.conditions?.length) conditionsOf.set(item.id, old.conditions);
+    writes.set(item.id, {
+      id: item.id,
+      uid: newUid(),
+      monsterId: old.monsterId,
+      monsterName: old.monsterName,
+      type: old.type,
+      size: old.size,
+      name: old.name,
+      number: old.number,
+      hp: old.hp,
+      maxHp: old.maxHp,
+      tempHp: old.tempHp ?? 0,
+      ac: old.ac,
+      conditions: [],
+      exhaustion: old.exhaustion,
+      concentration: old.concentration,
+      spent: old.spent,
+      legendaryUsed: old.legendaryUsed,
+      legendaryResistanceUsed: old.legendaryResistanceUsed,
+      notes: old.notes,
+      tokenId: item.id,
+      createdAt: old.createdAt ?? Date.now(),
+      updatedAt: Date.now(),
     });
   }
-  return saved;
+  if (!writes.size) return 0;
+  await OBR.scene.items.updateItems([...writes.keys()], (drafts) => {
+    for (const d of drafts) {
+      const inst = writes.get(d.id);
+      if (!inst) continue;
+      writeInstance(d.metadata, inst);
+      // Conditions it had are kept on the token now
+      const conditions = conditionsOf.get(d.id);
+      if (conditions?.length) d.metadata[CONDITIONS_KEY] = [...conditions];
+    }
+  });
+  return writes.size;
 }

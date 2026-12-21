@@ -20,6 +20,21 @@ export const INITIATIVE_KEY = "rodeo.owlbear.initiative-tracker/metadata";
 /** On a character's token: the player's latest initiative roll, { v, t }, for the turn order. */
 export const INIT_ROLL_KEY = pluginId("initiative");
 
+/** Scene metadata: the fight on this scene (small: no log, no stat blocks). */
+export const FIGHT_KEY = pluginId("fight");
+/** Broadcast: the fight right after each change, so players see it at once. */
+export const FIGHT_CHANNEL = pluginId("fight");
+/** Scene metadata: this scene's encounters (names, notes, location keys). */
+export const ENCOUNTERS_KEY = pluginId("encounters");
+/** On a token: the id of the encounter it belongs to. */
+export const ENCOUNTER_KEY = pluginId("encounter");
+/** On a token: conditions this extension keeps (Condition Markers keeps its own as markers). */
+export const CONDITIONS_KEY = pluginId("conditions");
+/** Broadcast: the GM asking for a player's session state, and the player's answers. */
+export const STATE_CHANNEL = pluginId("state");
+/** Broadcast: frames of this extension in other players' browsers (e.g. "a fight started"). */
+export const NOTICE_CHANNEL = pluginId("notice");
+
 /** Same-origin channel between this extension's frames (popover, modal, background). */
 export const FRAME_CHANNEL = "dicecloud-sheets";
 
@@ -36,6 +51,9 @@ export interface TokenVitals {
   maxHp?: number;
   tempHp?: number;
   ac?: number;
+  /** The spell the character is concentrating on, from their sheet, and since when. */
+  conc?: string;
+  concAt?: number;
   updatedAt: number;
 }
 

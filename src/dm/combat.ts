@@ -1,13 +1,16 @@
 /**
  * The turn order and everything that lasts for a while in a fight: effects,
- * conditions they bring, concentration and reminders. Pure functions on a
- * plain state object; combatStore.ts saves it and does the side effects.
+ * the conditions they bring, concentration and reminders. Pure functions on
+ * a plain state object. fightStore.ts keeps the state on the scene (small:
+ * no log, no stat blocks) and does the side effects; fightView() turns it
+ * into what the DM and the players each see.
  */
-import type { HealthTier } from "./instances";
-import { pluginId } from "../obr/ids";
+import type { Image, Item } from "@owlbear-rodeo/sdk";
+import { HealthTier, healthTier, readInstance } from "./instances";
+import { readBubbleStats } from "../obr/bubbles";
+import { FIGHT_KEY, readLink, readVitals } from "../obr/ids";
 
-/** Scene metadata: the players' view of the fight (publicView). */
-export const COMBAT_KEY = pluginId("combat");
+const isImage = (item: Item): item is Image => item.type === "IMAGE";
 
 export type CombatantKind = "monster" | "character" | "other";
 
@@ -16,8 +19,7 @@ export interface Combatant {
   kind: CombatantKind;
   name: string;
   tokenId?: string;
-  /** Monsters: their HP, conditions and concentration live on the instance. */
-  instanceId?: string;
+  /** Monsters: the monster's library id, for group initiative. */
   monsterId?: string;
   characterId?: string;
   initiative?: number;
@@ -29,9 +31,20 @@ export interface Combatant {
   initAt?: number;
   /** Pass over its turns. */
   skip?: boolean;
-  /** Characters and others; monsters keep theirs on the instance. */
+  /** Only for entries without a token (a lair, a trap): tokens keep their own. */
   conditions: string[];
+  /** Entries without a token: kept from players until shown. */
+  hidden?: boolean;
+  /** Characters and others without a monster stat block. */
   concentration?: string;
+  /** When the DM last set it: a character's sheet wins if it changed later. */
+  concAt?: number;
+}
+
+/** A character's concentration: from their sheet, unless the DM changed it since. */
+export function characterConcentration(c: Pick<Combatant, "concentration" | "concAt">, vitals: { conc?: string; concAt?: number } | undefined): string | undefined {
+  if (vitals && (c.concAt ?? 0) <= (vitals.concAt ?? 0)) return vitals.conc;
+  return c.concentration;
 }
 
 export type TurnPoint = "start" | "end";
@@ -46,32 +59,32 @@ export interface Effect {
   concentration: boolean;
   /** Conditions the targets have while it lasts. */
   conditions: string[];
+  /** Condition Markers pictures shown on the targets while it lasts ("Blessed"). */
+  markers?: string[];
+  /** Conditions this effect put on each target (those they didn't have already). */
+  applied?: Record<string, string[]>;
   /** How many more of `on`'s turns it lasts; undefined: until removed. */
   turnsLeft?: number;
   /** Counted at the start or the end of `on`'s turns. */
   when: TurnPoint;
   on?: string;
-  /** Remind the DM each time it's counted. */
+  /** Remind the DM each time it's counted ("save at the end of each turn"). */
   remind?: boolean;
   /** Only the DM sees it. */
   secret?: boolean;
   round: number;
 }
 
-export interface CombatLogEntry {
-  t: number;
-  round: number;
-  text: string;
-}
-
 export interface CombatState {
+  v: 2;
   id: string;
+  /** Counts every change, so a late or repeated copy is ignored. */
+  rev: number;
   started: boolean;
   round: number;
   turn?: string;
   combatants: Combatant[];
   effects: Effect[];
-  log: CombatLogEntry[];
   createdAt: number;
   updatedAt: number;
 }
@@ -94,10 +107,18 @@ export interface TurnEvents {
   finished?: string;
 }
 
-const LOG_LIMIT = 300;
-
 export function emptyCombat(id: string, now = Date.now()): CombatState {
-  return { id, started: false, round: 0, combatants: [], effects: [], log: [], createdAt: now, updatedAt: now };
+  return { v: 2, id, rev: 0, started: false, round: 0, combatants: [], effects: [], createdAt: now, updatedAt: now };
+}
+
+export function readCombat(metadata: Record<string, unknown> | undefined): CombatState | undefined {
+  const s = metadata?.[FIGHT_KEY] as CombatState | undefined;
+  return isCombat(s) ? s : undefined;
+}
+
+export function isCombat(s: unknown): s is CombatState {
+  const c = s as CombatState | undefined;
+  return !!c && typeof c === "object" && c.v === 2 && typeof c.id === "string" && Array.isArray(c.combatants) && Array.isArray(c.effects);
 }
 
 /** Highest initiative first; ties by bonus, then the DM's order, then name. Unrolled ones last. */
@@ -116,22 +137,21 @@ export function findCombatant(state: CombatState, id: string | undefined): Comba
   return id ? state.combatants.find((c) => c.id === id) : undefined;
 }
 
-export function log(state: CombatState, text: string, now = Date.now()) {
-  state.log.push({ t: now, round: state.round, text });
-  if (state.log.length > LOG_LIMIT) state.log.splice(0, state.log.length - LOG_LIMIT);
+export function combatantForToken(state: CombatState | undefined, tokenId: string): Combatant | undefined {
+  return state?.combatants.find((c) => c.tokenId === tokenId);
 }
 
-/** Add combatants; ones whose token or monster is already in the fight are left out. Returns those added. */
+/** Add combatants; ones whose token is already in the fight are left out. Returns those added. */
 export function addCombatants(state: CombatState, list: Combatant[]): Combatant[] {
   const tokens = new Set(state.combatants.map((c) => c.tokenId).filter(Boolean));
-  const instances = new Set(state.combatants.map((c) => c.instanceId).filter(Boolean));
+  const ids = new Set(state.combatants.map((c) => c.id));
   let order = state.combatants.reduce((m, c) => Math.max(m, c.order), 0);
   const added: Combatant[] = [];
   for (const c of list) {
     if (c.tokenId && tokens.has(c.tokenId)) continue;
-    if (c.instanceId && instances.has(c.instanceId)) continue;
+    if (ids.has(c.id)) continue;
     if (c.tokenId) tokens.add(c.tokenId);
-    if (c.instanceId) instances.add(c.instanceId);
+    ids.add(c.id);
     added.push({ ...c, order: ++order });
   }
   state.combatants.push(...added);
@@ -168,7 +188,13 @@ export function removeCombatant(state: CombatState, id: string): { ended: Effect
     else if (e.targets.length === 1 && e.targets[0] === id) ended.push(e);
   }
   const conditions = endEffects(state, ended);
+  // Effects on others go on: the one who left just stops being part of them
   for (const e of state.effects) {
+    if (e.targets.includes(id)) {
+      const gave = e.applied?.[id];
+      if (gave?.length) conditions.push({ combatant: id, remove: [...gave] });
+      if (e.applied) delete e.applied[id];
+    }
     e.targets = e.targets.filter((t) => t !== id);
     if (e.source === id) e.source = undefined;
     if (e.on === id) e.on = e.targets[0];
@@ -205,6 +231,17 @@ export function moveCombatant(state: CombatState, id: string, dir: -1 | 1) {
   group.forEach((c, k) => (c.order = k + 1));
   // Then number everyone in their new order
   sortCombatants(state.combatants).forEach((c, k) => (c.order = k + 1));
+}
+
+/** Put someone at a place in the order (0 = first), one step at a time. */
+export function placeCombatant(state: CombatState, id: string, index: number) {
+  for (let guard = 0; guard <= state.combatants.length + 1; guard++) {
+    const order = turnOrder(state);
+    const at = order.findIndex((c) => c.id === id);
+    const to = Math.max(0, Math.min(order.length - 1, index));
+    if (at < 0 || at === to) return;
+    moveCombatant(state, id, to < at ? -1 : 1);
+  }
 }
 
 function countEffects(state: CombatState, who: string, when: TurnPoint, events: TurnEvents) {
@@ -301,7 +338,10 @@ export function previousTurn(state: CombatState, out?: (c: Combatant) => boolean
   }
 }
 
-/** Effects that end: remove them, and the conditions only they gave. */
+/**
+ * Effects that end: remove them, and the conditions they put on their
+ * targets, unless another effect still gives the same condition.
+ */
 export function endEffects(state: CombatState, ended: Effect[]): ConditionChange[] {
   if (!ended.length) return [];
   const ids = new Set(ended.map((e) => e.id));
@@ -309,9 +349,13 @@ export function endEffects(state: CombatState, ended: Effect[]): ConditionChange
   const changes = new Map<string, Set<string>>();
   for (const e of ended) {
     for (const t of e.targets) {
-      for (const cond of e.conditions) {
-        // Another effect still gives it
-        if (state.effects.some((o) => o.targets.includes(t) && o.conditions.includes(cond))) continue;
+      for (const cond of e.applied?.[t] ?? []) {
+        if (state.effects.some((o) => o.targets.includes(t) && o.conditions.includes(cond))) {
+          // The other effect takes it over
+          const other = state.effects.find((o) => o.targets.includes(t) && o.conditions.includes(cond))!;
+          other.applied = { ...(other.applied ?? {}), [t]: [...new Set([...(other.applied?.[t] ?? []), cond])] };
+          continue;
+        }
         if (!changes.has(t)) changes.set(t, new Set());
         changes.get(t)!.add(cond);
       }
@@ -322,12 +366,15 @@ export function endEffects(state: CombatState, ended: Effect[]): ConditionChange
 
 /**
  * Start an effect. A concentration effect replaces whatever its source was
- * concentrating on (and the effects that came with it).
+ * concentrating on (and the effects that came with it). `has` says whether
+ * a combatant already has a condition, so the effect only takes away what
+ * it gave.
  */
 export function addEffect(
   state: CombatState,
   effect: Effect,
   concentratingOn: (c: Combatant) => string | undefined,
+  has: (combatantId: string, condition: string) => boolean = () => false,
 ): { ended: Effect[]; conditions: ConditionChange[] } {
   let ended: Effect[] = [];
   let conditions: ConditionChange[] = [];
@@ -336,8 +383,16 @@ export function addEffect(
     ended = state.effects.filter((e) => e.concentration && e.source === source.id);
     conditions = endEffects(state, ended);
   }
-  state.effects.push(effect);
-  for (const t of effect.targets) if (effect.conditions.length) conditions.push({ combatant: t, add: [...effect.conditions] });
+  const applied: Record<string, string[]> = {};
+  for (const t of effect.targets) {
+    const removedNow = new Set(conditions.filter((c) => c.combatant === t).flatMap((c) => c.remove ?? []));
+    const add = effect.conditions.filter((cond) => removedNow.has(cond) || !has(t, cond));
+    if (add.length) {
+      applied[t] = add;
+      conditions.push({ combatant: t, add });
+    }
+  }
+  state.effects.push({ ...effect, applied });
   return { ended, conditions };
 }
 
@@ -351,70 +406,111 @@ export function removeEffect(state: CombatState, id: string): ConditionChange[] 
   return e ? endEffects(state, [e]) : [];
 }
 
-/** "3 turns left", "until removed" */
-export function effectTimeLeft(e: Effect): string {
+/** "3 rounds left", "until removed" */
+export function effectTimeLeft(e: Pick<Effect, "turnsLeft">): string {
   if (e.turnsLeft === undefined) return "until removed";
   return e.turnsLeft === 1 ? "1 round left" : `${e.turnsLeft} rounds left`;
 }
 
 /** Durations offered when adding an effect, in rounds. */
-export const DURATIONS: { label: string; rounds?: number }[] = [
-  { label: "Until removed" },
-  { label: "1 round", rounds: 1 },
-  { label: "2 rounds", rounds: 2 },
-  { label: "3 rounds", rounds: 3 },
-  { label: "1 minute (10 rounds)", rounds: 10 },
-  { label: "10 minutes (100 rounds)", rounds: 100 },
-  { label: "1 hour (600 rounds)", rounds: 600 },
+export const DURATIONS: { label: string; short: string; rounds?: number }[] = [
+  { label: "Until removed", short: "∞" },
+  { label: "1 round", short: "1 rd", rounds: 1 },
+  { label: "2 rounds", short: "2 rd", rounds: 2 },
+  { label: "3 rounds", short: "3 rd", rounds: 3 },
+  { label: "1 minute (10 rounds)", short: "1 min", rounds: 10 },
+  { label: "10 minutes (100 rounds)", short: "10 min", rounds: 100 },
+  { label: "1 hour (600 rounds)", short: "1 hr", rounds: 600 },
 ];
 
 // ---------------------------------------------------------------------------
-// What the players see
+// What the DM and the players see
 // ---------------------------------------------------------------------------
 
-export interface PublicCombatant {
+export interface FightEffectChip {
   id: string;
   name: string;
-  kind: CombatantKind;
-  tokenId?: string;
-  init?: number;
-  /** Monsters only: how hurt they look. */
-  health?: HealthTier;
-  conditions: string[];
-  effects: { name: string; left?: number }[];
-  /** Characters only. */
-  concentration?: string;
-  /** Characters: the Owlbear player whose character it is. */
-  owner?: string;
+  left?: number;
+  concentration: boolean;
+  /** The source's name. */
+  from?: string;
+  secret?: boolean;
+  /** This combatant is the one concentrating on it (not a target). */
+  source?: boolean;
 }
 
-export interface PublicCombat {
-  v: 1;
+export interface FightRow {
+  id: string;
+  kind: CombatantKind;
+  name: string;
+  tokenId?: string;
+  image?: string;
+  init?: number;
+  initBonus: number;
+  /** It's this row's turn (as this viewer sees it). */
+  turn: boolean;
+  /** Hidden from players (only the GM sees such rows). */
+  hidden: boolean;
+  /** Its token isn't on the map any more. */
+  missing: boolean;
+  skip: boolean;
+  /** A monster at 0 HP: its turns are passed over. */
+  out: boolean;
+  /** Monsters: how hurt they look. */
+  health?: HealthTier;
+  /** The GM sees everyone's; players see characters' only. */
+  hp?: number;
+  maxHp?: number;
+  tempHp?: number;
+  ac?: number;
+  conditions: string[];
+  /** Players see characters' only. */
+  concentration?: string;
+  effects: FightEffectChip[];
+  /** Characters: the Owlbear player whose character it is. */
+  owner?: string;
+  /** GM: the monster's library id. */
+  monsterId?: string;
+}
+
+export interface FightView {
   id: string;
   started: boolean;
   round: number;
-  /** The last revealed combatant whose turn it is or was. */
+  /** Whose turn it is (as this viewer sees it). */
   turn?: string;
-  list: PublicCombatant[];
+  rows: FightRow[];
+  /** GM: combatants players can't see yet. */
+  hiddenCount: number;
 }
 
-export interface Visibility {
-  /** Is this combatant's token on the map and visible to players? */
-  visible(c: Combatant): boolean;
-  health(c: Combatant): HealthTier | undefined;
-  conditions(c: Combatant): string[];
-  concentration(c: Combatant): string | undefined;
-  owner?(c: Combatant): string | undefined;
+export interface ViewInput {
+  role: "GM" | "PLAYER";
+  /** Tokens on the map by id (those not on the map are missing). */
+  tokens: Map<string, Item>;
+  /** Conditions on tokens (kept and from markers). */
+  conditions: Map<string, string[]>;
+}
+
+function imageOf(item: Item | undefined): string | undefined {
+  return item && isImage(item) ? item.image.url : undefined;
 }
 
 /**
- * The turn order as players may see it: no hidden combatants, no monster
- * HP (only how hurt they look), no monster concentration, no secret
- * effects. While a hidden combatant acts, the marker stays where it was.
+ * The fight as someone sees it. Players get no hidden combatants (tokens
+ * hidden on the map, entries the DM hasn't shown), no monster numbers or
+ * monster concentration, and no secret effects. While a hidden combatant
+ * acts, players' turn marker stays on whoever acted last that they can see.
  */
-export function publicView(state: CombatState, vis: Visibility): PublicCombat {
+export function fightView(state: CombatState, input: ViewInput): FightView {
+  const gm = input.role === "GM";
   const order = turnOrder(state);
-  const shown = order.filter((c) => vis.visible(c));
+  const visibleToPlayers = (c: Combatant) => {
+    if (!c.tokenId) return !c.hidden;
+    const t = input.tokens.get(c.tokenId);
+    return !!t && t.visible;
+  };
+  const shown = gm ? order : order.filter(visibleToPlayers);
   const shownIds = new Set(shown.map((c) => c.id));
   let turn: string | undefined;
   let round = state.round;
@@ -434,34 +530,62 @@ export function publicView(state: CombatState, vis: Visibility): PublicCombat {
       break;
     }
   }
+  const nameOf = (id: string | undefined) => (id ? state.combatants.find((c) => c.id === id)?.name : undefined);
+  const rows = shown.map((c): FightRow => {
+    const token = c.tokenId ? input.tokens.get(c.tokenId) : undefined;
+    const inst = token && c.kind === "monster" ? readInstance(token) : undefined;
+    const bubbles = token ? readBubbleStats(token.metadata) : {};
+    const link = token ? readLink(token.metadata) : undefined;
+    const vitals = token ? readVitals(token.metadata) : undefined;
+    const conditions = c.tokenId ? (input.conditions.get(c.tokenId) ?? []) : c.conditions;
+    const concentration = inst ? inst.concentration : characterConcentration(c, vitals);
+    const effects: FightEffectChip[] = [];
+    for (const e of state.effects) {
+      if (e.secret && !gm) continue;
+      const target = e.targets.includes(c.id);
+      const source = e.concentration && e.source === c.id;
+      if (!target && !source) continue;
+      effects.push({ id: e.id, name: e.name, left: e.turnsLeft, concentration: e.concentration, from: nameOf(e.source), secret: e.secret, source: source && !target });
+    }
+    const row: FightRow = {
+      id: c.id,
+      kind: c.kind,
+      name: inst?.name || c.name,
+      tokenId: c.tokenId,
+      image: imageOf(token),
+      init: c.initiative,
+      initBonus: c.initBonus,
+      turn: turn === c.id,
+      hidden: c.tokenId ? !token || !token.visible : !!c.hidden,
+      missing: !!c.tokenId && !token,
+      skip: !!c.skip,
+      out: !!inst && inst.hp <= 0,
+      conditions,
+      effects,
+    };
+    if (inst) row.health = healthTier(inst);
+    if (gm || c.kind === "character") {
+      const hp = inst?.hp ?? bubbles.hp ?? vitals?.hp;
+      const maxHp = inst?.maxHp ?? bubbles.maxHp ?? vitals?.maxHp;
+      if (hp !== undefined && (gm || !bubbles.hide)) {
+        row.hp = hp;
+        row.maxHp = maxHp;
+        row.tempHp = inst?.tempHp ?? bubbles.tempHp ?? vitals?.tempHp;
+      }
+      const ac = inst?.ac ?? bubbles.ac ?? vitals?.ac;
+      if (ac !== undefined && (gm || !bubbles.hide)) row.ac = ac;
+    }
+    if (concentration && (gm || c.kind !== "monster")) row.concentration = concentration;
+    if (link) row.owner = link.ownerId;
+    if (gm && c.monsterId) row.monsterId = c.monsterId;
+    return row;
+  });
   return {
-    v: 1,
     id: state.id,
     started: state.started,
     round: state.started ? round : 0,
     turn,
-    list: shown.map((c) => {
-      const effects = state.effects
-        .filter((e) => !e.secret && e.targets.includes(c.id))
-        .map((e) => ({ name: e.name, left: e.turnsLeft }));
-      const out: PublicCombatant = { id: c.id, name: c.name, kind: c.kind, conditions: vis.conditions(c), effects };
-      if (c.tokenId) out.tokenId = c.tokenId;
-      if (c.initiative !== undefined) out.init = c.initiative;
-      if (c.kind === "monster") {
-        const h = vis.health(c);
-        if (h) out.health = h;
-      } else {
-        const conc = vis.concentration(c);
-        if (conc) out.concentration = conc;
-        const owner = c.kind === "character" ? vis.owner?.(c) : undefined;
-        if (owner) out.owner = owner;
-      }
-      return out;
-    }),
+    rows,
+    hiddenCount: gm ? order.filter((c) => !visibleToPlayers(c)).length : 0,
   };
-}
-
-export function readPublicCombat(metadata: Record<string, unknown> | undefined): PublicCombat | undefined {
-  const v = metadata?.[COMBAT_KEY] as PublicCombat | undefined;
-  return v && typeof v === "object" && v.v === 1 && typeof v.id === "string" && Array.isArray(v.list) ? v : undefined;
 }

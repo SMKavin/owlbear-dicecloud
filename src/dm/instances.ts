@@ -1,10 +1,20 @@
 /**
- * A monster on the map: its own hit points, conditions and uses, separate
- * from every other copy of the same monster. Kept in the DM's browser only.
+ * A monster on the map. Everything about it lives on its own token, so any
+ * GM browser can run it and a copied token is simply another monster:
+ *  - hit points and armor class in Stat Bubbles' format, with its "hide"
+ *    flag, so Stat Bubbles draws them for the GM and not for players;
+ *  - the rest (which stat block, name, uses spent, concentration, notes)
+ *    under this extension's key.
+ * Players' browsers receive token metadata too; the extension never shows
+ * them a monster's numbers, which is enough to keep them from spoilers.
  */
+import type { Item } from "@owlbear-rodeo/sdk";
 import { Monster, abilityMod, adjustDamage, averageOf } from "./monster";
-import { dmDel, dmEntries, dmGet, dmSet, newId, notifyDm } from "./store";
 import { randomDie } from "../engine/dice";
+import { CONDITIONS_KEY, pluginId } from "../obr/ids";
+import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
+
+export const MONSTER_KEY = pluginId("monster");
 
 export interface HpChange {
   at: number;
@@ -13,7 +23,10 @@ export interface HpChange {
 }
 
 export interface MonsterInstance {
+  /** The token's id. */
   id: string;
+  /** This copy's own id: a token copied in Owlbear carries the original's. */
+  uid: string;
   monsterId: string;
   /** The monster's own name, kept in case the monster is deleted later. */
   monsterName: string;
@@ -26,6 +39,7 @@ export interface MonsterInstance {
   maxHp: number;
   tempHp: number;
   ac: number;
+  /** Conditions kept on the token by this extension (markers are read separately). */
   conditions: string[];
   exhaustion?: number;
   concentration?: string;
@@ -34,53 +48,146 @@ export interface MonsterInstance {
   legendaryUsed?: number;
   legendaryResistanceUsed?: number;
   notes?: string;
-  /** The token it's on, when it's on the map. */
+  /** The token it's on (same as id). */
   tokenId?: string;
   /** Recent HP changes, newest last, for Undo. */
   history?: HpChange[];
+  /** Shown to players? */
+  visible?: boolean;
   createdAt: number;
   updatedAt: number;
 }
 
-const key = (id: string) => `inst:${id}`;
-
-export async function getInstance(id: string): Promise<MonsterInstance | undefined> {
-  return dmGet<MonsterInstance>(key(id));
+/** What's stored under MONSTER_KEY on the token. Short keys keep tokens small. */
+interface MonsterRecord {
+  v: 2;
+  u: string;
+  /** The token it was made on: a copy has another id. */
+  t: string;
+  m: string;
+  mn: string;
+  ty?: string;
+  sz?: string;
+  n: string;
+  no?: number;
+  ex?: number;
+  conc?: string;
+  sp?: Record<string, number>;
+  lg?: number;
+  lr?: number;
+  notes?: string;
+  h?: HpChange[];
+  /** Backup of the HP and AC, used if the Stat Bubbles fields are removed. */
+  hp?: number;
+  max?: number;
+  tmp?: number;
+  ac?: number;
+  c: number;
+  at?: number;
 }
 
-export async function getInstances(ids: string[]): Promise<Map<string, MonsterInstance>> {
-  const out = new Map<string, MonsterInstance>();
-  await Promise.all(
-    ids.map(async (id) => {
-      const inst = await getInstance(id);
-      if (inst) out.set(id, inst);
-    }),
-  );
-  return out;
+const HISTORY_KEEP = 6;
+
+function record(metadata: Record<string, unknown> | undefined): MonsterRecord | undefined {
+  const r = metadata?.[MONSTER_KEY] as MonsterRecord | undefined;
+  return r && typeof r === "object" && r.v === 2 && typeof r.m === "string" && typeof r.u === "string" ? r : undefined;
 }
 
-export async function allInstances(): Promise<MonsterInstance[]> {
-  return (await dmEntries<MonsterInstance>("inst:")).map(([, v]) => v);
+/** A token made a monster by an older version: only an id into that browser's storage. */
+export function readLegacyLink(metadata: Record<string, unknown> | undefined): { i: string } | undefined {
+  const r = metadata?.[MONSTER_KEY] as { i?: unknown; v?: unknown } | undefined;
+  return r && typeof r === "object" && r.v === undefined && typeof r.i === "string" ? { i: r.i } : undefined;
 }
 
-export async function saveInstance(inst: MonsterInstance): Promise<MonsterInstance> {
-  const saved = { ...inst, updatedAt: Date.now() };
-  await dmSet(key(inst.id), saved);
-  notifyDm("instances", inst.id);
-  return saved;
+export function isMonsterToken(item: Pick<Item, "metadata">): boolean {
+  return item.metadata?.[MONSTER_KEY] !== undefined;
 }
 
-export async function deleteInstance(id: string): Promise<void> {
-  await dmDel(key(id));
-  notifyDm("instances", id);
+function stringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
-/** Read, change and save one instance. */
-export async function updateInstance(id: string, change: (inst: MonsterInstance) => MonsterInstance | void): Promise<MonsterInstance | undefined> {
-  const inst = await getInstance(id);
-  if (!inst) return undefined;
-  const next = change(structuredClone(inst)) ?? inst;
-  return saveInstance(next);
+/** The conditions this extension keeps on a token (not Condition Markers' markers). */
+export function storedConditions(metadata: Record<string, unknown> | undefined): string[] {
+  return stringList(metadata?.[CONDITIONS_KEY]);
+}
+
+/** The monster on a token, or undefined if it isn't one (this version's kind). */
+export function readInstance(item: Pick<Item, "id" | "metadata" | "visible">): MonsterInstance | undefined {
+  const r = record(item.metadata);
+  if (!r) return undefined;
+  const b = readBubbleStats(item.metadata);
+  const maxHp = Math.max(1, Math.round(b.maxHp ?? r.max ?? 1));
+  return {
+    id: item.id,
+    uid: r.u,
+    monsterId: r.m,
+    monsterName: r.mn,
+    type: r.ty,
+    size: r.sz,
+    name: r.n,
+    number: r.no,
+    hp: Math.max(0, Math.round(b.hp ?? r.hp ?? maxHp)),
+    maxHp,
+    tempHp: Math.max(0, Math.round(b.tempHp ?? r.tmp ?? 0)),
+    ac: Math.round(b.ac ?? r.ac ?? 10),
+    conditions: storedConditions(item.metadata),
+    exhaustion: r.ex,
+    concentration: r.conc,
+    spent: r.sp,
+    legendaryUsed: r.lg,
+    legendaryResistanceUsed: r.lr,
+    notes: r.notes,
+    tokenId: item.id,
+    history: r.h,
+    visible: item.visible,
+    createdAt: r.c,
+    updatedAt: r.at ?? r.c,
+  };
+}
+
+/** A fresh id for a copy of a monster. */
+export function newUid(): string {
+  return randomId("m");
+}
+
+/** Which token a monster record was made on (to spot copies). */
+export function recordTokenId(metadata: Record<string, unknown> | undefined): string | undefined {
+  return record(metadata)?.t;
+}
+
+function toRecord(inst: MonsterInstance): MonsterRecord {
+  const r: MonsterRecord = {
+    v: 2,
+    u: inst.uid,
+    t: inst.id,
+    m: inst.monsterId,
+    mn: inst.monsterName,
+    n: inst.name,
+    hp: inst.hp,
+    max: inst.maxHp,
+    tmp: inst.tempHp,
+    ac: inst.ac,
+    c: inst.createdAt,
+    at: Date.now(),
+  };
+  if (inst.type) r.ty = inst.type;
+  if (inst.size) r.sz = inst.size;
+  if (inst.number !== undefined) r.no = inst.number;
+  if (inst.exhaustion) r.ex = inst.exhaustion;
+  if (inst.concentration) r.conc = inst.concentration;
+  if (inst.spent && Object.keys(inst.spent).length) r.sp = inst.spent;
+  if (inst.legendaryUsed) r.lg = inst.legendaryUsed;
+  if (inst.legendaryResistanceUsed) r.lr = inst.legendaryResistanceUsed;
+  if (inst.notes) r.notes = inst.notes.slice(0, 2000);
+  if (inst.history?.length) r.h = inst.history.slice(-HISTORY_KEEP);
+  return r;
+}
+
+/** Write a monster onto its token's metadata (an Owlbear draft). Conditions are left alone. */
+export function writeInstance(metadata: Record<string, unknown>, inst: MonsterInstance) {
+  metadata[MONSTER_KEY] = toRecord(inst);
+  writeBubbleStats(metadata, { hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp, ac: inst.ac, hide: true });
 }
 
 /** Roll hit dice like "7d10+21". */
@@ -95,12 +202,21 @@ export function rollHitDice(hitDice: string): number | undefined {
 
 export type HpMode = "average" | "roll";
 
+function randomId(prefix: string): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  const raw = c?.randomUUID ? c.randomUUID().replace(/-/g, "").slice(0, 16) : Math.random().toString(36).slice(2, 18);
+  return prefix + raw;
+}
+
+/** A new monster for a token (the token's id is filled in when it's known). */
 export function newInstance(monster: Monster, opts: { number?: number; hpMode?: HpMode; tokenId?: string } = {}): MonsterInstance {
   const rolled = opts.hpMode === "roll" && monster.hitDice ? rollHitDice(monster.hitDice) : undefined;
   const maxHp = rolled ?? monster.hp ?? averageOf(monster.hitDice) ?? 1;
   const now = Date.now();
+  const id = opts.tokenId ?? randomId("t");
   return {
-    id: newId("m"),
+    id,
+    uid: randomId("m"),
     monsterId: monster.id,
     monsterName: monster.name,
     type: monster.type,
@@ -112,14 +228,14 @@ export function newInstance(monster: Monster, opts: { number?: number; hpMode?: 
     tempHp: 0,
     ac: monster.ac,
     conditions: [],
-    tokenId: opts.tokenId,
+    tokenId: id,
     createdAt: now,
     updatedAt: now,
   };
 }
 
 /** The next free number for another copy of this monster (2 if one exists unnumbered). */
-export function nextNumber(monsterId: string, existing: MonsterInstance[]): number {
+export function nextNumber(monsterId: string, existing: Pick<MonsterInstance, "monsterId" | "number">[]): number {
   let max = 0;
   for (const inst of existing) if (inst.monsterId === monsterId) max = Math.max(max, inst.number ?? 1);
   return max + 1;
@@ -127,7 +243,7 @@ export function nextNumber(monsterId: string, existing: MonsterInstance[]): numb
 
 function remember(inst: MonsterInstance, label: string) {
   const history = [...(inst.history ?? []), { at: Date.now(), label, before: { hp: inst.hp, tempHp: inst.tempHp } }];
-  inst.history = history.slice(-10);
+  inst.history = history.slice(-HISTORY_KEEP);
 }
 
 export interface DamageResult {
