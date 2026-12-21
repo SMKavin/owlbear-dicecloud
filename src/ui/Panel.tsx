@@ -52,6 +52,8 @@ interface Drag {
 
 /** How long a pointer last seen in the margin can stay silent before it's taken to have left. */
 const LOST_MS = 800;
+/** ...and one last seen anywhere. */
+const STALE_MS = 3000;
 
 export function PanelFrame({ panel, title, actions, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const geom = useRef<PanelGeom>(savedGeom(panel) ?? { left: 100, top: 80, width: window.innerWidth, height: window.innerHeight });
@@ -118,9 +120,18 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   useEffect(() => {
     const timer = setInterval(() => {
       const d = drag.current;
-      if (d && d.outside && Date.now() - d.seen > LOST_MS) finish();
+      const quiet = d ? Date.now() - d.seen : 0;
+      if (d && ((d.outside && quiet > LOST_MS) || quiet > STALE_MS)) finish();
     }, 200);
-    return () => clearInterval(timer);
+    // A new press means the last drag's button came up where the panel didn't hear it
+    const onDown = () => {
+      if (drag.current) finish();
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
   });
 
   const onMove = (e: ReactPointerEvent<HTMLElement>) => {
