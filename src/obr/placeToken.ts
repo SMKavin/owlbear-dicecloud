@@ -21,6 +21,16 @@ export interface PlaceRequest {
 
 let active: { cancel: () => Promise<void> } | undefined;
 
+/**
+ * Where a token goes for a pointer position: an odd number of squares
+ * across (Medium, Huge) sits in the middle of a square, an even number
+ * (Large, Gargantuan) on the corner between squares.
+ */
+function snap(req: PlaceRequest, p: { x: number; y: number }) {
+  const even = Math.round(req.cells) % 2 === 0 && req.cells >= 2;
+  return OBR.scene.grid.snapPosition(p, 1, even, !even);
+}
+
 function build(req: PlaceRequest, position: { x: number; y: number }, id?: string): Image {
   const { width, height } = req.image;
   const b = buildImage({ ...req.image }, { dpi: Math.max(1, width / Math.max(0.5, req.cells)), offset: { x: width / 2, y: height / 2 } })
@@ -92,8 +102,7 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
       pending = event.pointerPosition;
       if (now - lastMove < 30) return;
       lastMove = now;
-      void OBR.scene.grid
-        .snapPosition(event.pointerPosition)
+      void snap(req, event.pointerPosition)
         .then((p) => {
           pending = p;
           return movePreview();
@@ -102,7 +111,7 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
     },
     async onToolClick(_ctx, event) {
       if (done) return false;
-      const position = await OBR.scene.grid.snapPosition(event.pointerPosition);
+      const position = await snap(req, event.pointerPosition);
       const token = build(req, position);
       token.metadata[LINK_KEY] = req.link;
       try {
@@ -125,7 +134,7 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
       if (!done) void cleanup();
     },
   });
-  // A see-through copy that follows the pointer
+  // A copy, only in this browser, that follows the pointer
   const preview = build(req, { x: 0, y: 0 }, PREVIEW);
   preview.visible = false;
   preview.disableHit = true;

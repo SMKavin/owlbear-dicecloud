@@ -138,3 +138,19 @@ export async function removeMarker(tokenId: string, condition: string): Promise<
   await OBR.scene.items.deleteItems(matching.map((i) => i.id));
   return true;
 }
+
+/**
+ * Show tokens to the players or hide them, with their Condition Markers.
+ * Condition Markers copies a token's visibility when it adds a marker, so a
+ * marker put on a hidden monster would otherwise stay hidden once the
+ * monster is revealed.
+ */
+export async function setTokensVisible(tokenIds: string[], visible: boolean): Promise<void> {
+  if (!tokenIds.length || !inOwlbear) return;
+  await whenReady();
+  const ids = new Set(tokenIds);
+  const markers = await OBR.scene.items.getItems((i) => !!i.attachedTo && ids.has(i.attachedTo) && isConditionMarker(i) && i.visible !== visible);
+  await OBR.scene.items.updateItems([...tokenIds, ...markers.map((m) => m.id)], (drafts) => {
+    for (const d of drafts) d.visible = visible;
+  });
+}

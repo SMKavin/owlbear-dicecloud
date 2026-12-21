@@ -477,8 +477,10 @@ export interface FightView {
   id: string;
   started: boolean;
   round: number;
-  /** Whose turn it is (as this viewer sees it). */
+  /** Whose turn it is, if this viewer can see them. */
   turn?: string;
+  /** Who acts next, among those this viewer sees. */
+  next?: string;
   rows: FightRow[];
   /** GM: combatants players can't see yet. */
   hiddenCount: number;
@@ -512,24 +514,10 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
   };
   const shown = gm ? order : order.filter(visibleToPlayers);
   const shownIds = new Set(shown.map((c) => c.id));
-  let turn: string | undefined;
-  let round = state.round;
+  // While someone players can't see acts, players see nobody's turn (not
+  // the last one they saw: that would tell its player "your turn")
   const at = state.started && state.turn ? order.findIndex((c) => c.id === state.turn) : -1;
-  for (let k = 0; at >= 0 && k < order.length; k++) {
-    let idx = at - k;
-    let r = state.round;
-    if (idx < 0) {
-      // Back into the last round
-      if (state.round <= 1) break;
-      idx += order.length;
-      r = state.round - 1;
-    }
-    if (shownIds.has(order[idx].id)) {
-      turn = order[idx].id;
-      round = r;
-      break;
-    }
-  }
+  const turn = at >= 0 && shownIds.has(order[at].id) ? order[at].id : undefined;
   const nameOf = (id: string | undefined) => (id ? state.combatants.find((c) => c.id === id)?.name : undefined);
   const rows = shown.map((c): FightRow => {
     const token = c.tokenId ? input.tokens.get(c.tokenId) : undefined;
@@ -580,11 +568,24 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
     if (gm && c.monsterId) row.monsterId = c.monsterId;
     return row;
   });
+  // Who acts next, among those this viewer sees
+  let next: string | undefined;
+  if (at >= 0) {
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (let k = 1; k <= order.length; k++) {
+      const r = byId.get(order[(at + k) % order.length].id);
+      if (r && !r.skip && !r.out) {
+        next = r.id;
+        break;
+      }
+    }
+  }
   return {
     id: state.id,
     started: state.started,
-    round: state.started ? round : 0,
+    round: state.started ? state.round : 0,
     turn,
+    next,
     rows,
     hiddenCount: gm ? order.filter((c) => !visibleToPlayers(c)).length : 0,
   };

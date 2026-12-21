@@ -308,25 +308,39 @@ describe("what players see", () => {
     expect(v.hiddenCount).toBe(2);
   });
 
-  it("keeps players' turn marker on the last revealed combatant while a hidden one acts", () => {
+  it("shows players nobody's turn while a hidden creature acts, and who's next", () => {
     const s = fight(c("Lurker", 25, { kind: "monster", tokenId: "l" }), c("Ann", 20, { tokenId: "a" }), c("Bob", 10, { tokenId: "b" }), c("Ghost", 5, { kind: "monster", tokenId: "g" }));
     const tokens = [token("l", { visible: false }), token("a"), token("b"), token("g", { visible: false })];
-    startCombat(s);
+    startCombat(s); // Lurker
     let v = viewOf(s, "PLAYER", tokens);
-    expect([v.turn, v.round]).toEqual([undefined, 1]);
+    expect([v.turn, v.round, v.next]).toEqual([undefined, 1, "ann"]);
     nextTurn(s); // Ann
-    nextTurn(s); // Bob
-    nextTurn(s); // Ghost
     v = viewOf(s, "PLAYER", tokens);
-    expect([v.turn, v.round]).toEqual(["bob", 1]);
+    expect([v.turn, v.round, v.next]).toEqual(["ann", 1, "bob"]);
+    nextTurn(s); // Bob
+    nextTurn(s); // Ghost: Bob's player isn't told it's still their turn
+    v = viewOf(s, "PLAYER", tokens);
+    expect([v.turn, v.round, v.next]).toEqual([undefined, 1, "ann"]);
+    expect(v.rows.some((r) => r.turn)).toBe(false);
     nextTurn(s); // Lurker, round 2
     v = viewOf(s, "PLAYER", tokens);
-    expect([v.turn, v.round]).toEqual(["bob", 1]);
+    expect([v.turn, v.round, v.next]).toEqual([undefined, 2, "ann"]);
     nextTurn(s); // Ann, round 2
     v = viewOf(s, "PLAYER", tokens);
-    expect([v.turn, v.round]).toEqual(["ann", 2]);
-    // The GM sees the real turn
-    expect(viewOf(s, "GM", tokens).turn).toBe("ann");
+    expect([v.turn, v.round, v.next]).toEqual(["ann", 2, "bob"]);
+    // The GM sees the real turn, and the hidden ones in what's next
+    nextTurn(s); // Bob
+    expect([viewOf(s, "GM", tokens).turn, viewOf(s, "GM", tokens).next]).toEqual(["bob", "ghost"]);
+  });
+
+  it("skips those who are skipped or out when saying who's next", () => {
+    const s = fight(c("Ann", 20, { tokenId: "a" }), c("Orc", 15, { kind: "monster", tokenId: "o" }), c("Bob", 10, { tokenId: "b" }));
+    const tokens = [token("a"), token("o", { monster: { hp: 0, max: 15, ac: 13 } }), token("b")];
+    startCombat(s);
+    expect(viewOf(s, "PLAYER", tokens).next).toBe("bob");
+    s.combatants.find((x) => x.id === "bob")!.skip = true;
+    // Only Ann is left to act: she's next after herself
+    expect(viewOf(s, "PLAYER", tokens).next).toBe("ann");
   });
 
   it("a revealed token shows up for players at once, and a monster at 0 HP is out", () => {

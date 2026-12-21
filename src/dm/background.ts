@@ -225,11 +225,11 @@ export function startDmBackground(): () => void {
       stopWatch();
     };
   };
-  // One tab at a time: another tab of this browser takes over when this one closes
+  // One tab per room at a time: another tab of this browser takes over when this one closes
   const locks = (globalThis.navigator as Navigator & { locks?: LockManager })?.locks;
   if (locks?.request) {
     void locks
-      .request("dicecloud-sheets-dm-runner", () => {
+      .request(`dicecloud-sheets-dm-runner:${OBR.room.id}`, () => {
         begin();
         return new Promise<void>((resolve) => {
           release = resolve;

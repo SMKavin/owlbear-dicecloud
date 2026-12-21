@@ -94,7 +94,8 @@ export function clampGeom(g: PanelGeom, screen: { width: number; height: number 
   return { left, top, width, height };
 }
 
-async function screenSize(): Promise<{ width: number; height: number }> {
+/** The size of Owlbear's window, to keep panels on it. */
+export async function screenSize(): Promise<{ width: number; height: number }> {
   try {
     const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
     if (width > 0 && height > 0) return { width, height };
@@ -124,7 +125,67 @@ function popover(key: PanelKey, g: PanelGeom) {
     transformOrigin: { horizontal: "LEFT" as const, vertical: "TOP" as const },
     disableClickAway: true,
     marginThreshold: 0,
+    // The panel draws its own background, so the popover can be bigger than
+    // it while it's dragged (see dragMargins) without showing
+    hidePaper: true,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Dragging. A panel only hears the pointer while it's over the panel's own
+// frame, and Owlbear moves the frame a moment after the pointer: so while a
+// panel is dragged, its frame is made bigger than it by a see-through margin
+// that keeps the pointer inside.
+// ---------------------------------------------------------------------------
+
+export interface Margins {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+export const DRAG_MARGIN = 140;
+
+/** The see-through room around a dragged panel, as far as the screen allows. */
+export function dragMargins(g: PanelGeom, screen: { width: number; height: number }, mode: "move" | "size"): Margins {
+  const room = {
+    l: Math.max(0, g.left),
+    t: Math.max(0, g.top),
+    r: Math.max(0, screen.width - g.left - g.width),
+    b: Math.max(0, screen.height - g.top - g.height),
+  };
+  const m = (k: keyof Margins) => Math.floor(Math.min(DRAG_MARGIN, room[k]));
+  // Resizing pulls the bottom-right corner only
+  return mode === "size" ? { l: 0, t: 0, r: m("r"), b: m("b") } : { l: m("l"), t: m("t"), r: m("r"), b: m("b") };
+}
+
+/** The frame around a panel with margins. */
+export function frameAround(g: PanelGeom, m: Margins): PanelGeom {
+  return { left: g.left - m.l, top: g.top - m.t, width: g.width + m.l + m.r, height: g.height + m.t + m.b };
+}
+
+/** Where a panel being moved can go while its frame stays on the screen. */
+export function clampMove(g: PanelGeom, m: Margins, screen: { width: number; height: number }): PanelGeom {
+  return {
+    ...g,
+    left: Math.round(Math.max(m.l, Math.min(g.left, screen.width - g.width - m.r))),
+    top: Math.round(Math.max(m.t, Math.min(g.top, screen.height - g.height - m.b))),
+  };
+}
+
+/** The size a panel being resized can take, staying on the screen. */
+export function clampSize(g: PanelGeom, screen: { width: number; height: number }): PanelGeom {
+  return {
+    ...g,
+    width: Math.round(Math.max(MIN_WIDTH, Math.min(g.width, screen.width - g.left))),
+    height: Math.round(Math.max(MIN_HEIGHT, Math.min(g.height, screen.height - g.top))),
+  };
+}
+
+/** Put a panel's frame exactly here (moving it in place). */
+export async function placePanel(key: PanelKey, frame: PanelGeom): Promise<void> {
+  await OBR.popover.open(popover(key, frame));
 }
 
 /** Pop a page out over the map (or bring it back where it was). */
@@ -139,19 +200,6 @@ export async function openPanel(key: PanelKey): Promise<void> {
   await OBR.popover.open(popover(key, g));
   saveGeom(key, g);
   setOpen(key, true);
-}
-
-/** Move a panel (Owlbear moves the open popover without reloading it). */
-export async function movePanel(key: PanelKey, g: PanelGeom): Promise<PanelGeom> {
-  const screen = await screenSize();
-  const next = clampGeom(g, screen);
-  await OBR.popover.open(popover(key, next));
-  return next;
-}
-
-export async function resizePanel(key: PanelKey, width: number, height: number): Promise<void> {
-  const id = panelId(key);
-  await Promise.all([OBR.popover.setWidth(id, Math.round(width)), OBR.popover.setHeight(id, Math.round(height))]);
 }
 
 export async function closePanel(key: PanelKey): Promise<void> {

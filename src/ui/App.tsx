@@ -10,7 +10,7 @@ import { SettingsView } from "./views/SettingsView";
 import { LinkView } from "./views/LinkView";
 import { LogTab } from "./views/LogTab";
 import { PartyView } from "./views/PartyView";
-import { MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
+import { LastRollCard, MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
 import { TokenImageView } from "./TokenImage";
 import { Probe, ProbePop } from "./Probe";
 import { Icon } from "./Icon";
@@ -26,7 +26,7 @@ import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { PanelFrame } from "./Panel";
 import { PANEL_TITLES, openPanel } from "./panels";
-import { useFight } from "./dm/hooks";
+import { useFight, useInstance } from "./dm/hooks";
 import type { CharacterStore } from "../sheet/store";
 
 const params = new URLSearchParams(window.location.search);
@@ -236,6 +236,7 @@ function PanelView({ panel }: { panel: string }) {
   const store = useCharacterStore(kind === "sheet" || kind === "log" ? activeId : undefined, true);
   useVitalsSync(kind === "sheet" ? store : undefined);
   const fight = useFight();
+  const monster = useInstance(kind === "monster" ? arg : undefined);
   let title: ReactNode = PANEL_TITLES[kind] ?? "Panel";
   let body: ReactNode;
   // Wait for the player's role before showing GM pages
@@ -247,7 +248,15 @@ function PanelView({ panel }: { panel: string }) {
   else if (kind === "encounters" && isGM) body = <Encounters />;
   else if (kind === "monsters" && isGM) body = <MonsterLibrary />;
   else if (kind === "party" && isGM) body = <PartyView />;
-  else if (kind === "monster" && isGM && arg) body = <InstanceSheet id={arg} />;
+  else if (kind === "monster" && isGM && arg) {
+    title = monster?.name ?? "Monster";
+    body = (
+      <>
+        <InstanceSheet id={arg} />
+        <LastRollCard />
+      </>
+    );
+  }
   else if (kind === "sheet") body = store ? <SheetView store={store} mode="popover" /> : <p className="hint">Open a character in the extension first.</p>;
   else body = <p className="hint">Only the GM can open this.</p>;
   return (

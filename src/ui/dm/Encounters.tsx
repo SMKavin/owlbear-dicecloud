@@ -534,7 +534,7 @@ export function Encounters() {
           </form>
         ) : (
           <>
-            Difficulty for a party of {levels.length ? `levels ${levels.join(", ")}` : "unknown levels"}
+            Difficulty for {levels.length === 1 ? `one level-${levels[0]} character` : levels.length ? `a party of levels ${levels.join(", ")}` : "a party of unknown levels"}
             {fromParty && levels.length ? " (from the players' sheets)" : ""}.{" "}
             <button
               type="button"

@@ -1,7 +1,7 @@
 /**
  * Reading and saving monsters on their tokens in the open scene.
  */
-import OBR from "@owlbear-rodeo/sdk";
+import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { MONSTER_KEY, MonsterInstance, isMonsterToken, readInstance, writeInstance } from "./instances";
 import { writeBubbleStats } from "../obr/bubbles";
 import { inOwlbear, whenReady } from "../obr/env";
@@ -53,18 +53,25 @@ export async function saveInstance(inst: MonsterInstance): Promise<MonsterInstan
  * Read, change and save one monster in one step, on the token's current
  * state (so two quick changes don't undo each other). `change` must not wait.
  */
+/**
+ * Change the monster on a token, as Owlbear's updateItems gives it: a draft
+ * (a proxy), which structuredClone can't copy.
+ */
+export function changeInstanceOn(d: Item, change: (inst: MonsterInstance) => MonsterInstance | void): MonsterInstance | undefined {
+  const read = readInstance(d);
+  if (!read) return undefined;
+  const current = JSON.parse(JSON.stringify(read)) as MonsterInstance;
+  const next = change(current) ?? current;
+  next.updatedAt = Date.now();
+  writeInstance(d.metadata, next);
+  return next;
+}
+
 export async function updateInstance(id: string, change: (inst: MonsterInstance) => MonsterInstance | void): Promise<MonsterInstance | undefined> {
   if (!(await sceneReady())) return undefined;
   let result: MonsterInstance | undefined;
   await OBR.scene.items.updateItems([id], (drafts) => {
-    for (const d of drafts) {
-      const current = readInstance(d);
-      if (!current) continue;
-      const next = change(structuredClone(current)) ?? current;
-      next.updatedAt = Date.now();
-      writeInstance(d.metadata, next);
-      result = next;
-    }
+    for (const d of drafts) result = changeInstanceOn(d, change) ?? result;
   });
   return result;
 }

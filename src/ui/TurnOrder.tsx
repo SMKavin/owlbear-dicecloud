@@ -106,12 +106,7 @@ function PlayerRow({ row, me }: { row: FightRow; me?: string }) {
 
 /** Who acts after the current turn, among those this viewer sees. */
 export function nextUp(view: FightView): FightRow | undefined {
-  const i = view.rows.findIndex((r) => r.turn);
-  for (let k = 1; i >= 0 && k <= view.rows.length; k++) {
-    const r = view.rows[(i + k) % view.rows.length];
-    if (!r.skip && !r.out) return r;
-  }
-  return undefined;
+  return view.next ? view.rows.find((r) => r.id === view.next) : undefined;
 }
 
 export function FightHeadline({ view, me }: { view: FightView; me?: string }): ReactNode {

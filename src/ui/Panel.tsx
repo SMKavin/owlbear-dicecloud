@@ -3,38 +3,65 @@
  * and a corner to resize it from. The page inside is any of the
  * extension's pages.
  */
-import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef } from "react";
-import { MIN_HEIGHT, MIN_WIDTH, PanelGeom, PanelKey, closePanel, movePanel, resizePanel, saveGeom, savedGeom } from "./panels";
+import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { Margins, PanelGeom, PanelKey, clampGeom, clampMove, clampSize, closePanel, dragMargins, frameAround, placePanel, saveGeom, savedGeom, screenSize } from "./panels";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
 
-/** Send the latest wanted value, one call at a time. */
-function useLatest<T>(send: (value: T) => Promise<unknown>) {
-  const state = useRef<{ busy: boolean; next?: T }>({ busy: false });
-  return (value: T) => {
-    const s = state.current;
-    s.next = value;
-    if (s.busy) return;
-    const pump = async () => {
-      s.busy = true;
-      while (s.next !== undefined) {
-        const v = s.next;
-        s.next = undefined;
-        await send(v).catch(() => undefined);
-      }
-      s.busy = false;
-    };
-    void pump();
-  };
+/**
+ * Move the panel's frame, one call at a time: a newer place replaces one
+ * that hasn't been sent yet. Resolves once Owlbear has the place asked for
+ * (or a newer one).
+ */
+function useFrameMover(panel: PanelKey) {
+  const state = useRef<{ busy: boolean; next?: { g: PanelGeom; done: (() => void)[] } }>({ busy: false });
+  return (g: PanelGeom): Promise<void> =>
+    new Promise((resolve) => {
+      const s = state.current;
+      if (s.next) {
+        s.next.g = g;
+        s.next.done.push(resolve);
+      } else s.next = { g, done: [resolve] };
+      if (s.busy) return;
+      void (async () => {
+        s.busy = true;
+        while (s.next) {
+          const job = s.next;
+          s.next = undefined;
+          await placePanel(panel, job.g).catch(() => undefined);
+          for (const d of job.done) d();
+        }
+        s.busy = false;
+      })();
+    });
+}
+
+interface Drag {
+  mode: "move" | "size";
+  x: number;
+  y: number;
+  /** The panel (not its frame) when the drag began, and now. */
+  start: PanelGeom;
+  now: PanelGeom;
+  /** The see-through margin around the panel while it's moved (fixed for the drag). */
+  margins: Margins;
 }
 
 export function PanelFrame({ panel, title, actions, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const geom = useRef<PanelGeom>(savedGeom(panel) ?? { left: 100, top: 80, width: window.innerWidth, height: window.innerHeight });
-  const drag = useRef<{ x: number; y: number; start: PanelGeom; mode: "move" | "size" } | null>(null);
-  const move = useLatest<PanelGeom>(async (g) => {
-    geom.current = await movePanel(panel, g);
-  });
-  const size = useLatest<{ width: number; height: number }>((s) => resizePanel(panel, s.width, s.height));
+  const drag = useRef<Drag | null>(null);
+  const screen = useRef({ width: 1920, height: 1080 });
+  /** While dragged: where the panel sits inside its bigger frame. */
+  const [inFrame, setInFrame] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
+  const place = useFrameMover(panel);
+
+  useEffect(() => {
+    if (!inOwlbear) return;
+    const look = () => void screenSize().then((s) => (screen.current = s));
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
 
   // The page size is the panel's size: keep the saved size in step
   useEffect(() => {
@@ -47,43 +74,71 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   }, []);
 
   const begin = (mode: "move" | "size") => (e: ReactPointerEvent<HTMLElement>) => {
-    if (!inOwlbear || e.button !== 0) return;
+    if (!inOwlbear || e.button !== 0 || drag.current) return;
     if (mode === "move" && (e.target as HTMLElement).closest("button, input, select, a")) return;
     e.preventDefault();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { x: e.screenX, y: e.screenY, start: { ...geom.current, width: window.innerWidth, height: window.innerHeight }, mode };
-    document.body.classList.add(mode === "move" ? "panel-moving" : "panel-sizing");
-  };
-  const onMove = (e: ReactPointerEvent<HTMLElement>) => {
-    const d = drag.current;
-    if (!d) return;
-    const dx = e.screenX - d.x;
-    const dy = e.screenY - d.y;
-    if (d.mode === "move") move({ ...d.start, left: d.start.left + dx, top: d.start.top + dy });
-    else {
-      const width = Math.max(MIN_WIDTH, d.start.width + dx);
-      const height = Math.max(MIN_HEIGHT, d.start.height + dy);
-      geom.current = { ...geom.current, width, height };
-      size({ width, height });
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      /* the pointer went away */
     }
+    const start = { ...geom.current, width: window.innerWidth, height: window.innerHeight };
+    const margins = dragMargins(start, screen.current, mode);
+    drag.current = { mode, x: e.screenX, y: e.screenY, start, now: start, margins };
+    document.body.classList.add(mode === "move" ? "panel-moving" : "panel-sizing");
+    // Grow the frame, then sit the panel inside it where it was on the screen
+    void place(frameAround(start, margins)).then(() => {
+      if (drag.current) setInFrame({ left: margins.l, top: margins.t, width: start.width, height: start.height });
+    });
   };
-  const end = (e: ReactPointerEvent<HTMLElement>) => {
+
+  const finish = () => {
     const d = drag.current;
     if (!d) return;
     drag.current = null;
     document.body.classList.remove("panel-moving", "panel-sizing");
+    // Where it was dragged to, now without margins (they kept it off the edges)
+    const end = clampGeom(d.now, screen.current);
+    geom.current = end;
+    void place(end).then(() => {
+      setInFrame(null);
+      saveGeom(panel, end);
+    });
+  };
+
+  const onMove = (e: ReactPointerEvent<HTMLElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    // The button came up outside: the drag is over
+    if (e.buttons === 0) return finish();
+    const dx = e.screenX - d.x;
+    const dy = e.screenY - d.y;
+    if (d.mode === "move") {
+      const target = { ...d.start, left: d.start.left + dx, top: d.start.top + dy };
+      d.now = target;
+      void place(frameAround(clampMove(target, d.margins, screen.current), d.margins));
+    } else {
+      const size = clampSize({ ...d.start, width: d.start.width + dx, height: d.start.height + dy }, screen.current);
+      d.now = size;
+      // The panel takes its new size at once; its frame, a little bigger, follows
+      const m = dragMargins(size, screen.current, "size");
+      setInFrame({ left: 0, top: 0, width: size.width, height: size.height });
+      void place(frameAround(size, m));
+    }
+  };
+  const end = (e: ReactPointerEvent<HTMLElement>) => {
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {
       /* already released */
     }
-    // Remember it once it has settled
-    setTimeout(() => saveGeom(panel, geom.current), 300);
+    finish();
   };
 
+  const style = inFrame ? { position: "absolute" as const, left: inFrame.left, top: inFrame.top, width: inFrame.width, height: inFrame.height } : undefined;
   return (
-    <div className="panel">
-      <header className="panel-bar" onPointerDown={begin("move")} onPointerMove={onMove} onPointerUp={end} onPointerCancel={end} title="Drag to move">
+    <div className="panel" style={style}>
+      <header className="panel-bar" onPointerDown={begin("move")} onPointerMove={onMove} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={finish} title="Drag to move">
         <span className="panel-grip" aria-hidden>
           ⋮⋮
         </span>
@@ -97,7 +152,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       </header>
       <div className="panel-body">{children}</div>
       {inOwlbear ? (
-        <div className="panel-resize" onPointerDown={begin("size")} onPointerMove={onMove} onPointerUp={end} onPointerCancel={end} title="Drag to resize" aria-hidden />
+        <div className="panel-resize" onPointerDown={begin("size")} onPointerMove={onMove} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={finish} title="Drag to resize" aria-hidden />
       ) : null}
     </div>
   );

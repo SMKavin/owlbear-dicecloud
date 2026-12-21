@@ -124,3 +124,23 @@ describe("encounter difficulty (2014 rules)", () => {
     expect(levelFromSummary("Elf")).toBeUndefined();
   });
 });
+
+describe("changing a monster on its token", () => {
+  it("works on Owlbear's drafts (proxies), keeping the rest of the token", async () => {
+    const { produce } = await import("immer");
+    const { changeInstanceOn } = await import("../src/dm/instanceStore");
+    const token = tok("g1", "e1", { hp: 7 });
+    (token.metadata[MONSTER_KEY] as Record<string, unknown>).sp = { "Nimble Escape": 1 };
+    const next = produce(token, (d) => {
+      changeInstanceOn(d as Item, (inst) => {
+        inst.concentration = "Hold Person";
+        inst.spent["Nimble Escape"] = 2;
+      });
+    });
+    const rec = next.metadata[MONSTER_KEY] as Record<string, unknown>;
+    expect([rec.conc, (rec.sp as Record<string, number>)["Nimble Escape"], rec.n]).toEqual(["Hold Person", 2, "g1"]);
+    // The original wasn't touched
+    expect((token.metadata[MONSTER_KEY] as Record<string, unknown>).conc).toBeUndefined();
+    expect(next.metadata[ENCOUNTER_KEY]).toBe("e1");
+  });
+});

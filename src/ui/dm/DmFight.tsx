@@ -5,6 +5,7 @@
  * own screens as soon as anything changes here.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { setTokensVisible } from "../../obr/conditionMarkers";
 import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear } from "../../obr/env";
 import { CombatState, Effect, FightRow, FightView, effectTimeLeft, findCombatant } from "../../dm/combat";
@@ -41,6 +42,7 @@ import { useDmSettings, useEncounters, useFight, useFightLog, useScene, useSelec
 import { EffectDialog, NewEffect } from "./EffectDialog";
 import { InstanceSheet } from "./CombatSheet";
 import { Chips, HpText, TokenPicture, nextUp } from "../TurnOrder";
+import { LastRollCard } from "./TokenPopovers";
 import { ConditionPicker } from "./ConditionPicker";
 import { HEALTH_LABEL } from "../../dm/instances";
 import { ROLL_SHARE_LABEL, RollShare, cardSharing } from "../../dm/tokens";
@@ -71,7 +73,13 @@ async function focusToken(tokenId: string | undefined) {
     if (tl.x < 0 || tl.y < 0 || br.x > vw || br.y > vh) {
       const pos = await OBR.viewport.getPosition();
       const center = await OBR.viewport.transformPoint(bounds.center);
-      await OBR.viewport.animateTo({ position: { x: pos.x + vw / 2 - center.x, y: pos.y + vh / 2 - center.y }, scale });
+      await OBR.viewport.animateTo({
+        position: {
+          x: pos.x + vw / 2 - center.x,
+          y: pos.y + vh / 2 - center.y,
+        },
+        scale,
+      });
     }
   } catch {
     /* no scene */
@@ -175,12 +183,13 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
   const pct = hpPct(row);
   const revealToken = (visible: boolean) => {
     if (!row.tokenId) return;
-    void act.run(async () => {
-      await OBR.scene.items.updateItems([row.tokenId!], (drafts) => {
-        for (const d of drafts) d.visible = visible;
-      });
-      return undefined;
-    }, visible ? `${row.name} is shown to players.` : `${row.name} is hidden from players.`);
+    void act.run(
+      async () => {
+        await setTokensVisible([row.tokenId!], visible);
+        return undefined;
+      },
+      visible ? `${row.name} is shown to players.` : `${row.name} is hidden from players.`,
+    );
   };
   const openSheet = () => {
     if (row.kind === "monster") onExpand();
@@ -198,7 +207,10 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
     }
   };
   return (
-    <li className={`fr dm ${row.turn ? "turn" : ""} ${row.out ? "out" : ""} ${row.hidden ? "hidden" : ""} ${row.skip ? "skipped" : ""} ${expanded ? "expanded" : ""}`} aria-current={row.turn ? "step" : undefined}>
+    <li
+      className={`fr dm ${row.turn ? "turn" : ""} ${row.out ? "out" : ""} ${row.hidden ? "hidden" : ""} ${row.skip ? "skipped" : ""} ${expanded ? "expanded" : ""}`}
+      aria-current={row.turn ? "step" : undefined}
+    >
       <div className="fr-top">
         <span className="fr-marker" aria-hidden>
           {row.turn ? "▶" : ""}
@@ -226,7 +238,12 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
                 aria-label="Name"
               />
             ) : (
-              <button type="button" className="fr-name" onClick={row.kind === "monster" ? onExpand : () => void focusToken(row.tokenId)} title={row.kind === "monster" ? "Show its actions" : "Select on the map"}>
+              <button
+                type="button"
+                className="fr-name"
+                onClick={row.kind === "monster" ? onExpand : () => void focusToken(row.tokenId)}
+                title={row.kind === "monster" ? "Show its actions" : "Select on the map"}
+              >
                 {row.name}
               </button>
             )}
@@ -322,12 +339,7 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
               onEffect={(id) => act.openEffectInfo(id)}
               onConcentration={() => act.openConcentration(row)}
             />
-            <ConditionPicker
-              have={row.conditions}
-              label="+"
-              className="fr-add-condition"
-              onPick={(c) => void act.run(() => toggleCondition(row.id, c, true))}
-            />
+            <ConditionPicker have={row.conditions} label="+" className="fr-add-condition" onPick={(c) => void act.run(() => toggleCondition(row.id, c, true))} />
           </div>
         </div>
       </div>
@@ -379,7 +391,13 @@ function EffectInfo({ effect, state, selected, onClose, act }: { effect: Effect;
           {effect.conditions.length ? <p className="small">Gives: {effect.conditions.join(", ")}</p> : null}
           <div className="ed-targets">
             {state.combatants.map((c) => (
-              <button key={c.id} type="button" className={`chip ${targets.includes(c.id) ? "on" : ""}`} aria-pressed={targets.includes(c.id)} onClick={() => setTargets((t) => (t.includes(c.id) ? t.filter((x) => x !== c.id) : [...t, c.id]))}>
+              <button
+                key={c.id}
+                type="button"
+                className={`chip ${targets.includes(c.id) ? "on" : ""}`}
+                aria-pressed={targets.includes(c.id)}
+                onClick={() => setTargets((t) => (t.includes(c.id) ? t.filter((x) => x !== c.id) : [...t, c.id]))}
+              >
                 {c.name}
               </button>
             ))}
@@ -503,7 +521,14 @@ function RollBox() {
         e.preventDefault();
         const f = formula.trim();
         if (!f) return;
-        const card = formulaCard({ inst: { id: "dm", name: "DM" }, player: app.player, ...cardSharing(settings.rollVisibility) }, f);
+        const card = formulaCard(
+          {
+            inst: { id: "dm", name: "DM" },
+            player: app.player,
+            ...cardSharing(settings.rollVisibility),
+          },
+          f,
+        );
         if (!card) {
           app.showToast(`Couldn't roll “${f}”. Try something like 2d6 + 3 or 1d20.`, "error");
           return;
@@ -515,7 +540,17 @@ function RollBox() {
     >
       <Icon name="d20" size={16} />
       <input value={formula} onChange={(e) => setFormula(e.target.value)} placeholder="Roll: 1d20+5, 8d6…" aria-label="Roll dice" />
-      <select value={settings.rollVisibility} onChange={(e) => saveSettings({ ...settings, rollVisibility: e.target.value as RollShare })} aria-label="Who sees your rolls" title="Who sees your rolls (monsters, initiative, custom rolls), and how much of them">
+      <select
+        value={settings.rollVisibility}
+        onChange={(e) =>
+          saveSettings({
+            ...settings,
+            rollVisibility: e.target.value as RollShare,
+          })
+        }
+        aria-label="Who sees your rolls"
+        title="Who sees your rolls (monsters, initiative, custom rolls), and how much of them"
+      >
         {(Object.keys(ROLL_SHARE_LABEL) as RollShare[]).map((k) => (
           <option key={k} value={k}>
             {ROLL_SHARE_LABEL[k]}
@@ -544,8 +579,21 @@ function AddBar({ state, compact, act }: { state?: CombatState; compact?: boolea
   };
   return (
     <div className={`fight-add ${compact ? "compact" : ""}`}>
-      <button type="button" disabled={!selectedTokens.length} onClick={() => void act.run(() => addTokens(selectedTokens.map((t) => t.id), { roll: true }))} title="Add the tokens selected on the map (their initiative is rolled)">
-        <Icon name="plus" size={14} /> Selected{selectedTokens.length ? ` (${selectedTokens.length})` : ""}
+      <button
+        type="button"
+        disabled={!selectedTokens.length}
+        onClick={() =>
+          void act.run(() =>
+            addTokens(
+              selectedTokens.map((t) => t.id),
+              { roll: true },
+            ),
+          )
+        }
+        title="Add the tokens selected on the map (their initiative is rolled)"
+      >
+        <Icon name="plus" size={14} /> Selected
+        {selectedTokens.length ? ` (${selectedTokens.length})` : ""}
       </button>
       <button type="button" onClick={() => void act.run(addParty)} title="Every character token on the map">
         <Icon name="public" size={14} /> Party
@@ -557,11 +605,14 @@ function AddBar({ state, compact, act }: { state?: CombatState; compact?: boolea
             const id = e.target.value;
             if (!id) return;
             const enc = waiting.find((x) => x.enc.id === id);
-            void act.run(async () => {
-              const n = await encounterToFight(id);
-              if (!n) throw new Error("Its tokens are already in the fight.");
-              return undefined;
-            }, `${enc?.enc.name ?? "The encounter"} joined the fight.${enc && enc.hidden ? " It's still hidden from players: reveal it when they see it." : ""}`);
+            void act.run(
+              async () => {
+                const n = await encounterToFight(id);
+                if (!n) throw new Error("Its tokens are already in the fight.");
+                return undefined;
+              },
+              `${enc?.enc.name ?? "The encounter"} joined the fight.${enc && enc.hidden ? " It's still hidden from players: reveal it when they see it." : ""}`,
+            );
           }}
           aria-label="Add an encounter"
         >
@@ -607,7 +658,11 @@ export function DmFight({ compact }: { compact?: boolean }) {
   const { state, view, ready, loaded } = useFight("GM");
   const selection = useSelection();
   const [expanded, setExpanded] = useState<string>();
-  const [effectDialog, setEffectDialog] = useState<{ targets?: string[]; source?: string; name?: string }>();
+  const [effectDialog, setEffectDialog] = useState<{
+    targets?: string[];
+    source?: string;
+    name?: string;
+  }>();
   const [effectInfo, setEffectInfo] = useState<string>();
   const [concRow, setConcRow] = useState<FightRow>();
   const [notices, setNotices] = useState<string[]>([]);
@@ -638,7 +693,12 @@ export function DmFight({ compact }: { compact?: boolean }) {
   const selectedCombatants = useMemo(() => (state ? state.combatants.filter((c) => c.tokenId && selection.includes(c.tokenId)).map((c) => c.id) : []), [state, selection]);
   const act: RowActions = {
     run,
-    openEffect: (o) => setEffectDialog({ targets: o.targets ?? (o.source ? [] : selectedCombatants), source: o.source, name: o.name }),
+    openEffect: (o) =>
+      setEffectDialog({
+        targets: o.targets ?? (o.source ? [] : selectedCombatants),
+        source: o.source,
+        name: o.name,
+      }),
     openEffectInfo: (id) => setEffectInfo(id),
     openConcentration: (row) => setConcRow(row),
   };
@@ -652,7 +712,10 @@ export function DmFight({ compact }: { compact?: boolean }) {
     void run(async () => {
       const before = await endCombat();
       if (before) {
-        app.showToast("The fight is over.", "info", { label: "Undo", run: () => void restoreCombat(before) });
+        app.showToast("The fight is over.", "info", {
+          label: "Undo",
+          run: () => void restoreCombat(before),
+        });
       }
       return undefined;
     });
@@ -686,7 +749,9 @@ export function DmFight({ compact }: { compact?: boolean }) {
       {!state || !view ? (
         <div className="fight-empty">
           <p className="lead">No fight on this scene.</p>
-          <p className="hint">Add who's fighting below: the tokens you've selected, the whole party, or an encounter you've set up. Monsters' initiative is rolled for you; players roll theirs from their sheets.</p>
+          <p className="hint">
+            Add who's fighting below: the tokens you've selected, the whole party, or an encounter you've set up. Monsters' initiative is rolled for you; players roll theirs from their sheets.
+          </p>
           <AddBar act={act} compact={compact} />
         </div>
       ) : (
@@ -705,7 +770,8 @@ export function DmFight({ compact }: { compact?: boolean }) {
                 <>
                   <span className="fight-round">Not started</span>
                   <span className="fight-turn muted small">
-                    {view.rows.length} in the order{view.hiddenCount ? ` · ${view.hiddenCount} hidden from players` : ""}
+                    {view.rows.length} in the order
+                    {view.hiddenCount ? ` · ${view.hiddenCount} hidden from players` : ""}
                   </span>
                 </>
               )}
@@ -720,7 +786,13 @@ export function DmFight({ compact }: { compact?: boolean }) {
                   Roll initiative ({missingInit})
                 </button>
               ) : null}
-              <button type="button" className="primary fight-next" onClick={next} disabled={busy || !view.rows.length} title={view.started ? "Next turn (N)" : "Start the fight at the top of the order"}>
+              <button
+                type="button"
+                className="primary fight-next"
+                onClick={next}
+                disabled={busy || !view.rows.length}
+                title={view.started ? "Next turn (N)" : "Start the fight at the top of the order"}
+              >
                 {view.started ? "Next turn" : "Start fight"} <Icon name="next" size={16} />
               </button>
               <Menu label={<Icon name="more" size={18} />} align="right">
@@ -804,9 +876,13 @@ export function DmFight({ compact }: { compact?: boolean }) {
         </>
       )}
       <RollBox />
+      <LastRollCard />
       {effectDialog && state ? (
         <EffectDialog
-          combatants={state.combatants.map((c) => ({ ...c, concentration: view?.rows.find((r) => r.id === c.id)?.concentration }))}
+          combatants={state.combatants.map((c) => ({
+            ...c,
+            concentration: view?.rows.find((r) => r.id === c.id)?.concentration,
+          }))}
           targets={effectDialog.targets ?? []}
           source={effectDialog.source}
           name={effectDialog.name}
@@ -824,9 +900,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
         </div>
       ) : null}
       {info && state ? <EffectInfo effect={info} state={state} selected={selectedCombatants} onClose={() => setEffectInfo(undefined)} act={act} /> : null}
-      {concRow && state ? (
-        <ConcentrationInfo row={concRow} effects={state.effects.filter((e) => e.concentration && e.source === concRow.id)} onClose={() => setConcRow(undefined)} act={act} />
-      ) : null}
+      {concRow && state ? <ConcentrationInfo row={concRow} effects={state.effects.filter((e) => e.concentration && e.source === concRow.id)} onClose={() => setConcRow(undefined)} act={act} /> : null}
     </div>
   );
 }
@@ -835,6 +909,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
 function RevealAll({ view }: { view: FightView }) {
   const app = useApp();
   const { encounters } = useEncounters();
+  const [settings] = useDmSettings();
   const hidden = view.rows.filter((r) => r.hidden && r.tokenId && !r.missing);
   if (!hidden.length) return null;
   // Group by encounter, so "Reveal the goblins" is one click
@@ -851,7 +926,7 @@ function RevealAll({ view }: { view: FightView }) {
           type="button"
           className="primary small"
           onClick={() =>
-            void revealEncounter(groups[0].enc.id, true)
+            void revealEncounter(groups[0].enc.id, true, { location: settings.revealLocation })
               .then(() => app.showToast(`${groups[0].enc.name} revealed.`))
               .catch((err) => app.showToast(String(err), "error"))
           }
@@ -863,13 +938,10 @@ function RevealAll({ view }: { view: FightView }) {
         type="button"
         className={groups.length === 1 ? "small" : "primary small"}
         onClick={() =>
-          void OBR.scene.items
-            .updateItems(
-              hidden.map((r) => r.tokenId!),
-              (drafts) => {
-                for (const d of drafts) d.visible = true;
-              },
-            )
+          void setTokensVisible(
+            hidden.map((r) => r.tokenId!),
+            true,
+          )
             .then(() => app.showToast("Revealed."))
             .catch((err) => app.showToast(String(err), "error"))
         }

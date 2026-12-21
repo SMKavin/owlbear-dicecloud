@@ -2723,7 +2723,10 @@ button.add-chip:hover {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  box-sizing: border-box;
+  /* Owlbear's own paper is hidden (it would show around a panel being dragged) */
   background: var(--paper);
+  border: 1px solid var(--line);
   border-radius: 10px;
   overflow: hidden;
   position: relative;

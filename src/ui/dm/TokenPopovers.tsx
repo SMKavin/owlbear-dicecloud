@@ -71,8 +71,18 @@ export function MonsterLinkView({ itemId }: { itemId: string }) {
 }
 
 /** A monster token's combat sheet in its own popover. */
-export function MonsterSheetView({ tokenId }: { tokenId: string }) {
+/** The DM's last roll, docked at the bottom of the page it was rolled on. */
+export function LastRollCard() {
   const app = useApp();
+  if (!app.lastCard) return null;
+  return (
+    <DockedCard>
+      <RollCardView card={app.lastCard} compact onClose={app.dismissCard} onApply={gmApplyHandler(app)} />
+    </DockedCard>
+  );
+}
+
+export function MonsterSheetView({ tokenId }: { tokenId: string }) {
   const close = () => (inOwlbear ? void OBR.popover.close(pluginId("monster-sheet")) : window.close());
   return (
     <GmOnly>
@@ -81,11 +91,7 @@ export function MonsterSheetView({ tokenId }: { tokenId: string }) {
           <IconButton icon="close" label="Close" onClick={close} />
         </div>
         <InstanceSheet id={tokenId} />
-        {app.lastCard ? (
-          <DockedCard>
-            <RollCardView card={app.lastCard} compact onClose={app.dismissCard} onApply={gmApplyHandler(app)} />
-          </DockedCard>
-        ) : null}
+        <LastRollCard />
       </div>
     </GmOnly>
   );

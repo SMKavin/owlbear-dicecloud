@@ -2,6 +2,7 @@
  * Encounters on the open scene: making them from tokens on the map,
  * revealing them, putting them in the fight. See encounterModel.ts.
  */
+import { setTokensVisible } from "../obr/conditionMarkers";
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
 import { ENCOUNTERS_KEY, ENCOUNTER_KEY } from "../obr/ids";
@@ -41,7 +42,9 @@ async function changeList<T>(fn: (list: Encounter[]) => T): Promise<T> {
     if (!(await sceneReady())) throw new Error("Open a scene first.");
     const list = readEncounters(await OBR.scene.getMetadata());
     const result = fn(list);
-    await OBR.scene.setMetadata({ [ENCOUNTERS_KEY]: list.length ? encountersRecord(list) : undefined });
+    await OBR.scene.setMetadata({
+      [ENCOUNTERS_KEY]: list.length ? encountersRecord(list) : undefined,
+    });
     notifyDm("encounters");
     return result;
   });
@@ -61,14 +64,26 @@ export async function createEncounter(tokenIds: string[], name?: string): Promis
   const items = await OBR.scene.items.getItems();
   const tokens = items.filter((i) => tokenIds.includes(i.id) && isToken(i));
   const dpi = await OBR.scene.grid.getDpi();
-  const loc = nearestLocation(locationKeys(items), tokens.map((t) => t.position), dpi * 12);
+  const loc = nearestLocation(
+    locationKeys(items),
+    tokens.map((t) => t.position),
+    dpi * 12,
+  );
   const enc = await changeList((list) => {
-    const e: Encounter = { id: newId("enc"), name: name?.trim() || loc?.name || nextEncounterName(list), at: Date.now() };
+    const e: Encounter = {
+      id: newId("enc"),
+      name: name?.trim() || loc?.name || nextEncounterName(list),
+      at: Date.now(),
+    };
     if (loc) e.loc = loc.id;
     list.push(e);
     return e;
   });
-  if (tokens.length) await setMembership(tokens.map((t) => t.id), enc.id);
+  if (tokens.length)
+    await setMembership(
+      tokens.map((t) => t.id),
+      enc.id,
+    );
   return enc;
 }
 
@@ -91,7 +106,11 @@ export async function deleteEncounter(id: string, withTokens = false) {
   });
   if (!items.length) return;
   if (withTokens) await OBR.scene.items.deleteItems(items.map((i) => i.id));
-  else await setMembership(items.map((i) => i.id), undefined);
+  else
+    await setMembership(
+      items.map((i) => i.id),
+      undefined,
+    );
 }
 
 /** Put tokens in an encounter (out of any other), or out of all with `undefined`. */
@@ -117,15 +136,11 @@ export async function encounterTokens(id: string): Promise<Item[]> {
  */
 export async function revealEncounter(id: string, visible: boolean, opts: { location?: boolean } = {}) {
   const tokens = await encounterTokens(id);
-  if (tokens.length) {
-    // Condition Markers' markers follow their token's visibility by themselves
-    await OBR.scene.items.updateItems(
+  if (tokens.length)
+    await setTokensVisible(
       tokens.map((t) => t.id),
-      (drafts) => {
-        for (const d of drafts) d.visible = visible;
-      },
+      visible,
     );
-  }
   if (opts.location) {
     const enc = (await listEncounters()).find((e) => e.id === id);
     if (enc?.loc) {

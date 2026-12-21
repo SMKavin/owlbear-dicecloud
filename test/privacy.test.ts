@@ -10,7 +10,8 @@ describe("sealed messages", () => {
     const card = { title: "Stealth check", total: 17 };
     const env = await seal(gm.pub, card);
     expect(isEnvelope(env)).toBe(true);
-    expect(JSON.stringify(env)).not.toMatch(/Stealth|17/);
+    // Not "17": the ciphertext is base64, which has "17" in it now and then
+    expect(JSON.stringify(env)).not.toMatch(/Stealth|total/);
     expect(await open(gm, env)).toEqual(card);
     expect(await open(other, env)).toBeUndefined();
     // Pretending to be for the other key doesn't help
