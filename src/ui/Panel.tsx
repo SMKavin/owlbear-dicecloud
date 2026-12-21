@@ -45,7 +45,13 @@ interface Drag {
   now: PanelGeom;
   /** The see-through margin around the panel while it's moved (fixed for the drag). */
   margins: Margins;
+  /** When the pointer was last heard of, and whether it was out in the margin then. */
+  seen: number;
+  outside: boolean;
 }
+
+/** How long a pointer last seen in the margin can stay silent before it's taken to have left. */
+const LOST_MS = 800;
 
 export function PanelFrame({ panel, title, actions, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const geom = useRef<PanelGeom>(savedGeom(panel) ?? { left: 100, top: 80, width: window.innerWidth, height: window.innerHeight });
@@ -84,7 +90,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     }
     const start = { ...geom.current, width: window.innerWidth, height: window.innerHeight };
     const margins = dragMargins(start, screen.current, mode);
-    drag.current = { mode, x: e.screenX, y: e.screenY, start, now: start, margins };
+    drag.current = { mode, x: e.screenX, y: e.screenY, start, now: start, margins, seen: Date.now(), outside: false };
     document.body.classList.add(mode === "move" ? "panel-moving" : "panel-sizing");
     // Grow the frame, then sit the panel inside it where it was on the screen
     void place(frameAround(start, margins)).then(() => {
@@ -106,11 +112,25 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     });
   };
 
+  // The panel only hears the pointer over its own frame. If the pointer got
+  // out past the margin, nothing more comes, not even the button coming up:
+  // a pointer last seen in the margin and silent for a moment has left.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const d = drag.current;
+      if (d && d.outside && Date.now() - d.seen > LOST_MS) finish();
+    }, 200);
+    return () => clearInterval(timer);
+  });
+
   const onMove = (e: ReactPointerEvent<HTMLElement>) => {
     const d = drag.current;
     if (!d) return;
     // The button came up outside: the drag is over
     if (e.buttons === 0) return finish();
+    d.seen = Date.now();
+    const box = inFrame ?? { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+    d.outside = e.clientX < box.left || e.clientY < box.top || e.clientX > box.left + box.width || e.clientY > box.top + box.height;
     const dx = e.screenX - d.x;
     const dy = e.screenY - d.y;
     if (d.mode === "move") {

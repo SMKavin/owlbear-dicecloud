@@ -169,7 +169,7 @@ function EntryView({
           ) : null}
           {entry.dc !== undefined || entry.saveNote ? (
             <div className="entry-note">
-              {entry.dc !== undefined ? `DC ${entry.dc} ${entry.stat ?? ""} save` : ""}
+              {entry.dc !== undefined ? `DC ${entry.dc} ${entry.stat ? `${entry.stat} save` : "save"}` : ""}
               {entry.saveNote ? `${entry.dc !== undefined ? ", " : ""}${entry.saveNote}` : ""}
             </div>
           ) : null}
@@ -194,7 +194,7 @@ function EntryView({
     case "dc":
       return (
         <div className="entry entry-dc">
-          <span className="entry-label">{entry.label || `${entry.stat} save`}</span>
+          <span className="entry-label">{entry.label || (entry.stat ? `${entry.stat} save` : "Saving throw")}</span>
           <span className="dc-badge">DC {entry.dc}</span>
         </div>
       );

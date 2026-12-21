@@ -3799,3 +3799,17 @@ button.fr-name:hover:not(:disabled) {
   display: inline;
   margin: 0;
 }
+
+/* A panel's frame is bigger than the panel while it's dragged, and must stay
+   see-through around it. Chrome paints a frame solid when its colour scheme
+   differs from the page around it (Owlbear's is "normal"), so the panel page
+   keeps "normal" and only the panel itself is dark or light. */
+:root.panel-page {
+  color-scheme: normal;
+}
+:root.panel-page .panel {
+  color-scheme: dark;
+}
+:root.panel-page[data-mode="light"] .panel {
+  color-scheme: light;
+}

@@ -124,7 +124,7 @@ function AppNav({ page, pages, onPage, badge }: { page: Page | undefined; pages:
           </button>
         ))}
       </div>
-      {page && page !== "sheet" ? (
+      {page ? (
         <button
           type="button"
           className="app-nav-pop"
