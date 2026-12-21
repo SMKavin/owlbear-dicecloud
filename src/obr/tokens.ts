@@ -1,6 +1,6 @@
 import OBR, { Item } from "@owlbear-rodeo/sdk";
-import { readMonsterLink } from "../dm/tokens";
-import { damage, getInstance, heal, saveInstance } from "../dm/instances";
+import { damage, heal, readInstance } from "../dm/instances";
+import { updateInstance } from "../dm/instanceStore";
 import { getMonster } from "../dm/library";
 import { inOwlbear, whenReady } from "./env";
 import {
@@ -168,10 +168,10 @@ export async function applyToSelected(amount: number, kind: "damage" | "healing"
   const results: AppliedChange[] = [];
   for (const item of items) {
     const name = item.name || "Token";
-    // A monster: its HP is kept in the DM's browser, with its resistances
-    const monsterLink = readMonsterLink(item.metadata);
-    if (monsterLink) {
-      results.push(await applyToMonster(monsterLink.i, name, amount, kind, damageType));
+    // A monster: its resistances count
+    const inst = readInstance(item);
+    if (inst) {
+      results.push(await applyToMonster(item.id, inst.monsterId, name, amount, kind, damageType));
       continue;
     }
     const b = readBubbles(item);
@@ -200,27 +200,28 @@ export async function applyToSelected(amount: number, kind: "damage" | "healing"
   return results;
 }
 
-async function applyToMonster(instanceId: string, name: string, amount: number, kind: "damage" | "healing", damageType?: string): Promise<AppliedChange> {
-  const inst = await getInstance(instanceId);
-  if (!inst) return { name, skipped: "its stat block is in another browser" };
-  const monster = await getMonster(inst.monsterId);
-  const before = inst.hp;
-  const tempBefore = inst.tempHp;
-  const notes: string[] = [];
-  if (kind === "damage") {
-    const r = damage(inst, monster, amount, damageType);
-    if (r.reason) notes.push(r.reason);
-    if (r.concentrationDc) notes.push(`concentration save DC ${r.concentrationDc}`);
-  } else heal(inst, amount);
-  await saveInstance(inst);
-  return {
-    name: inst.name,
-    before,
-    after: inst.hp,
-    tempBefore: tempBefore || undefined,
-    tempAfter: tempBefore ? inst.tempHp : undefined,
-    note: notes.join(", ") || undefined,
-  };
+async function applyToMonster(tokenId: string, monsterId: string, name: string, amount: number, kind: "damage" | "healing", damageType?: string): Promise<AppliedChange> {
+  const monster = await getMonster(monsterId).catch(() => undefined);
+  let out: AppliedChange = { name, skipped: "it isn't a monster any more" };
+  await updateInstance(tokenId, (inst) => {
+    const before = inst.hp;
+    const tempBefore = inst.tempHp;
+    const notes: string[] = [];
+    if (kind === "damage") {
+      const r = damage(inst, monster, amount, damageType);
+      if (r.reason) notes.push(r.reason);
+      if (r.concentrationDc) notes.push(`concentration save DC ${r.concentrationDc}`);
+    } else heal(inst, amount);
+    out = {
+      name: inst.name,
+      before,
+      after: inst.hp,
+      tempBefore: tempBefore || undefined,
+      tempAfter: tempBefore ? inst.tempHp : undefined,
+      note: notes.join(", ") || undefined,
+    };
+  });
+  return out;
 }
 
 /** "Goblin 7 → 0 HP, Orc 15 → 8 HP" */

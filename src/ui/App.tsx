@@ -21,7 +21,7 @@ import { inOwlbear, whenReady } from "../obr/env";
 import { pluginId, readVitals, TokenVitals } from "../obr/ids";
 import { DmFight } from "./dm/DmFight";
 import { PlayerFight } from "./TurnOrder";
-import { Encounters } from "./dm/Encounters";
+import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { PanelFrame } from "./Panel";
@@ -56,6 +56,8 @@ function Shell() {
         <TokenImageView itemId={params.get("item") ?? ""} />
       ) : VIEW === "panel" ? (
         <PanelView panel={params.get("panel") ?? "log"} />
+      ) : VIEW === "encounter-pick" ? (
+        <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
       ) : VIEW === "probe" ? (
         <Probe />
       ) : VIEW === "probe-pop" ? (
@@ -269,7 +271,7 @@ function ModalSheet() {
   const store = useCharacterStore(characterId, mine);
   useVitalsSync(mine ? store : undefined);
   const [tokenVitals, setTokenVitals] = useState<TokenVitals>();
-  const [owner, setOwner] = useState<{ name?: string; found: boolean; fetchedAt?: number }>({ found: false });
+  const [owner, setOwner] = useState<{ name?: string; found: boolean; fetchedAt?: number; picture?: string }>({ found: false });
   const allowed = mine || player.role === "GM";
   const version = useStore(store);
   const [sharing, setSharing] = useState<{ state: "idle" | "asking" | "failed"; error?: string }>({ state: "idle" });
@@ -302,7 +304,7 @@ function ModalSheet() {
     if (!store || mine || !inOwlbear) return;
     const apply = (members: Awaited<ReturnType<typeof getPartyMembers>>) => {
       const found = findPartyCharacter(members, characterId, ownerId);
-      setOwner({ name: found?.member.name, found: !!found, fetchedAt: found?.character.fetchedAt });
+      setOwner({ name: found?.member.name, found: !!found, fetchedAt: found?.character.fetchedAt, picture: found?.character.picture });
     };
     void getPartyMembers().then(apply);
     return onPartyChange(apply);
@@ -373,6 +375,7 @@ function ModalSheet() {
       mode="modal"
       tokenVitals={mine || owner.found ? undefined : tokenVitals}
       ownerName={mine ? undefined : owner.name}
+      portrait={mine ? undefined : owner.picture}
       onClose={close}
       sharing={
         sharing.state === "idle"

@@ -7,37 +7,18 @@ import { MouseEvent, useEffect, useState } from "react";
 import { advantageFromEvent, useApp } from "../context";
 import { publishCard } from "../../obr/rollLog";
 import type { RollCard } from "../../engine/rollCard";
-import {
-  CONDITIONS,
-  DAMAGE_TYPES,
-  Monster,
-  MonsterAction,
-  crLabel,
-  hasNonmagicalClause,
-  typeLine,
-} from "../../dm/monster";
-import {
-  DamageResult,
-  HEALTH_LABEL,
-  MonsterInstance,
-  damage,
-  heal,
-  healthTier,
-  saveInstance,
-  setHp,
-  setTempHp,
-  undoHp,
-} from "../../dm/instances";
+import { DAMAGE_TYPES, Monster, MonsterAction, crLabel, hasNonmagicalClause, typeLine } from "../../dm/monster";
+import { DamageResult, HEALTH_LABEL, MonsterInstance, damage, heal, healthTier, setHp, setTempHp, undoHp } from "../../dm/instances";
+import { saveInstance } from "../../dm/instanceStore";
 import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, Roller } from "../../dm/rolls";
 import { cardSharing, renameMonster } from "../../dm/tokens";
 import { StatBlock, StatBlockRolls } from "./StatBlock";
-import { useDmSettings, useInstance, useMonster } from "./hooks";
+import { useConditions, useDmSettings, useInstance, useMonster } from "./hooks";
 import { Empty } from "../components";
-import { setInitiativeForInstance } from "../../dm/combatStore";
-
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
+import { endConcentrationOn, setConcentrationOn, setInitiativeForToken } from "../../dm/fightStore";
+import { conditionLabel } from "../../dm/conditionNames";
+import { setTokenCondition } from "../../dm/conditions";
+import { ConditionPicker } from "./ConditionPicker";
 
 /** Rolls for a monster, shared to the log as the DM chose. */
 export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null | undefined) {
@@ -65,7 +46,7 @@ export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null |
           post(card);
           // In a fight: that's its initiative now
           const total = card.entries[0]?.total;
-          if (typeof total === "number") void setInitiativeForInstance(inst.id, total).catch(() => undefined);
+          if (typeof total === "number") void setInitiativeForToken(inst.id, total).catch(() => undefined);
         },
         attack: (action, atk, e) => post(attackCard(roller, action, atk, advantage(e))),
         damage: (action, dmg, e) => post(damageCard(roller, action.name, dmg, !!e.shiftKey)),
@@ -75,8 +56,9 @@ export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null |
   return { rolls, post, roller, advantage };
 }
 
-export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster: Monster | null | undefined }) {
+export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance; monster: Monster | null | undefined; compact?: boolean }) {
   const app = useApp();
+  const conditions = useConditions().get(inst.id) ?? [];
   const { rolls, post, roller, advantage } = useMonsterRolls(inst, monster);
   const [amount, setAmount] = useState("");
   const [type, setType] = useState("");
@@ -133,17 +115,15 @@ export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster:
     setLast(undefined);
     if (!kept) {
       const spell = inst.concentration;
-      save({ ...inst, concentration: undefined });
-      app.showToast(`${inst.name} loses concentration on ${spell}.`, "info", {
-        label: "Undo",
-        run: () => save({ ...inst, concentration: spell }),
+      void endConcentrationOn(inst.id, `${inst.name} failed its concentration save`).then((ended) => {
+        const also = ended.length ? ` ${ended.map((e) => e.name).join(", ")} ended.` : "";
+        app.showToast(`${inst.name} loses concentration on ${spell}.${also}`, "info");
       });
     }
   };
 
   const toggleCondition = (c: string) => {
-    const has = inst.conditions.includes(c);
-    save({ ...inst, conditions: has ? inst.conditions.filter((x) => x !== c) : [...inst.conditions, c] });
+    void setTokenCondition(inst.id, c, !conditions.includes(c)).catch((err) => app.showToast(String(err), "error"));
   };
 
   const spend = (action: MonsterAction, delta: number) => {
@@ -310,32 +290,28 @@ export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster:
       ) : null}
 
       <div className="cs-conditions">
-        {inst.conditions.map((c) => (
+        {conditions.map((c) => (
           <button key={c} type="button" className="chip condition on" title="Remove" onClick={() => toggleCondition(c)}>
-            {cap(c)} ×
+            {conditionLabel(c)} ×
           </button>
         ))}
-        <select
-          className="cs-add-condition"
-          value=""
-          onChange={(e) => e.target.value && toggleCondition(e.target.value)}
-          aria-label="Add a condition"
-        >
-          <option value="">+ Condition</option>
-          {CONDITIONS.filter((c) => !inst.conditions.includes(c)).map((c) => (
-            <option key={c} value={c} disabled={immune.has(c)}>
-              {cap(c)}
-              {immune.has(c) ? " (immune)" : ""}
-            </option>
-          ))}
-        </select>
+        <ConditionPicker have={conditions} immune={immune} onPick={(c) => toggleCondition(c)} />
       </div>
 
       <div className="cs-row">
         {inst.concentration ? (
           <span className="chip concentration">
             Concentrating: {inst.concentration}
-            <button type="button" className="chip-x" title="Stop concentrating" onClick={() => save({ ...inst, concentration: undefined })}>
+            <button
+              type="button"
+              className="chip-x"
+              title="Stop concentrating (effects that need it end)"
+              onClick={() =>
+                void endConcentrationOn(inst.id, "stopped concentrating").then((ended) => {
+                  if (ended.length) app.showToast(`${ended.map((e) => e.name).join(", ")} ended.`);
+                })
+              }
+            >
               ×
             </button>
           </span>
@@ -346,7 +322,7 @@ export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster:
               e.preventDefault();
               const name = concentrationDraft.trim();
               if (!name) return;
-              save({ ...inst, concentration: name });
+              void setConcentrationOn(inst.id, name);
               setConcentrationDraft("");
             }}
           >
@@ -388,19 +364,19 @@ export function CombatSheet({ inst, monster }: { inst: MonsterInstance; monster:
       </div>
 
       {monster ? (
-        <StatBlock monster={monster} rolls={rolls} uses={{ spent: inst.spent ?? {}, onSpend: spend }} showHeader={false} />
+        <StatBlock monster={monster} rolls={rolls} uses={{ spent: inst.spent ?? {}, onSpend: spend }} showHeader={false} brief={compact} />
       ) : monster === undefined ? null : (
-        <p className="hint">This monster's stat block isn't in this browser (it was made on another computer, or deleted).</p>
+        <p className="hint">This monster's stat block isn't in this browser: it's one of the DM's own monsters, made in another browser, or it was deleted.</p>
       )}
     </div>
   );
 }
 
-/** The combat sheet of one monster on the map, by instance id. */
-export function InstanceSheet({ id }: { id: string }) {
+/** The combat sheet of the monster on a token. */
+export function InstanceSheet({ id, compact }: { id: string; compact?: boolean }) {
   const inst = useInstance(id);
   const monster = useMonster(inst?.monsterId);
   if (inst === undefined) return null;
-  if (inst === null) return <Empty>This monster's details are in another browser, or it was removed.</Empty>;
-  return <CombatSheet inst={inst} monster={monster} />;
+  if (inst === null) return <Empty>This token isn't a monster on this map any more.</Empty>;
+  return <CombatSheet inst={inst} monster={monster} compact={compact} />;
 }

@@ -9,7 +9,7 @@ import { inOwlbear } from "../../obr/env";
 import { getSelectedTokenIds, linkTokens } from "../../obr/tokens";
 
 /** GM only: every player's characters with their HP, and their sheets. */
-export function PartyView({ onBack }: { onBack: () => void }) {
+export function PartyView({ onBack }: { onBack?: () => void }) {
   const app = useApp();
   const [members, setMembers] = useState<PartyMember[]>([]);
 
@@ -47,11 +47,13 @@ export function PartyView({ onBack }: { onBack: () => void }) {
 
   return (
     <div className="party-view">
-      <div className="import-head">
-        <IconButton icon="back" label="Back" onClick={onBack} />
-        <h1>Party</h1>
-        <span />
-      </div>
+      {onBack ? (
+        <div className="import-head">
+          <IconButton icon="back" label="Back" onClick={onBack} />
+          <h1>Party</h1>
+          <span />
+        </div>
+      ) : null}
       <p className="hint">Everyone's characters, as their players see them. Sheets open read-only.</p>
       {!players.length ? (
         <Empty>No players are in the room yet. Their characters show up here when they open DiceCloud Sheets.</Empty>

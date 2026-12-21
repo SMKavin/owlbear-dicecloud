@@ -87,19 +87,15 @@ export interface SceneMonster {
 /** The monster tokens in the open scene. */
 export function useSceneMonsters(): { monsters: SceneMonster[]; ready: boolean } {
   const scene = useScene();
-  const monsters = useMemo(
-    () =>
-      scene.items
-        .map((token) => {
-          const instance = readInstance(token);
-          if (instance) return { token, instance };
-          if (readLegacyLink(token.metadata)) return { token, legacy: true };
-          return undefined;
-        })
-        .filter((x): x is SceneMonster => !!x)
-        .sort((a, b) => (a.instance?.name ?? a.token.name).localeCompare(b.instance?.name ?? b.token.name, undefined, { numeric: true })),
-    [scene.items],
-  );
+  const monsters = useMemo(() => {
+    const list: SceneMonster[] = [];
+    for (const token of scene.items) {
+      const instance = readInstance(token);
+      if (instance) list.push({ token, instance });
+      else if (readLegacyLink(token.metadata)) list.push({ token, legacy: true });
+    }
+    return list.sort((a, b) => (a.instance?.name ?? a.token.name).localeCompare(b.instance?.name ?? b.token.name, undefined, { numeric: true }));
+  }, [scene.items]);
   return { monsters, ready: scene.ready };
 }
 

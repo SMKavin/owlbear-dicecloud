@@ -26,9 +26,10 @@ export function renderMarkdown(text: string): string {
   });
 }
 
-export function Markdown({ text, className }: { text?: string; className?: string }) {
+export function Markdown({ text, className, inline }: { text?: string; className?: string; inline?: boolean }) {
   const html = useMemo(() => (text ? renderMarkdown(text) : ""), [text]);
   if (!text) return null;
+  if (inline) return <span className={`markdown inline ${className ?? ""}`} dangerouslySetInnerHTML={{ __html: html.replace(/^<p>([\s\S]*)<\/p>\s*$/, "$1") }} />;
   return <div className={`markdown ${className ?? ""}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 

@@ -8,9 +8,11 @@
  */
 import OBR from "@owlbear-rodeo/sdk";
 import type { ApiCreatureResponse } from "../dicecloud/types";
-import { loadCharacters, loadSnapshot } from "../storage";
+import { loadCharacters, loadSnapshot, readJSON } from "../storage";
 import type { PlayerInfo } from "./env";
-import { SHEET_CHANNEL } from "./ids";
+import { SHEET_CHANNEL, STATE_CHANNEL } from "./ids";
+import type { LocalState } from "../sheet/state";
+import { jsonBytes } from "../engine/rollCard";
 
 /** Characters of base64 per message (the rest of the message is small). */
 const PART_CHARS = 12_000;
@@ -206,4 +208,114 @@ export function requestSharedSheet(
       finish(() => reject(err instanceof Error ? err : new Error(String(err)))),
     );
   });
+}
+
+// ---------------------------------------------------------------------------
+// Session state (HP spent, slots and uses tracked in Owlbear) for the GM
+// ---------------------------------------------------------------------------
+//
+// Player metadata is small and shared by every extension in the room, so
+// each player only puts a short summary of their characters there. The
+// GM's browser asks for the full session state over a broadcast while it
+// has a sheet open, and the owner's browser sends it, and again whenever
+// it changes, for as long as the GM keeps asking.
+
+type StateMessage =
+  | { type: "watch"; characterId: string; owner: string; from: string; until: number }
+  | { type: "state"; characterId: string; to: string; responder: string; state: Partial<LocalState> };
+
+/** How long one "watch" lasts; the GM's browser asks again before it runs out. */
+const WATCH_MS = 90_000;
+
+function stateOf(characterId: string): Partial<LocalState> {
+  const s = readJSON<Partial<LocalState>>(`state.${characterId}`, {});
+  return {
+    attrDamage: s.attrDamage,
+    attrTotal: s.attrTotal,
+    usesUsed: s.usesUsed,
+    itemQty: s.itemQty,
+    deathSaves: s.deathSaves,
+    concentration: s.concentration,
+    concentrationChecks: s.concentrationChecks,
+    updatedAt: s.updatedAt,
+  };
+}
+
+async function sendState(message: StateMessage) {
+  if (jsonBytes(message) > 15_500) return;
+  await OBR.broadcast.sendMessage(STATE_CHANNEL, message, { destination: "REMOTE" });
+}
+
+/** Background script: send this player's session state to a GM who asks for it. */
+export function startStateSharing(getPlayer: () => PlayerInfo | undefined): () => void {
+  // GM player id → characters they watch, and until when
+  const watchers = new Map<string, Map<string, number>>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const pushSoon = (characterId: string) => {
+    const t = timers.get(characterId);
+    if (t) clearTimeout(t);
+    timers.set(
+      characterId,
+      setTimeout(() => {
+        timers.delete(characterId);
+        const me = getPlayer();
+        if (!me) return;
+        const now = Date.now();
+        for (const [gm, chars] of watchers) {
+          const until = chars.get(characterId);
+          if (!until || until < now) continue;
+          void sendState({ type: "state", characterId, to: gm, responder: me.id, state: stateOf(characterId) }).catch(() => undefined);
+        }
+      }, 250),
+    );
+  };
+  const onStorage = (e: StorageEvent) => {
+    if (!e.key?.startsWith("dcs.state.")) return;
+    pushSoon(e.key.slice("dcs.state.".length));
+  };
+  window.addEventListener("storage", onStorage);
+  const stop = OBR.broadcast.onMessage(STATE_CHANNEL, ({ data, connectionId }) => {
+    const message = data as StateMessage;
+    const me = getPlayer();
+    if (!me || !message || typeof message !== "object" || message.type !== "watch") return;
+    if (message.owner !== me.id || !loadCharacters().some((c) => c.id === message.characterId)) return;
+    void (async () => {
+      const asker = await playerForConnection(connectionId);
+      if (!asker || asker.role !== "GM" || asker.id !== message.from) return;
+      const chars = watchers.get(asker.id) ?? new Map<string, number>();
+      chars.set(message.characterId, Math.min(Date.now() + WATCH_MS, Number(message.until) || 0));
+      watchers.set(asker.id, chars);
+      await sendState({ type: "state", characterId: message.characterId, to: asker.id, responder: me.id, state: stateOf(message.characterId) });
+    })().catch(() => undefined);
+  });
+  return () => {
+    stop();
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/**
+ * GM: follow the session state of a player's character while a sheet is
+ * open. Calls `onState` with each copy the owner's browser sends.
+ */
+export function watchOwnerState(characterId: string, ownerId: string, me: PlayerInfo, onState: (state: Partial<LocalState>) => void): () => void {
+  let alive = true;
+  const ask = () => {
+    if (!alive) return;
+    const message: StateMessage = { type: "watch", characterId, owner: ownerId, from: me.id, until: Date.now() + WATCH_MS };
+    void OBR.broadcast.sendMessage(STATE_CHANNEL, message, { destination: "REMOTE" }).catch(() => undefined);
+  };
+  const stop = OBR.broadcast.onMessage(STATE_CHANNEL, ({ data }) => {
+    const message = data as StateMessage;
+    if (!message || typeof message !== "object" || message.type !== "state") return;
+    if (message.to !== me.id || message.responder !== ownerId || message.characterId !== characterId) return;
+    if (message.state && typeof message.state === "object") onState(message.state);
+  });
+  ask();
+  const timer = setInterval(ask, WATCH_MS - 20_000);
+  return () => {
+    alive = false;
+    clearInterval(timer);
+    stop();
+  };
 }

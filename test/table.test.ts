@@ -65,18 +65,39 @@ describe("who sees a log card", () => {
 });
 
 describe("party info", () => {
-  it("fits Owlbear's metadata limit, dropping session state before characters", () => {
+  it("stays small in player metadata: no session state, no picture data", () => {
     const big = { attrDamage: Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`prop${i}xxxxxxxxxxxxx`, { value: i, base: 0 }])) };
     const info: PartyInfo = {
       v: 1,
-      characters: Array.from({ length: 4 }, (_, i) => ({ id: `char${i}`, name: `Hero ${i}`, hp: 10, maxHp: 10, state: big as any, updatedAt: i })),
+      characters: Array.from({ length: 4 }, (_, i) => ({
+        id: `char${i}`,
+        name: `Hero ${i}`,
+        hp: 10,
+        maxHp: 10,
+        picture: i === 0 ? "data:image/png;base64," + "A".repeat(5000) : `https://example.com/${i}.png`,
+        state: big as any,
+        updatedAt: i,
+      })),
       updatedAt: 1,
     } as PartyInfo;
     const fitted = fitParty(info);
-    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(12_000);
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(3000);
     expect(fitted.characters).toHaveLength(4);
-    expect(fitted.characters[0].state).toBeDefined();
-    expect(fitted.characters[3].state).toBeUndefined();
+    expect(fitted.characters.every((c) => c.state === undefined)).toBe(true);
+    expect(fitted.characters[0].picture).toBeUndefined();
+    expect(fitted.characters[1].picture).toBe("https://example.com/1.png");
+  });
+
+  it("drops characters last, when even the short list doesn't fit", () => {
+    const info: PartyInfo = {
+      v: 1,
+      characters: Array.from({ length: 30 }, (_, i) => ({ id: `char${i}`, name: `Hero with a long name number ${i}`, summary: "x".repeat(110), hp: 10, maxHp: 10, updatedAt: i })),
+      updatedAt: 1,
+    } as PartyInfo;
+    const fitted = fitParty(info);
+    expect(JSON.stringify(fitted).length).toBeLessThanOrEqual(3000);
+    expect(fitted.characters.length).toBeGreaterThan(5);
+    expect(fitted.characters[0].id).toBe("char0");
   });
 });
 

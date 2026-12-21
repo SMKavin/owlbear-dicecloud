@@ -16,7 +16,8 @@ import { linkTokens, linkedTokens } from "../../obr/tokens";
 import { postFrameMessage } from "../../obr/frames";
 import { useApp, useStore } from "../context";
 import { Avatar, Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
-import { TurnBanner } from "../CombatOrder";
+import { TurnBanner } from "../TurnOrder";
+import { ArtBanner, ArtDialog, useArt } from "../CharacterArt";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
@@ -46,10 +47,10 @@ export function SheetView({
   tokenVitals,
   onSwitch,
   onSettings,
-  onParty,
-  onDm,
+  onTurnOrder,
   onClose,
   ownerName,
+  portrait,
   sharing,
 }: {
   store: CharacterStore;
@@ -57,11 +58,11 @@ export function SheetView({
   tokenVitals?: TokenVitals;
   onSwitch?: () => void;
   onSettings?: () => void;
-  /** GM only: open the party list. */
-  onParty?: () => void;
-  /** GM only: the DM tools (monsters, combat). */
-  onDm?: () => void;
+  /** Go to the turn order (the banner over the sheet during a fight). */
+  onTurnOrder?: () => void;
   onClose?: () => void;
+  /** Someone else's character: the picture their player chose. */
+  portrait?: string;
   /** Whose character this is, when viewing someone else's. */
   ownerName?: string;
   /** GM view: getting a copy from the owner's browser when DiceCloud won't show it. */
@@ -73,6 +74,8 @@ export function SheetView({
   const [hpOpen, setHpOpen] = useState(false);
   const [formulaOpen, setFormulaOpen] = useState(false);
   const [buff, setBuff] = useState<DCProp>();
+  const [artOpen, setArtOpen] = useState(false);
+  const [art] = useArt(store.editable ? store.id : undefined);
   const sheet = store.sheet;
   const status = store.status;
 
@@ -86,9 +89,15 @@ export function SheetView({
       { id: "actions", label: "Actions" },
     ];
     if (sheet?.hasSpells) list.push({ id: "spells", label: "Spells" });
-    list.push({ id: "gear", label: "Gear" }, { id: "features", label: "Features" }, { id: "notes", label: "Notes" }, { id: "log", label: "Log" });
+    list.push({ id: "gear", label: "Gear" }, { id: "features", label: "Features" }, { id: "notes", label: "Notes" });
+    // In the extension's panel the log has its own page; the bigger sheet keeps it here
+    if (mode === "modal") list.push({ id: "log", label: "Log" });
     return list;
-  }, [sheet?.hasSpells]);
+  }, [sheet?.hasSpells, mode]);
+
+  useEffect(() => {
+    if (tab === "log" && mode !== "modal") setTab("main");
+  }, [tab, mode]);
 
   if (!sheet) {
     return (
@@ -295,7 +304,7 @@ export function SheetView({
     <div className={`sheet sheet-${mode}`}>
       <header className="sheet-head">
         <button type="button" className="char-switch" onClick={onSwitch} disabled={!onSwitch} title={onSwitch ? "Switch character" : undefined}>
-          <Avatar src={sheet.picture} name={sheet.name} color={sheet.color} size={38} />
+          <Avatar src={art.portrait?.url ?? portrait ?? sheet.picture} name={sheet.name} color={sheet.color} size={38} />
           <span className="char-text">
             <span className="char-name">{sheet.name}</span>
             <span className="char-sub">{classSummary(sheet) || "DiceCloud character"}</span>
@@ -329,8 +338,7 @@ export function SheetView({
               }
             />
           ) : null}
-          {onDm ? <IconButton icon="monster" label="DM tools: monsters and combat" onClick={onDm} /> : null}
-          {onParty ? <IconButton icon="token" label="Party: every player's characters" onClick={onParty} /> : null}
+          {store.editable ? <IconButton icon="picture" label="Character art and token: place your token on the map" onClick={() => setArtOpen(true)} /> : null}
           {onSettings ? <IconButton icon="settings" label="Settings" onClick={onSettings} /> : null}
           {onClose ? <IconButton icon="close" label="Close" onClick={onClose} /> : null}
         </div>
@@ -508,7 +516,8 @@ export function SheetView({
         </div>
       ) : null}
 
-      <TurnBanner me={app.player.id} />
+      <TurnBanner onOpen={onTurnOrder} />
+      {tab === "main" ? <ArtBanner store={store} onEdit={store.editable ? () => setArtOpen(true) : undefined} /> : null}
 
       <nav className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -581,6 +590,7 @@ export function SheetView({
         />
       ) : null}
       {buff ? <EffectDialog store={store} buff={buff} onClose={() => setBuff(undefined)} /> : null}
+      {artOpen ? <ArtDialog store={store} onClose={() => setArtOpen(false)} /> : null}
     </div>
   );
 }

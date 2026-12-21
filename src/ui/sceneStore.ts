@@ -7,8 +7,9 @@ import { useSyncExternalStore } from "react";
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
 import { FIGHT_CHANNEL } from "../obr/ids";
-import { CombatState, readCombat } from "../dm/combat";
+import { type CombatState, readCombat } from "../dm/combat";
 import { readFightMessage } from "../dm/fightStore";
+import { FightSync, fromBroadcast, fromScene, sceneChanged } from "../dm/fightSync";
 
 export interface SceneSnapshot {
   /** A scene is open. */
@@ -25,23 +26,12 @@ export interface SceneSnapshot {
 let snapshot: SceneSnapshot = { ready: false, loaded: !inOwlbear, items: [], metadata: {} };
 const listeners = new Set<() => void>();
 let started = false;
-/** The fight id and time of the last broadcast, so an older scene read doesn't undo it. */
-let lastBroadcast: { id: string; at: number } | undefined;
+/** Which fight copy is newest: see fightSync. */
+let sync: FightSync = {};
 
 function emit(next: Partial<SceneSnapshot>) {
   snapshot = { ...snapshot, ...next };
   for (const l of listeners) l();
-}
-
-/** Take the newer of the fight we have and one just read. */
-function pickFight(current: CombatState | undefined, incoming: CombatState | undefined, fromScene: boolean): CombatState | undefined {
-  if (incoming) {
-    if (!current || incoming.id !== current.id || incoming.rev >= current.rev) return incoming;
-    return current;
-  }
-  // The scene says there's no fight: unless a broadcast just started this one
-  if (fromScene && current && lastBroadcast?.id === current.id && Date.now() - lastBroadcast.at < 8000) return current;
-  return undefined;
 }
 
 function start() {
@@ -53,28 +43,31 @@ function start() {
     stopItems?.();
     stopMeta?.();
     stopItems = stopMeta = undefined;
+    sync = sceneChanged(sync);
     if (!ready) {
       emit({ ready: false, loaded: true, items: [], metadata: {}, fight: undefined });
       return;
     }
     try {
       const [items, metadata] = await Promise.all([OBR.scene.items.getItems(), OBR.scene.getMetadata()]);
-      emit({ ready: true, loaded: true, items, metadata, fight: pickFight(snapshot.fight, readCombat(metadata), true) });
+      sync = fromScene(sync, readCombat(metadata));
+      emit({ ready: true, loaded: true, items, metadata, fight: sync.fight });
     } catch {
       emit({ loaded: true });
     }
     stopItems = OBR.scene.items.onChange((items) => emit({ items }));
-    stopMeta = OBR.scene.onMetadataChange((metadata) => emit({ metadata, fight: pickFight(snapshot.fight, readCombat(metadata), true) }));
+    stopMeta = OBR.scene.onMetadataChange((metadata) => {
+      sync = fromScene(sync, readCombat(metadata));
+      emit({ metadata, fight: sync.fight });
+    });
   };
   void whenReady().then(async () => {
     OBR.scene.onReadyChange((r) => void watch(r));
     OBR.broadcast.onMessage(FIGHT_CHANNEL, (e) => {
       const m = readFightMessage(e.data);
       if (!m) return;
-      lastBroadcast = { id: m.id, at: Date.now() };
-      const fightDelay = m.at ? Math.max(0, Date.now() - m.at) : undefined;
-      if (m.fight) emit({ fight: pickFight(snapshot.fight, m.fight, false), fightDelay });
-      else if (snapshot.fight?.id === m.id) emit({ fight: undefined, fightDelay });
+      sync = fromBroadcast(sync, m);
+      emit({ fight: sync.fight, fightDelay: m.at ? Math.max(0, Date.now() - m.at) : undefined });
     });
     await watch(await OBR.scene.isReady().catch(() => false));
   });
@@ -99,5 +92,5 @@ export function useScene(): SceneSnapshot {
 export function resetSceneStore() {
   snapshot = { ready: false, loaded: !inOwlbear, items: [], metadata: {} };
   started = false;
-  lastBroadcast = undefined;
+  sync = {};
 }

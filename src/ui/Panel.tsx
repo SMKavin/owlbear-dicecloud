@@ -90,7 +90,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
         <span className="panel-title">{title}</span>
         <span className="panel-actions">
           {actions}
-          <button type="button" className="icon-button" title="Close" aria-label="Close" onClick={() => void closePanel(panel)}>
+          <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => void closePanel(panel)}>
             <Icon name="close" size={16} />
           </button>
         </span>

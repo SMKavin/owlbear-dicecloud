@@ -9,16 +9,20 @@ import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, PlayerInfo, whenReady, notify } from "./obr/env";
 import { startTableLog } from "./obr/rollLog";
 import { onFrameMessage } from "./obr/frames";
-import { LINK_KEY, TokenVitals, VITALS_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
+import { FIGHT_CHANNEL, LINK_KEY, TokenVitals, VITALS_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, readBubbles, unlinkTokens, writeInitiative, writeVitalsToTokens } from "./obr/tokens";
 import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
-import { startSheetSharing } from "./obr/sheetShare";
+import { startSheetSharing, startStateSharing } from "./obr/sheetShare";
 import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
 import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
-import { MONSTER_KEY } from "./dm/tokens";
-import { readPublicCombat } from "./dm/combat";
+import { MONSTER_KEY } from "./dm/instances";
+import { findCombatant, readCombat } from "./dm/combat";
+import { CONC_END_KEY, readFightMessage } from "./dm/fightStore";
+import { FightSync, fromBroadcast, fromScene, sceneChanged } from "./dm/fightSync";
+import { restorePanels } from "./ui/panels";
+import { startPlacing } from "./obr/placeToken";
 
 let player: PlayerInfo | undefined;
 
@@ -197,18 +201,10 @@ async function publishPartyNow() {
       id: c.id,
       name: c.name,
       summary: c.summary,
-      picture: c.picture,
+      // The art the player chose for the sheet, else DiceCloud's picture
+      picture: readJSON<{ portrait?: { url?: string } }>(`art.${c.id}`, {}).portrait?.url || c.picture,
       ...vitals,
       concentration: state.concentration?.name,
-      state: {
-        attrDamage: state.attrDamage,
-        attrTotal: state.attrTotal,
-        usesUsed: state.usesUsed,
-        itemQty: state.itemQty,
-        deathSaves: state.deathSaves,
-        concentration: state.concentration,
-        concentrationChecks: state.concentrationChecks,
-      },
       fetchedAt: snap?.fetchedAt,
       updatedAt: state.updatedAt || c.addedAt || 0,
     });
@@ -221,15 +217,22 @@ async function publishPartyNow() {
   }
 }
 
+/** The spell a character concentrates on (kept in this browser), for its token. */
+function concentrationOf(characterId: string): { conc?: string; concAt?: number } {
+  const c = readJSON<Partial<LocalState>>(`state.${characterId}`, {}).concentration;
+  return c?.name ? { conc: c.name, concAt: c.since } : {};
+}
+
 async function handleVitals(characterId: string, vitals: { hp?: number; maxHp?: number; tempHp?: number; ac?: number }) {
   vitalsCache.set(characterId, vitals);
   schedulePartyPublish();
   const settings = loadSettings();
   const tokens = (await linkedTokens(characterId)).filter(ownsLink);
   if (!tokens.length) return;
+  const full = { ...vitals, ...concentrationOf(characterId) };
   const changed = tokens.filter((t) => {
     const b = readBubbles(t);
-    const meta = t.metadata[pluginId("vitals")] as Record<string, number> | undefined;
+    const meta = t.metadata[VITALS_KEY] as TokenVitals | undefined;
     return (
       b.hp !== vitals.hp ||
       b.tempHp !== vitals.tempHp ||
@@ -237,16 +240,28 @@ async function handleVitals(characterId: string, vitals: { hp?: number; maxHp?: 
       meta?.hp !== vitals.hp ||
       meta?.ac !== vitals.ac ||
       meta?.tempHp !== vitals.tempHp ||
-      meta?.maxHp !== vitals.maxHp
+      meta?.maxHp !== vitals.maxHp ||
+      meta?.conc !== full.conc ||
+      meta?.concAt !== full.concAt
     );
   });
   for (const t of tokens) lastSeen.set(t.id, { hp: vitals.hp, tempHp: vitals.tempHp });
   if (!changed.length) return;
   try {
-    await writeVitalsToTokens(changed, vitals, settings.syncBubbles);
+    await writeVitalsToTokens(changed, full, settings.syncBubbles);
   } catch (err) {
     console.warn("Couldn't update linked tokens", err);
   }
+}
+
+/** The sheet's concentration changed (in this browser): put it on the character's tokens. */
+async function syncConcentration(characterId: string) {
+  let vitals = vitalsCache.get(characterId);
+  if (!vitals) {
+    const store = await storeFor(characterId);
+    vitals = store?.sheet ? store.vitals() : undefined;
+  }
+  if (vitals) await handleVitals(characterId, vitals);
 }
 
 async function handleInitiative(characterId: string, total: number) {
@@ -278,12 +293,39 @@ async function applyTokenEdit(characterId: string, edit: { hp?: number; tempHp?:
   }
 }
 
+/** The GM ended a character's concentration from the turn order: end it on the sheet too. */
+async function handleConcentrationEnded(item: Item, characterId: string) {
+  const ended = item.metadata[CONC_END_KEY] as { name?: string; t?: number } | undefined;
+  if (!ended || typeof ended !== "object") return;
+  const key = `${item.id}:${ended.t}`;
+  if (handledConcEnds.has(key)) return;
+  handledConcEnds.add(key);
+  const current = readJSON<Partial<LocalState>>(`state.${characterId}`, {}).concentration;
+  if (current?.name && current.name === ended.name && (current.since ?? 0) < (ended.t ?? 0)) {
+    const store = await storeFor(characterId);
+    if (store?.sheet) {
+      store.endConcentration();
+      void notify(`The GM ended ${store.sheet.name}'s concentration on ${current.name}.`, "INFO");
+    }
+  }
+  try {
+    await OBR.scene.items.updateItems([item.id], (drafts) => {
+      for (const d of drafts) delete d.metadata[CONC_END_KEY];
+    });
+  } catch {
+    /* the GM's own copy goes away next time */
+  }
+  void syncConcentration(characterId);
+}
+const handledConcEnds = new Set<string>();
+
 async function handleItemsChange(items: Item[]) {
   // Token HP only feeds back into the sheet while it's kept in sync with Stat Bubbles
   const syncOn = loadSettings().syncBubbles;
   for (const item of items) {
     if (!ownsLink(item)) continue;
     const link = readLink(item.metadata)!;
+    if (item.metadata[CONC_END_KEY]) void handleConcentrationEnded(item, link.characterId);
     const b = readBubbles(item);
     const last = lastSeen.get(item.id);
     if (!last) {
@@ -308,30 +350,39 @@ async function handleItemsChange(items: Item[]) {
 function watchTurns() {
   let last: string | undefined;
   let primed = false;
-  const check = async (metadata: Record<string, unknown>) => {
-    const combat = readPublicCombat(metadata);
-    const key = combat?.started && combat.turn ? `${combat.id}:${combat.round}:${combat.turn}` : undefined;
+  let sync: FightSync = {};
+  const check = async (next: FightSync) => {
+    sync = next;
+    const state = sync.fight;
+    const key = state?.started && state.turn ? `${state.id}:${state.round}:${state.turn}` : undefined;
     if (primed && key === last) return;
     // Not on the first look: only when the turn moves on
     const announce = primed && key !== undefined;
     last = key;
     primed = true;
-    if (!announce || !combat) return;
-    const c = combat.list.find((x) => x.id === combat.turn);
+    if (!announce || !state) return;
+    const c = findCombatant(state, state.turn);
     if (!c?.tokenId || c.kind !== "character") return;
     const [token] = await OBR.scene.items.getItems([c.tokenId]);
     const link = token && readLink(token.metadata);
     if (link && player && link.ownerId === player.id) void notify(`${c.name}: it's your turn!`, "INFO");
   };
   const look = async (ready: boolean) => {
-    if (!ready) return;
+    if (!ready) {
+      sync = sceneChanged(sync);
+      return;
+    }
     try {
-      await check(await OBR.scene.getMetadata());
+      await check(fromScene(sceneChanged(sync), readCombat(await OBR.scene.getMetadata())));
     } catch {
       /* no scene */
     }
   };
-  OBR.scene.onMetadataChange((m) => void check(m).catch(() => undefined));
+  OBR.broadcast.onMessage(FIGHT_CHANNEL, (e) => {
+    const m = readFightMessage(e.data);
+    if (m) void check(fromBroadcast(sync, m)).catch(() => undefined);
+  });
+  OBR.scene.onMetadataChange((m) => void check(fromScene(sync, readCombat(m))).catch(() => undefined));
   OBR.scene.onReadyChange((r) => void look(r));
   void OBR.scene.isReady().then((r) => look(r));
 }
@@ -348,6 +399,7 @@ async function main() {
 
   startTableLog(() => player);
   startSheetSharing(() => player);
+  startStateSharing(() => player);
   await setupContextMenu(player);
   await setupMonsterMenus();
   await setupCombatMenu();
@@ -357,10 +409,26 @@ async function main() {
   schedulePartyPublish(1500);
   window.addEventListener("storage", (e) => {
     if (!e.key) return;
-    if (e.key === "dcs.characters" || e.key.startsWith("dcs.state.") || e.key.startsWith("dcs.fetched.")) {
+    if (e.key === "dcs.characters" || e.key.startsWith("dcs.state.") || e.key.startsWith("dcs.fetched.") || e.key.startsWith("dcs.art.")) {
       schedulePartyPublish();
     }
+    // Concentration started or ended on a sheet: the turn order reads it from the token
+    if (e.key.startsWith("dcs.state.")) {
+      const id = e.key.slice("dcs.state.".length);
+      const before = (() => {
+        try {
+          return (JSON.parse(e.oldValue || "{}") as Partial<LocalState>).concentration?.name;
+        } catch {
+          return undefined;
+        }
+      })();
+      const after = concentrationOf(id).conc;
+      if (before !== after) void syncConcentration(id);
+    }
   });
+
+  // Panels that were popped out before a reload come back
+  void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
 
   onFrameMessage((message) => {
     if (message.type === "vitals") {
@@ -368,6 +436,10 @@ async function main() {
       void handleVitals(message.characterId, { hp, maxHp, tempHp, ac });
     }
     if (message.type === "initiative") void handleInitiative(message.characterId, message.total);
+    if (message.type === "place-token") {
+      const { link, image, cells } = message;
+      void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
+    }
   });
 
   let stopItems: (() => void) | undefined;

@@ -3,11 +3,13 @@
  * the background page). They share an origin, so a BroadcastChannel works.
  */
 import { FRAME_CHANNEL } from "./ids";
+import type { PlaceRequest } from "./placeToken";
 
 export type FrameMessage =
   | { type: "vitals"; characterId: string; name: string; hp?: number; maxHp?: number; tempHp?: number; ac?: number }
   | { type: "initiative"; characterId: string; total: number }
-  | { type: "linked"; itemId: string; characterId: string };
+  | { type: "linked"; itemId: string; characterId: string }
+  | ({ type: "place-token" } & PlaceRequest);
 
 let channel: BroadcastChannel | undefined;
 

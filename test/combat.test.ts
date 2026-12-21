@@ -9,13 +9,20 @@ import {
   moveCombatant,
   nextTurn,
   previousTurn,
-  publicView,
   removeCombatant,
   removeEffect,
   sortCombatants,
   startCombat,
   turnOrder,
+  placeCombatant,
+  characterConcentration,
+  readCombat,
+  isCombat,
+  fightView,
 } from "../src/dm/combat";
+import type { Item } from "@owlbear-rodeo/sdk";
+import { MONSTER_KEY } from "../src/dm/instances";
+import { BUBBLES_KEY, FIGHT_KEY, LINK_KEY, VITALS_KEY } from "../src/obr/ids";
 
 let n = 0;
 function c(name: string, initiative?: number, extra: Partial<Combatant> = {}): Combatant {
@@ -167,43 +174,174 @@ describe("effects", () => {
   });
 });
 
-describe("what players see", () => {
-  const vis = (hidden: string[] = []) => ({
-    visible: (x: Combatant) => !hidden.includes(x.id),
-    health: (x: Combatant) => (x.kind === "monster" ? ("bloodied" as const) : undefined),
-    conditions: (x: Combatant) => (x.id === "orc" ? ["prone"] : []),
-    concentration: () => "Bless",
+describe("conditions effects give", () => {
+  it("only takes away what it gave: a target that was already prone stays prone", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    startCombat(s);
+    const has = (id: string, cond: string) => id === "bob" && cond === "prone";
+    const r = addEffect(s, effect({ name: "Laughter", targets: ["bob"], conditions: ["prone", "incapacitated"] }), () => undefined, has);
+    expect(r.conditions).toEqual([{ combatant: "bob", add: ["incapacitated"] }]);
+    expect(removeEffect(s, "Laughter")).toEqual([{ combatant: "bob", remove: ["incapacitated"] }]);
   });
 
-  it("leaves out hidden combatants, monster HP and concentration, and secret effects", () => {
-    const s = fight(c("Ann", 20), c("Orc", 15, { kind: "monster", instanceId: "i1" }), c("Lurker", 12, { kind: "monster" }));
+  it("hands a condition over to another effect that gives it too", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    startCombat(s);
+    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
+    const has = (id: string, cond: string) => id === "bob" && cond === "restrained";
+    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), () => undefined, has);
+    expect(removeEffect(s, "Web")).toEqual([]);
+    expect(removeEffect(s, "Net")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
+  });
+
+  it("a combatant who leaves loses what effects on others gave them", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    startCombat(s);
+    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }), () => undefined);
+    const r = removeCombatant(s, "cat");
+    expect(r.conditions).toEqual([{ combatant: "cat", remove: ["restrained"] }]);
+    expect(s.effects[0].targets).toEqual(["bob"]);
+  });
+});
+
+describe("placing in the order", () => {
+  it("moves someone to a place, one step at a time", () => {
+    const s = fight(c("Ann", 20), c("Bob", 15), c("Cat", 10), c("Dan", 5));
+    placeCombatant(s, "dan", 0);
+    expect(names(s)).toEqual(["Dan", "Ann", "Bob", "Cat"]);
+    placeCombatant(s, "dan", 2);
+    expect(names(s)).toEqual(["Ann", "Bob", "Dan", "Cat"]);
+    placeCombatant(s, "ann", 99);
+    expect(names(s)).toEqual(["Bob", "Dan", "Cat", "Ann"]);
+  });
+});
+
+describe("a character's concentration", () => {
+  it("comes from their sheet, unless the DM changed it since", () => {
+    expect(characterConcentration({}, { conc: "Bless", concAt: 10 })).toBe("Bless");
+    expect(characterConcentration({ concentration: undefined, concAt: 20 }, { conc: "Bless", concAt: 10 })).toBeUndefined();
+    expect(characterConcentration({ concentration: "Hex", concAt: 5 }, { conc: "Bless", concAt: 10 })).toBe("Bless");
+    expect(characterConcentration({ concentration: "Hex", concAt: 5 }, undefined)).toBe("Hex");
+    expect(characterConcentration({}, { conc: "Bless" })).toBe("Bless");
+  });
+});
+
+describe("the fight on the scene", () => {
+  it("reads only this version's fights", () => {
+    const s = emptyCombat("f9", 0);
+    expect(readCombat({ [FIGHT_KEY]: s })?.id).toBe("f9");
+    expect(readCombat({ [FIGHT_KEY]: { v: 1, id: "old", list: [] } })).toBeUndefined();
+    expect(readCombat({})).toBeUndefined();
+    expect(isCombat({ ...s, combatants: "x" })).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// What the DM and the players see
+// ---------------------------------------------------------------------------
+
+function token(id: string, opts: { name?: string; visible?: boolean; monster?: { hp: number; max: number; ac: number; conc?: string }; bubbles?: Record<string, unknown>; owner?: string; conc?: string } = {}): Item {
+  const metadata: Record<string, unknown> = {};
+  if (opts.monster) {
+    metadata[MONSTER_KEY] = { v: 2, u: "u-" + id, t: id, m: "srd:orc", mn: "Orc", n: opts.name ?? id, c: 0, conc: opts.monster.conc };
+    metadata[BUBBLES_KEY] = { health: opts.monster.hp, "max health": opts.monster.max, "armor class": opts.monster.ac, hide: true };
+  }
+  if (opts.bubbles) metadata[BUBBLES_KEY] = opts.bubbles;
+  if (opts.owner) metadata[LINK_KEY] = { characterId: "ch-" + id, name: id, ownerId: opts.owner };
+  if (opts.conc) metadata[VITALS_KEY] = { conc: opts.conc, concAt: 1, updatedAt: 1 };
+  return { id, type: "IMAGE", name: id, visible: opts.visible ?? true, metadata, layer: "CHARACTER", image: { url: `https://x/${id}.png`, width: 10, height: 10, mime: "image/png" } } as unknown as Item;
+}
+
+function viewOf(s: CombatState, role: "GM" | "PLAYER", tokens: Item[], conditions: [string, string[]][] = []) {
+  return fightView(s, { role, tokens: new Map(tokens.map((t) => [t.id, t])), conditions: new Map(conditions) });
+}
+
+describe("what players see", () => {
+  const make = () => {
+    const s = fight(
+      c("Ann", 20, { tokenId: "ann-t" }),
+      c("Orc", 15, { kind: "monster", tokenId: "orc-t" }),
+      c("Lurker", 12, { kind: "monster", tokenId: "lurker-t" }),
+      c("Lair", 20, { tokenId: undefined, kind: "other", hidden: true, initBonus: -1 }),
+    );
+    const tokens = [
+      token("ann-t", { owner: "p1", conc: "Bless", bubbles: { health: 9, "max health": 12, "armor class": 16 } }),
+      token("orc-t", { name: "Orc", monster: { hp: 4, max: 15, ac: 13, conc: "Hex" } }),
+      token("lurker-t", { name: "Lurker", visible: false, monster: { hp: 30, max: 30, ac: 15 } }),
+    ];
+    return { s, tokens };
+  };
+
+  it("leaves out hidden creatures and entries, monster numbers and concentration, and secret effects", () => {
+    const { s, tokens } = make();
     startCombat(s);
     addEffect(s, effect({ name: "Bless", targets: ["ann"], turnsLeft: 10 }), () => undefined);
     addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }), () => undefined);
-    const v = publicView(s, vis(["lurker"]));
-    expect(v.list.map((x) => x.name)).toEqual(["Ann", "Orc"]);
-    const orc = v.list[1];
-    expect(orc).toEqual({ id: "orc", name: "Orc", kind: "monster", tokenId: "t-Orc", init: 15, health: "bloodied", conditions: ["prone"], effects: [] });
-    expect(v.list[0].concentration).toBe("Bless");
-    expect(v.list[0].effects).toEqual([{ name: "Bless", left: 10 }]);
-    expect(JSON.stringify(v)).not.toMatch(/Lurker|lurker|Mind link|"hp"|instanceId|i1/);
+    const v = viewOf(s, "PLAYER", tokens, [["orc-t", ["prone"]]]);
+    expect(v.rows.map((r) => r.name)).toEqual(["Ann", "Orc"]);
+    const orc = v.rows[1];
+    expect(orc.health).toBe("bloodied");
+    expect([orc.hp, orc.maxHp, orc.ac, orc.concentration]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(orc.conditions).toEqual(["prone"]);
+    expect(orc.effects).toEqual([]);
+    const ann = v.rows[0];
+    expect([ann.hp, ann.maxHp, ann.ac, ann.concentration, ann.owner]).toEqual([9, 12, 16, "Bless", "p1"]);
+    expect(ann.effects.map((e) => [e.name, e.left])).toEqual([["Bless", 10]]);
+    expect(JSON.stringify(v)).not.toMatch(/Lurker|lurker|Mind link|Lair|Hex/);
+    expect(v.hiddenCount).toBe(0);
   });
 
-  it("keeps the turn marker on the last revealed combatant while a hidden one acts", () => {
-    const s = fight(c("Lurker", 25, { kind: "monster" }), c("Ann", 20), c("Bob", 10), c("Ghost", 5, { kind: "monster" }));
+  it("shows the GM everything, marking what players can't see", () => {
+    const { s, tokens } = make();
     startCombat(s);
-    let v = publicView(s, vis(["lurker", "ghost"]));
+    addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }), () => undefined);
+    const v = viewOf(s, "GM", tokens);
+    expect(v.rows.map((r) => [r.name, r.hidden])).toEqual([
+      ["Ann", false],
+      ["Lair", true],
+      ["Orc", false],
+      ["Lurker", true],
+    ]);
+    const orc = v.rows.find((r) => r.name === "Orc")!;
+    expect([orc.hp, orc.maxHp, orc.ac, orc.concentration]).toEqual([4, 15, 13, "Hex"]);
+    expect(orc.effects.map((e) => [e.name, e.secret])).toEqual([["Mind link", true]]);
+    expect(v.hiddenCount).toBe(2);
+  });
+
+  it("keeps players' turn marker on the last revealed combatant while a hidden one acts", () => {
+    const s = fight(c("Lurker", 25, { kind: "monster", tokenId: "l" }), c("Ann", 20, { tokenId: "a" }), c("Bob", 10, { tokenId: "b" }), c("Ghost", 5, { kind: "monster", tokenId: "g" }));
+    const tokens = [token("l", { visible: false }), token("a"), token("b"), token("g", { visible: false })];
+    startCombat(s);
+    let v = viewOf(s, "PLAYER", tokens);
     expect([v.turn, v.round]).toEqual([undefined, 1]);
     nextTurn(s); // Ann
     nextTurn(s); // Bob
     nextTurn(s); // Ghost
-    v = publicView(s, vis(["lurker", "ghost"]));
+    v = viewOf(s, "PLAYER", tokens);
     expect([v.turn, v.round]).toEqual(["bob", 1]);
     nextTurn(s); // Lurker, round 2
-    v = publicView(s, vis(["lurker", "ghost"]));
+    v = viewOf(s, "PLAYER", tokens);
     expect([v.turn, v.round]).toEqual(["bob", 1]);
     nextTurn(s); // Ann, round 2
-    v = publicView(s, vis(["lurker", "ghost"]));
+    v = viewOf(s, "PLAYER", tokens);
     expect([v.turn, v.round]).toEqual(["ann", 2]);
+    // The GM sees the real turn
+    expect(viewOf(s, "GM", tokens).turn).toBe("ann");
+  });
+
+  it("a revealed token shows up for players at once, and a monster at 0 HP is out", () => {
+    const s = fight(c("Orc", 15, { kind: "monster", tokenId: "o" }));
+    const hidden = [token("o", { visible: false, monster: { hp: 0, max: 15, ac: 13 } })];
+    expect(viewOf(s, "PLAYER", hidden).rows).toEqual([]);
+    const shown = [token("o", { name: "Orc 2", visible: true, monster: { hp: 0, max: 15, ac: 13 } })];
+    const row = viewOf(s, "PLAYER", shown).rows[0];
+    // The monster's own (renamed) name wins over the turn order's copy
+    expect([row.name, row.health, row.out]).toEqual(["Orc 2", "down", true]);
+  });
+
+  it("keeps a character's HP from players when Stat Bubbles hides it", () => {
+    const s = fight(c("Ann", 20, { tokenId: "a" }));
+    const v = viewOf(s, "PLAYER", [token("a", { bubbles: { health: 5, "max health": 10, "armor class": 12, hide: true } })]);
+    expect([v.rows[0].hp, v.rows[0].ac]).toEqual([undefined, undefined]);
   });
 });

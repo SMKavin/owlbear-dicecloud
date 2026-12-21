@@ -9,7 +9,8 @@ import { DockedCard, Empty, IconButton } from "../components";
 import { RollCardView } from "../RollCardView";
 import { gmApplyHandler } from "../views/LogTab";
 import { inOwlbear, whenReady } from "../../obr/env";
-import { pluginId, extensionPath } from "../../obr/ids";
+import { pluginId } from "../../obr/ids";
+import { openPanel } from "../panels";
 import { getMonster } from "../../dm/library";
 import { linkToken } from "../../dm/tokens";
 import { MonsterSearch } from "./MonsterLibrary";
@@ -47,13 +48,8 @@ export function MonsterLinkView({ itemId }: { itemId: string }) {
       const inst = await linkToken(itemId, monster);
       if (inOwlbear) {
         void OBR.notification.show(`${tokenName || "The token"} is now ${inst.name}`);
-        // Straight to its sheet
-        await OBR.popover.open({
-          id: pluginId("monster-sheet"),
-          url: extensionPath(`index.html?view=monster&inst=${encodeURIComponent(inst.id)}`),
-          width: 400,
-          height: 700,
-        });
+        // Straight to its sheet, in a panel that stays open over the map
+        await openPanel(`monster:${itemId}`);
       }
       close();
     } catch (err) {
@@ -75,7 +71,7 @@ export function MonsterLinkView({ itemId }: { itemId: string }) {
 }
 
 /** A monster token's combat sheet in its own popover. */
-export function MonsterSheetView({ instanceId }: { instanceId: string }) {
+export function MonsterSheetView({ tokenId }: { tokenId: string }) {
   const app = useApp();
   const close = () => (inOwlbear ? void OBR.popover.close(pluginId("monster-sheet")) : window.close());
   return (
@@ -84,7 +80,7 @@ export function MonsterSheetView({ instanceId }: { instanceId: string }) {
         <div className="popover-close">
           <IconButton icon="close" label="Close" onClick={close} />
         </div>
-        <InstanceSheet id={instanceId} />
+        <InstanceSheet id={tokenId} />
         {app.lastCard ? (
           <DockedCard>
             <RollCardView card={app.lastCard} compact onClose={app.dismissCard} onApply={gmApplyHandler(app)} />

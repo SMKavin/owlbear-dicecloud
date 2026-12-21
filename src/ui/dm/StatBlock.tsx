@@ -56,7 +56,13 @@ function damageText(d: Damage[]): string {
   return d.map((x) => `${x.dice}${x.type ? " " + x.type : ""}`).join(" + ");
 }
 
-function ActionEntry({ action, rolls, uses }: { action: MonsterAction; rolls?: StatBlockRolls; uses?: StatBlockUses }) {
+/** First sentence of a description, for compact lists. */
+function firstSentence(text: string): string {
+  const m = /^(.{20,220}?[.!?])(\s|$)/s.exec(text.trim());
+  return m ? m[1] : text.length > 220 ? text.slice(0, 220) + "…" : text;
+}
+
+export function ActionEntry({ action, rolls, uses, brief }: { action: MonsterAction; rolls?: StatBlockRolls; uses?: StatBlockUses; brief?: boolean }) {
   const found = !action.attacks?.length ? textRolls(action.desc) : undefined;
   const label = usesLabel(action);
   const limit = action.uses?.perDay ?? (action.uses?.recharge || action.uses?.rest ? 1 : 0);
@@ -112,7 +118,18 @@ function ActionEntry({ action, rolls, uses }: { action: MonsterAction; rolls?: S
           ) : null}
         </div>
       ) : null}
-      {action.desc ? <Markdown text={action.desc} className="sb-desc" /> : null}
+      {action.desc ? (
+        brief && firstSentence(action.desc) !== action.desc.trim() ? (
+          <details className="sb-brief">
+            <summary>
+              <Markdown text={firstSentence(action.desc)} className="sb-desc" inline />
+            </summary>
+            <Markdown text={action.desc} className="sb-desc" />
+          </details>
+        ) : (
+          <Markdown text={action.desc} className="sb-desc" />
+        )
+      ) : null}
     </div>
   );
 }
@@ -123,12 +140,15 @@ export function StatBlock({
   uses,
   sourceName,
   showHeader = true,
+  brief,
 }: {
   monster: Monster;
   rolls?: StatBlockRolls;
   uses?: StatBlockUses;
   sourceName?: string;
   showHeader?: boolean;
+  /** Long descriptions fold away (for pop-out panels). */
+  brief?: boolean;
 }) {
   const skills = Object.entries(m.skills ?? {});
   const defenses: [string, string][] = [
@@ -239,7 +259,7 @@ export function StatBlock({
               {key === "legendaryActions" && m.legendaryCount ? <span className="muted small"> ({m.legendaryCount} a round)</span> : null}
             </h3>
             {list.map((a, i) => (
-              <ActionEntry key={`${a.name}-${i}`} action={a} rolls={rolls} uses={uses} />
+              <ActionEntry key={`${a.name}-${i}`} action={a} rolls={rolls} uses={uses} brief={brief} />
             ))}
           </section>
         );

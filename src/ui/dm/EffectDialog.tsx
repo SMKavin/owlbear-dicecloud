@@ -1,74 +1,99 @@
-/** Starting an effect in a fight: who it's on, who it's from, how long it lasts. */
-import { useState } from "react";
-import { DURATIONS, type Combatant, type Effect, type TurnPoint } from "../../dm/combat";
-import { CONDITIONS } from "../../dm/monster";
+/**
+ * Starting an effect in a fight. Pick a spell or feature from the list
+ * (Bless, Hold Person, Hex...) and its duration, concentration, conditions
+ * and marker fill in; then say who it's from and who it's on.
+ */
+import { useEffect, useMemo, useState } from "react";
+import { DURATIONS, type Combatant, type TurnPoint } from "../../dm/combat";
+import type { NewEffect } from "../../dm/fightStore";
+import { EffectPreset, findPreset, searchPresets } from "../../dm/effects";
+import { BASIC_CONDITIONS, conditionLabel } from "../../dm/conditionNames";
 import { Dialog } from "../components";
+import { useMarkerConditions } from "./ConditionPicker";
 
-const COMMON = [
-  "Bane",
-  "Bless",
-  "Blur",
-  "Concentration",
-  "Dodge",
-  "Entangle",
-  "Faerie Fire",
-  "Haste",
-  "Hex",
-  "Hold Monster",
-  "Hold Person",
-  "Hunter's Mark",
-  "Invisibility",
-  "Mage Armor",
-  "Mirror Image",
-  "Protection from Evil and Good",
-  "Shield",
-  "Shield of Faith",
-  "Slow",
-  "Spirit Guardians",
-  "Web",
-];
+export type { NewEffect };
 
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
-export type NewEffect = Omit<Effect, "id" | "round">;
+const POPULAR = ["Bless", "Bane", "Hold Person", "Hex", "Hunter's Mark", "Haste", "Faerie Fire", "Shield of Faith", "Spirit Guardians", "Entangle", "Web", "Dodge"];
 
 export function EffectDialog({
   combatants,
   targets: initialTargets,
   source: initialSource,
+  name: initialName,
+  selectedTargets,
   onAdd,
   onClose,
 }: {
   combatants: Combatant[];
   targets: string[];
   source?: string;
+  /** Start from this effect (a spell someone is concentrating on). */
+  name?: string;
+  /** Combatants whose tokens are selected on the map now. */
+  selectedTargets?: string[];
   onAdd: (e: NewEffect) => void | Promise<void>;
   onClose: () => void;
 }) {
-  const [name, setName] = useState("");
+  const markerNames = useMarkerConditions();
+  const [query, setQuery] = useState(initialName ?? "");
+  const [name, setName] = useState(initialName ?? "");
   const [targets, setTargets] = useState<string[]>(initialTargets);
   const [source, setSource] = useState<string>(initialSource ?? "");
   const [concentration, setConcentration] = useState(false);
-  const [duration, setDuration] = useState(4); // 1 minute
+  const [rounds, setRounds] = useState<number | undefined>(10);
+  const [roundsText, setRoundsText] = useState("10");
+  const [countOn, setCountOn] = useState<"source" | "target">("source");
   const [when, setWhen] = useState<TurnPoint>("start");
-  const [on, setOn] = useState<string>("");
   const [conditions, setConditions] = useState<string[]>([]);
+  const [markers, setMarkers] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [remind, setRemind] = useState(false);
   const [secret, setSecret] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [picked, setPicked] = useState<string | undefined>(() => findPreset(initialName)?.name);
 
-  const counted = on || source || targets[0] || "";
-  const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
-  const valid = name.trim() && targets.length > 0;
-  const nameOf = (id: string) => combatants.find((c) => c.id === id)?.name ?? "";
+  const apply = (p: EffectPreset) => {
+    setPicked(p.name);
+    setName(p.name);
+    setQuery(p.name);
+    setConcentration(!!p.concentration);
+    setRounds(p.rounds);
+    setRoundsText(p.rounds === undefined ? "" : String(p.rounds));
+    setCountOn(p.countOn ?? "source");
+    setWhen(p.when ?? (p.countOn === "target" ? "end" : "start"));
+    setConditions(p.conditions ?? []);
+    setMarkers(p.markers ?? []);
+    setNote(p.note ?? "");
+    setRemind(!!p.remind);
+    if (p.self && source && !targets.length) setTargets([source]);
+  };
 
+  // A spell someone is concentrating on: start from its preset
+  useEffect(() => {
+    const p = findPreset(initialName);
+    if (p) apply(p);
+    else if (initialName) setConcentration(true);
+    // Only when the dialog opens
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const results = useMemo(() => {
+    const q = query.trim();
+    if (!q) return POPULAR.map((n) => findPreset(n)).filter((p): p is EffectPreset => !!p);
+    return searchPresets(q).slice(0, 12);
+  }, [query]);
+
+  const byId = new Map(combatants.map((c) => [c.id, c]));
+  const toggleTarget = (id: string) => setTargets((t) => (t.includes(id) ? t.filter((x) => x !== id) : [...t, id]));
+  const toggleCondition = (c: string) => setConditions((list) => (list.includes(c) ? list.filter((x) => x !== c) : [...list, c]));
+  const markersShown = markers.filter((m) => !markerNames || markerNames.some((n) => n.toLowerCase() === m.toLowerCase()));
+
+  const valid = name.trim() !== "" && (targets.length > 0 || !!source);
   const submit = async () => {
-    if (!valid) return;
+    if (!valid || busy) return;
     setBusy(true);
     try {
+      const on = countOn === "target" ? targets[0] : source || targets[0];
       await onAdd({
         name: name.trim(),
         note: note.trim() || undefined,
@@ -76,11 +101,12 @@ export function EffectDialog({
         source: source || undefined,
         concentration: concentration && !!source,
         conditions,
-        turnsLeft: DURATIONS[duration].rounds,
+        markers: markers.length ? markers : undefined,
+        turnsLeft: rounds,
         when,
-        on: counted || undefined,
-        remind: remind || undefined,
-        secret: secret || undefined,
+        on,
+        remind,
+        secret,
       });
       onClose();
     } finally {
@@ -88,111 +114,165 @@ export function EffectDialog({
     }
   };
 
+  const sourceRow = source ? byId.get(source) : undefined;
+
   return (
     <Dialog
-      title="New effect"
+      title="Add an effect"
       onClose={onClose}
       className="effect-dialog"
       actions={
-        <button type="button" className="primary" disabled={!valid || busy} onClick={() => void submit()}>
-          Start it
-        </button>
+        <>
+          <button type="button" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="button" className="primary" disabled={!valid || busy} onClick={() => void submit()}>
+            {busy ? "Adding…" : "Add effect"}
+          </button>
+        </>
       }
     >
-      <label className="field">
-        Name
+      <div className="ed-search">
         <input
           data-autofocus
-          list="effect-names"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && void submit()}
-          placeholder="Bless, Hold Person, Web…"
+          value={query}
+          placeholder="Search spells and effects: Bless, Hold Person, Hex…"
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setName(e.target.value);
+            setPicked(undefined);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && results[0] && !picked) {
+              e.preventDefault();
+              apply(results[0]);
+            }
+          }}
           aria-label="Effect name"
         />
-        <datalist id="effect-names">
-          {COMMON.map((n) => (
-            <option key={n} value={n} />
-          ))}
-        </datalist>
-      </label>
-      <div className="field">
-        On
-        <div className="chip-pick" role="group" aria-label="Targets">
-          {combatants.map((c) => (
-            <button key={c.id} type="button" className={`chip ${targets.includes(c.id) ? "on" : ""}`} aria-pressed={targets.includes(c.id)} onClick={() => toggle(targets, setTargets, c.id)}>
-              {c.name}
+        <div className="ed-results" role="listbox" aria-label="Effects">
+          {results.map((p) => (
+            <button key={p.name} type="button" role="option" aria-selected={picked === p.name} className={`chip ${picked === p.name ? "on" : ""}`} onClick={() => apply(p)} title={p.note}>
+              {p.concentration ? "◎ " : ""}
+              {p.name}
             </button>
           ))}
+          {query.trim() && !results.length ? <span className="muted small">Not in the list: it'll be added as “{query.trim()}”. Set it up below.</span> : null}
         </div>
+        {picked && note ? <p className="ed-note small">{note}</p> : null}
       </div>
-      <div className="me-row">
-        <label className="me-grow">
+
+      <div className="ed-grid">
+        <label className="ed-label" htmlFor="ed-source">
           From
-          <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source">
-            <option value="">nobody in particular</option>
+        </label>
+        <div>
+          <select id="ed-source" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="">Nobody in particular</option>
             {combatants.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
               </option>
             ))}
           </select>
-        </label>
-        <label className="check-row" title={source ? "It ends when they stop concentrating" : "Choose who it's from first"}>
-          <input type="checkbox" checked={concentration && !!source} disabled={!source} onChange={(e) => setConcentration(e.target.checked)} /> Concentration
-        </label>
-      </div>
-      <div className="me-row">
-        <label className="me-grow">
-          Lasts
-          <select value={duration} onChange={(e) => setDuration(Number(e.target.value))} aria-label="Duration">
-            {DURATIONS.map((d, i) => (
-              <option key={d.label} value={i}>
-                {d.label}
-              </option>
-            ))}
+          {sourceRow?.concentration && concentration && sourceRow.concentration !== name.trim() ? (
+            <div className="hint small">{sourceRow.name} stops concentrating on {sourceRow.concentration}.</div>
+          ) : null}
+        </div>
+
+        <span className="ed-label">On</span>
+        <div className="ed-targets">
+          {combatants.map((c) => (
+            <button key={c.id} type="button" className={`chip ${targets.includes(c.id) ? "on" : ""}`} aria-pressed={targets.includes(c.id)} onClick={() => toggleTarget(c.id)}>
+              {c.name}
+            </button>
+          ))}
+          {selectedTargets?.length ? (
+            <button type="button" className="link-btn small" onClick={() => setTargets([...new Set([...targets, ...selectedTargets])])}>
+              + the selected tokens
+            </button>
+          ) : null}
+        </div>
+
+        <span className="ed-label">Lasts</span>
+        <div className="ed-durations">
+          {DURATIONS.map((d) => (
+            <button
+              key={d.label}
+              type="button"
+              className={`chip ${rounds === d.rounds ? "on" : ""}`}
+              title={d.label}
+              onClick={() => {
+                setRounds(d.rounds);
+                setRoundsText(d.rounds === undefined ? "" : String(d.rounds));
+              }}
+            >
+              {d.short}
+            </button>
+          ))}
+          <input
+            className="ed-rounds"
+            inputMode="numeric"
+            value={roundsText}
+            placeholder="∞"
+            aria-label="Rounds"
+            onChange={(e) => {
+              setRoundsText(e.target.value);
+              const n = Math.floor(Number(e.target.value));
+              setRounds(e.target.value.trim() === "" ? undefined : Number.isFinite(n) && n > 0 ? n : rounds);
+            }}
+          />
+          <span className="muted small">rounds</span>
+        </div>
+
+        <span className="ed-label">Counts</span>
+        <div className="ed-count small">
+          on{" "}
+          <select value={countOn} onChange={(e) => setCountOn(e.target.value as "source" | "target")} aria-label="Whose turns count it down">
+            <option value="source">{sourceRow ? `${sourceRow.name}'s` : "the source's"} turns</option>
+            <option value="target">its target's turns</option>
+          </select>{" "}
+          at the{" "}
+          <select value={when} onChange={(e) => setWhen(e.target.value as TurnPoint)} aria-label="When in the turn">
+            <option value="start">start</option>
+            <option value="end">end</option>
           </select>
-        </label>
-        {DURATIONS[duration].rounds ? (
-          <label className="me-grow">
-            Counted at the
-            <span className="row gap">
-              <select value={when} onChange={(e) => setWhen(e.target.value as TurnPoint)} aria-label="Counted at">
-                <option value="start">start</option>
-                <option value="end">end</option>
-              </select>
-              <span>of</span>
-              <select value={counted} onChange={(e) => setOn(e.target.value)} aria-label="Whose turn">
-                {combatants.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}'s turn
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-        ) : null}
-      </div>
-      <div className="field">
-        Conditions while it lasts
-        <div className="chip-pick" role="group" aria-label="Conditions">
-          {CONDITIONS.filter((c) => c !== "exhaustion").map((c) => (
-            <button key={c} type="button" className={`chip small ${conditions.includes(c) ? "on" : ""}`} aria-pressed={conditions.includes(c)} onClick={() => toggle(conditions, setConditions, c)}>
-              {cap(c)}
+        </div>
+
+        <span className="ed-label">Conditions</span>
+        <div className="ed-conditions">
+          {BASIC_CONDITIONS.map((c) => (
+            <button key={c} type="button" className={`chip small ${conditions.includes(c) ? "on condition" : ""}`} aria-pressed={conditions.includes(c)} onClick={() => toggleCondition(c)}>
+              {conditionLabel(c)}
             </button>
           ))}
         </div>
+
+        {markersShown.length ? (
+          <>
+            <span className="ed-label">Marker</span>
+            <div className="small">
+              {markersShown.join(", ")} <span className="muted">(Condition Markers shows it on the map while it lasts)</span>
+            </div>
+          </>
+        ) : null}
+
+        <span className="ed-label">Note</span>
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What it does (optional)" aria-label="Note" />
       </div>
-      <label className="field">
-        Note
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Wisdom save at the end of each turn" aria-label="Note" />
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> Remind me at the {when} of {nameOf(counted) || "its"}'s turns
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it (players don't)
-      </label>
+
+      <div className="ed-checks">
+        <label className="check-row" title={source ? undefined : "Choose who it's from first"}>
+          <input type="checkbox" checked={concentration} disabled={!source} onChange={(e) => setConcentration(e.target.checked)} /> Needs concentration{" "}
+          <span className="muted small">(ends when {sourceRow ? sourceRow.name : "they"} stop{sourceRow ? "s" : ""} concentrating)</span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> Remind me each time it counts down <span className="muted small">(a save to roll)</span>
+        </label>
+        <label className="check-row">
+          <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it
+        </label>
+      </div>
     </Dialog>
   );
 }

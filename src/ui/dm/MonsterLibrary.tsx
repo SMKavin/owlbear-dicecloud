@@ -8,8 +8,10 @@ import { Dialog, Empty, Spinner } from "../components";
 import { Icon } from "../Icon";
 import { MonsterQuery, copyAsCustom, deleteCustom, entryLine, restoreCustom, searchMonsters, CUSTOM_SOURCE } from "../../dm/library";
 import { Monster, SIZES, TYPES, crLabel, exportMonsters } from "../../dm/monster";
-import { addMonsterTokens, linkToken, readMonsterLink } from "../../dm/tokens";
-import { useLibrary, useMonster, useSelection } from "./hooks";
+import { addMonsterTokens, linkToken } from "../../dm/tokens";
+import { isMonsterToken } from "../../dm/instances";
+import { useDmSettings, useEncounters, useLibrary, useMonster, useSelection } from "./hooks";
+import { createEncounter } from "../../dm/encounters";
 import { StatBlock } from "./StatBlock";
 import { MonsterEditor } from "./MonsterEditor";
 import { ImportDialog, ExportDialog } from "./ImportExport";
@@ -166,8 +168,11 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
   const monster = useMonster(id);
   const { index } = useLibrary();
   const selection = useSelection();
+  const [settings, saveSettings] = useDmSettings();
+  const { encounters } = useEncounters();
   const [count, setCount] = useState(1);
-  const [hidden, setHidden] = useState(false);
+  const hidden = settings.placeHidden;
+  const [encounter, setEncounter] = useState<string>(() => localStorage.getItem("dcs.dm.addTo") ?? "");
   const [busy, setBusy] = useState(false);
   const [selectedToken, setSelectedToken] = useState<{ id: string; name: string } | undefined>();
 
@@ -182,7 +187,7 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
       .getItems(selection)
       .then(([item]) => {
         if (!alive) return;
-        const ok = item && item.layer === "CHARACTER" && !readMonsterLink(item.metadata) && !item.metadata[LINK_KEY];
+        const ok = item && item.layer === "CHARACTER" && !isMonsterToken(item) && !item.metadata[LINK_KEY];
         setSelectedToken(ok ? { id: item.id, name: item.name } : undefined);
       })
       .catch(() => undefined);
@@ -209,11 +214,28 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
     );
   }
   const sourceName = monster.source === "custom" ? "Your monster" : index?.sources.find((s) => s.id === monster.source)?.name;
+  const pickEncounter = (v: string) => {
+    setEncounter(v);
+    try {
+      localStorage.setItem("dcs.dm.addTo", v);
+    } catch {
+      /* private mode */
+    }
+  };
   const add = async () => {
     setBusy(true);
     try {
-      const made = await addMonsterTokens(monster, count, { hidden });
-      app.showToast(made.length === 1 ? `Added ${made[0].name} to the map${hidden ? " (hidden)" : ""}.` : `Added ${made.length} ${monster.name}s to the map${hidden ? " (hidden)" : ""}.`);
+      let enc = encounters.some((e) => e.enc.id === encounter) ? encounter : undefined;
+      const made = await addMonsterTokens(monster, count, { hidden, encounter: enc });
+      let into = enc ? encounters.find((e) => e.enc.id === enc)?.enc.name : undefined;
+      if (encounter === "new") {
+        const e = await createEncounter(made.map((m) => m.id));
+        enc = e.id;
+        into = e.name;
+        pickEncounter(e.id);
+      }
+      const what = made.length === 1 ? made[0].name : `${made.length} ${monster.name}s`;
+      app.showToast(`Added ${what} to the map${hidden ? ", hidden from players" : ""}${into ? `, in ${into}` : ""}.`);
     } catch (err) {
       app.showToast((err as Error)?.message || String(err), "error");
     } finally {
@@ -269,8 +291,20 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
           <button type="button" className="primary" disabled={busy} onClick={() => void add()}>
             Add to map
           </button>
-          <label className="check-row" title="Only you see hidden tokens until you show them">
-            <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> hidden
+          <label className="check-row" title="Only you see hidden tokens until you reveal them">
+            <input type="checkbox" checked={hidden} onChange={(e) => saveSettings({ ...settings, placeHidden: e.target.checked })} /> hidden
+          </label>
+          <label className="mp-into small">
+            in
+            <select value={encounters.some((e) => e.enc.id === encounter) || encounter === "new" ? encounter : ""} onChange={(e) => pickEncounter(e.target.value)} aria-label="Put them in an encounter">
+              <option value="">no encounter</option>
+              {encounters.map((e) => (
+                <option key={e.enc.id} value={e.enc.id}>
+                  {e.enc.name}
+                </option>
+              ))}
+              <option value="new">a new encounter</option>
+            </select>
           </label>
           {selectedToken ? (
             <button type="button" disabled={busy} onClick={() => void makeSelected()} title="Use the token you selected on the map">

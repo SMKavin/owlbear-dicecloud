@@ -45,8 +45,9 @@ import { newId, notifyDm } from "./store";
 import { cardSharing, loadDmSettings } from "./tokens";
 import { applyHpChange } from "../obr/tokens";
 import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
-import { conditionsByToken, markersByToken, setTokenCondition, setConcentratingMarker, setTokenConditions } from "./conditions";
+import { conditionsByToken, markersByToken, setTokenCondition, setTokenConditions } from "./conditions";
 import { appendFightLog } from "./fightLog";
+import { updateInstance } from "./instanceStore";
 
 export { readCombat };
 
@@ -108,9 +109,13 @@ export interface FightMessage {
   at: number;
 }
 
-/** Send the fight to every browser right away, then save it on the scene. */
-async function writeFight(state: CombatState | undefined, endedId?: string) {
-  const message: FightMessage = { v: 2, fight: state ?? null, id: state?.id ?? endedId ?? "", rev: state?.rev ?? 0, at: Date.now() };
+/**
+ * Send the fight to every browser right away, then save it on the scene.
+ * A fight that ended is sent as `null` with the revision it ended at, so an
+ * older copy arriving later doesn't bring it back.
+ */
+async function writeFight(state: CombatState | undefined, ended?: { id: string; rev: number }) {
+  const message: FightMessage = { v: 2, fight: state ?? null, id: state?.id ?? ended?.id ?? "", rev: state?.rev ?? ended?.rev ?? 0, at: Date.now() };
   // "ALL" reaches this browser's other frames too (pop-out panels, background)
   if (jsonBytes(message) < 15_500) {
     void OBR.broadcast.sendMessage(FIGHT_CHANNEL, message, { destination: "ALL" }).catch((err) => console.warn("Couldn't broadcast the fight", err));
@@ -140,7 +145,6 @@ export class Ctx {
   private instances = new Map<string, MonsterInstance>();
   private dirty = new Set<string>();
   private condOps: { tokenId: string; add: string[]; remove: string[]; markerOnly?: boolean }[] = [];
-  private concMarkers = new Map<string, boolean>();
   private concEnded: { tokenId: string; name: string }[] = [];
   notices: string[] = [];
   cards: RollCard[] = [];
@@ -190,7 +194,6 @@ export class Ctx {
     return characterConcentration(c, token ? readVitals(token.metadata) : undefined);
   }
   setConcentration(c: Combatant, name: string | undefined) {
-    const before = this.concentration(c);
     if (c.kind === "monster") {
       const inst = this.instance(c);
       if (!inst) return;
@@ -204,14 +207,13 @@ export class Ctx {
       c.concentration = name;
       c.concAt = Date.now();
     }
-    if (c.tokenId && !!before !== !!name) this.concMarkers.set(c.tokenId, !!name);
   }
   /** Down monsters miss their turns. */
   out = (c: Combatant): boolean => {
     const inst = this.instance(c);
     return !!inst && inst.hp <= 0;
   };
-  /** Write what changed on tokens: monsters, conditions, concentration markers. */
+  /** Write what changed on tokens: monsters and conditions. */
   async apply() {
     if (this.dirty.size) {
       const ids = [...this.dirty];
@@ -243,11 +245,6 @@ export class Ctx {
       for (const k of op.remove) await setTokenCondition(op.tokenId, k, false).catch((err) => console.warn("Couldn't remove a condition", err));
       for (const k of op.add) await setTokenCondition(op.tokenId, k, true, { markerOnly: op.markerOnly }).catch((err) => console.warn("Couldn't add a condition", err));
     }
-    const settings = await loadDmSettings();
-    if (settings.concentrationMarkers) {
-      for (const [tokenId, on] of this.concMarkers) await setConcentratingMarker(tokenId, on).catch(() => undefined);
-    }
-    this.concMarkers.clear();
   }
 }
 
@@ -602,7 +599,7 @@ export async function endCombat(): Promise<CombatState | undefined> {
     await ctx.load();
     const ended = [...state.effects];
     finishEffects(state, ended, endEffects(state, ended), ctx, "the fight ended");
-    await writeFight(undefined, state.id);
+    await writeFight(undefined, { id: state.id, rev: state.rev + 1 });
     notifyDm("combat");
     await ctx.apply();
     await appendFightLog(state.id, state.round, [...ctx.log, "The fight ended."]).catch(() => undefined);
@@ -617,7 +614,9 @@ export async function restoreCombat(state: CombatState) {
     const ctx = new Ctx();
     await ctx.load();
     for (const e of state.effects) applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add })), ctx);
-    state.rev += 1;
+    // Past the revision it ended at (see endCombat), so it counts as newer
+    state.rev += 2;
+    state.updatedAt = Date.now();
     await writeFight(state);
     notifyDm("combat");
     await ctx.apply();
@@ -917,3 +916,36 @@ export async function takeInitiativeRolls(items: Item[]) {
 
 /** Markers by token, for callers that already have the scene's items. */
 export { markersByToken };
+
+// ---------------------------------------------------------------------------
+// Concentration from a monster's sheet, in a fight or not
+// ---------------------------------------------------------------------------
+
+/**
+ * A monster (or anyone) on this token stops concentrating. In the fight,
+ * the effects that needed it end too; otherwise just the token changes.
+ */
+export async function endConcentrationOn(tokenId: string, why = "concentration ended"): Promise<Effect[]> {
+  const state = await loadCombat();
+  if (state?.combatants.some((c) => c.tokenId === tokenId)) {
+    const r = await stopConcentrating({ token: tokenId }, why);
+    return r?.result ?? [];
+  }
+  await updateInstance(tokenId, (inst) => {
+    inst.concentration = undefined;
+  });
+  return [];
+}
+
+/** Set what the monster on a token concentrates on (effects of what it dropped end). */
+export async function setConcentrationOn(tokenId: string, name: string | undefined) {
+  const state = await loadCombat();
+  const c = state?.combatants.find((x) => x.tokenId === tokenId);
+  if (c) {
+    await setConcentrationOf(c.id, name);
+    return;
+  }
+  await updateInstance(tokenId, (inst) => {
+    inst.concentration = name?.trim() || undefined;
+  });
+}

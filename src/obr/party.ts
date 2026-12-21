@@ -1,7 +1,9 @@
 /**
- * Party info: each player's browser publishes the characters it has, with
- * their HP and the session state tracked in Owlbear, as player metadata.
- * The GM reads it to see every player's sheet as the player sees it.
+ * Party info: each player's browser publishes a short list of the
+ * characters it has (names, pictures, HP) as player metadata, so the GM can
+ * see who's playing what. Player metadata is shared by every extension in
+ * the room, so it stays small: the session state (slots, uses) is sent to
+ * the GM over a broadcast only while a sheet is open (sheetShare.ts).
  */
 import OBR, { Player } from "@owlbear-rodeo/sdk";
 import type { LocalState } from "../sheet/state";
@@ -20,7 +22,7 @@ export interface PartyCharacter {
   ac?: number;
   /** Name of the spell being concentrated on. */
   concentration?: string;
-  /** Session state tracked in the player's browser (HP, slots, uses...). */
+  /** Older versions sent the session state here; it's sent on request now. */
   state?: Partial<LocalState>;
   /** When the player's browser last got the character from DiceCloud. */
   fetchedAt?: number;
@@ -33,8 +35,8 @@ export interface PartyInfo {
   updatedAt: number;
 }
 
-/** Player metadata is limited (16 kB, shared with other extensions). */
-const MAX_BYTES = 12000;
+/** Player metadata is shared with other extensions: keep this well under 4 kB. */
+const MAX_BYTES = 3000;
 
 export function readParty(metadata: Record<string, unknown> | undefined): PartyInfo | undefined {
   const info = metadata?.[PARTY_KEY] as PartyInfo | undefined;
@@ -45,8 +47,13 @@ export function readParty(metadata: Record<string, unknown> | undefined): PartyI
 /** Fit the info into the metadata budget: drop state of older characters first. */
 export function fitParty(info: PartyInfo): PartyInfo {
   const copy: PartyInfo = JSON.parse(JSON.stringify(info));
+  for (const c of copy.characters) {
+    delete c.state;
+    // A picture as a data URL would fill the budget alone
+    if (c.picture && (c.picture.length > 400 || c.picture.startsWith("data:"))) delete c.picture;
+    if (c.summary && c.summary.length > 120) c.summary = c.summary.slice(0, 120);
+  }
   const size = () => jsonBytes(copy);
-  for (let i = copy.characters.length - 1; i >= 0 && size() > MAX_BYTES; i--) delete copy.characters[i].state;
   while (copy.characters.length > 1 && size() > MAX_BYTES) copy.characters.pop();
   return copy;
 }

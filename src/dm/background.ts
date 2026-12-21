@@ -1,17 +1,27 @@
 /**
- * The DM's side of the background page: monster token menus, HP drawn under
- * monster tokens (for the DM only), and giving copied tokens their own HP.
- * Only runs in a GM's browser.
+ * The DM's side of the background page: menus on tokens (make a monster,
+ * its sheet, add to the turn order, put in an encounter), and keeping
+ * things in step while the DM plays:
+ *  - Owlbear's own copies of a monster token become monsters of their own;
+ *  - monsters made by older versions move onto their tokens;
+ *  - players' initiative rolls join the turn order;
+ *  - effects end when concentration does;
+ *  - Condition Markers' "Concentrating" marker follows concentration;
+ *  - monster HP and AC are drawn when Stat Bubbles isn't installed.
+ * Only one of the GM's tabs in a browser does this at a time.
  */
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { PlayerInfo, notify } from "../obr/env";
-import { LINK_KEY, extensionPath, pluginId } from "../obr/ids";
-import { startHpBars } from "./hpBars";
-import { MONSTER_KEY, duplicateToken, readMonsterLink, separateCopies, unlinkToken } from "./tokens";
-import { deleteInstance, getInstance } from "./instances";
-import { addTokens, reconcileMonsters, republish, takeInitiativeRolls } from "./combatStore";
-import { onDm } from "./store";
+import { LINK_KEY, extensionPath, pluginId, readLink, readVitals } from "../obr/ids";
+import { MONSTER_KEY, readInstance } from "./instances";
+import { deleteInstance } from "./instanceStore";
+import { duplicateToken, loadDmSettings, migrateLegacy, separateCopies } from "./tokens";
+import { addTokens, loadCombat, reconcileConcentration, takeInitiativeRolls } from "./fightStore";
+import { startMapStats } from "./mapStats";
 import { publishGmKey } from "../obr/sealed";
+import { setConcentratingMarker } from "./conditions";
+import { characterConcentration } from "./combat";
+import { openPanel } from "../ui/panels";
 
 export async function setupMonsterMenus() {
   const isMonster = { key: ["metadata", MONSTER_KEY], value: undefined, operator: "!=" as const };
@@ -49,16 +59,9 @@ export async function setupMonsterMenus() {
   await OBR.contextMenu.create({
     id: pluginId("menu/monster-sheet"),
     icons: [{ icon: extensionPath("icons/sheet.svg"), label: "Monster sheet", filter: { roles: ["GM"], every: [isMonster], max: 1 } }],
-    onClick(context, elementId) {
-      const link = readMonsterLink(context.items[0]?.metadata);
-      if (!link) return;
-      void OBR.popover.open({
-        id: pluginId("monster-sheet"),
-        url: extensionPath(`index.html?view=monster&inst=${encodeURIComponent(link.i)}`),
-        width: 400,
-        height: 700,
-        anchorElementId: elementId,
-      });
+    onClick(context) {
+      const item = context.items[0];
+      if (item) void openPanel(`monster:${item.id}`);
     },
   });
 
@@ -82,133 +85,162 @@ export async function setupMonsterMenus() {
     icons: [{ icon: extensionPath("icons/monster-off.svg"), label: "Stop being a monster", filter: { roles: ["GM"], every: [isMonster], max: 1 } }],
     async onClick(context) {
       const item = context.items[0];
-      const link = readMonsterLink(item?.metadata);
-      if (!item || !link) return;
-      await unlinkToken(item.id);
-      const others = await OBR.scene.items.getItems((i) => readMonsterLink(i.metadata)?.i === link.i);
-      if (!others.length) {
-        const inst = await getInstance(link.i);
-        if (inst) await deleteInstance(inst.id);
-      }
+      if (!item) return;
+      await deleteInstance(item.id);
       void notify("The token is no longer a monster");
     },
   });
 }
 
-/** The GM's "Add to combat" on tokens. */
+/** The GM's "Add to turn order" and "Encounter…" on tokens. */
 export async function setupCombatMenu() {
+  const token = { every: [{ key: "layer", value: "CHARACTER", coordinator: "||" as const }, { key: "layer", value: "MOUNT" }] };
   await OBR.contextMenu.create({
     id: pluginId("menu/combat-add"),
-    icons: [
-      {
-        icon: extensionPath("icons/initiative.svg"),
-        label: "Add to combat",
-        filter: { roles: ["GM"], every: [{ key: "layer", value: "CHARACTER", coordinator: "||" }, { key: "layer", value: "MOUNT" }] },
-      },
-    ],
+    icons: [{ icon: extensionPath("icons/initiative.svg"), label: "Add to turn order", filter: { roles: ["GM"], ...token } }],
     async onClick(context) {
       try {
-        const r = await addTokens(context.items.map((i) => i.id));
+        const r = await addTokens(
+          context.items.map((i) => i.id),
+          { roll: true },
+        );
         if (!r) return;
         const names = r.added.map((c) => c.name).join(", ");
-        void notify(r.added.length ? `Added to the turn order: ${names}${r.already ? ` (${r.already} already in it)` : ""}` : "Already in the turn order");
+        void notify(r.added.length ? `In the turn order: ${names}${r.already ? ` (${r.already} already in it)` : ""}` : "Already in the turn order");
       } catch (err) {
         void notify((err as Error)?.message || String(err), "ERROR");
       }
     },
   });
+  await OBR.contextMenu.create({
+    id: pluginId("menu/encounter"),
+    icons: [
+      {
+        icon: extensionPath("icons/encounter.svg"),
+        label: "Encounter…",
+        filter: { roles: ["GM"], every: [{ key: "layer", value: "CHARACTER", coordinator: "||" }, { key: "layer", value: "MOUNT", coordinator: "||" }, { key: "layer", value: "PROP" }] },
+      },
+    ],
+    onClick(context, elementId) {
+      const ids = context.items.map((i) => i.id);
+      if (!ids.length) return;
+      void OBR.popover.open({
+        id: pluginId("encounter-pick"),
+        url: extensionPath(`index.html?view=encounter-pick&items=${encodeURIComponent(ids.join(","))}`),
+        width: 300,
+        height: 380,
+        anchorElementId: elementId,
+      });
+    },
+  });
 }
 
-/** Keep the turn order current: players' rolls, revealed tokens, monster health. */
-function startCombatWatch(): () => void {
+/** Keep things in step while the DM plays (see the top of this file). */
+function startWatchers(): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let items: Item[] | undefined;
-  let monstersChanged = false;
+  let latest: Item[] | undefined;
+  /** Concentration last seen on each token, to move Condition Markers' marker when it changes. */
+  const lastConc = new Map<string, string | undefined>();
+  let concPrimed = false;
+
+  const concentrationOf = async (items: Item[]): Promise<Map<string, string | undefined>> => {
+    const state = await loadCombat();
+    const out = new Map<string, string | undefined>();
+    for (const item of items) {
+      const inst = readInstance(item);
+      if (inst) {
+        out.set(item.id, inst.concentration);
+        continue;
+      }
+      if (!readLink(item.metadata)) continue;
+      const c = state?.combatants.find((x) => x.tokenId === item.id);
+      out.set(item.id, c ? characterConcentration(c, readVitals(item.metadata)) : readVitals(item.metadata)?.conc);
+    }
+    return out;
+  };
+
   const run = async () => {
-    const got = items;
-    items = undefined;
-    const reconcile = monstersChanged;
-    monstersChanged = false;
+    const items = latest;
+    latest = undefined;
+    if (!items) return;
     try {
-      if (got) await takeInitiativeRolls(got);
-      if (reconcile) await reconcileMonsters();
-      await republish();
+      const fixed = await separateCopies(items);
+      if (fixed) void notify(fixed === 1 ? "The copied monster is a new one, with its own HP" : `${fixed} copied monsters are new ones, with their own HP`);
+      const moved = await migrateLegacy(items);
+      if (moved) void notify(`${moved} monster${moved === 1 ? "" : "s"} from an older version now keep${moved === 1 ? "s" : ""} their HP on the token`);
+      await takeInitiativeRolls(items);
+      await reconcileConcentration();
+      // Condition Markers' "Concentrating" marker, when concentration starts or stops
+      const now = await concentrationOf(items);
+      if (concPrimed && (await loadDmSettings()).concentrationMarkers) {
+        for (const [tokenId, conc] of now) {
+          if (!lastConc.has(tokenId) || !!lastConc.get(tokenId) === !!conc) continue;
+          await setConcentratingMarker(tokenId, !!conc).catch(() => undefined);
+        }
+      }
+      lastConc.clear();
+      for (const [k, v] of now) lastConc.set(k, v);
+      concPrimed = true;
     } catch (err) {
-      console.warn("Couldn't update the turn order", err);
+      console.warn("Couldn't keep the DM tools in step", err);
     }
   };
-  const schedule = () => {
+  const schedule = (items: Item[]) => {
+    latest = items;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void run(), 250);
   };
   let stopItems: (() => void) | undefined;
-  const watch = (ready: boolean) => {
+  const watch = async (ready: boolean) => {
     stopItems?.();
     stopItems = undefined;
+    lastConc.clear();
+    concPrimed = false;
     if (!ready) return;
-    stopItems = OBR.scene.items.onChange((all) => {
-      items = all;
-      schedule();
-    });
-    schedule();
+    stopItems = OBR.scene.items.onChange(schedule);
+    schedule(await OBR.scene.items.getItems());
   };
-  const stopReady = OBR.scene.onReadyChange(watch);
-  void OBR.scene.isReady().then(watch);
-  const stopDm = onDm("instances", () => {
-    monstersChanged = true;
-    schedule();
-  });
+  const stopReady = OBR.scene.onReadyChange((r) => void watch(r));
+  void OBR.scene.isReady().then((r) => watch(r));
   return () => {
     stopReady();
     stopItems?.();
-    stopDm();
     if (timer) clearTimeout(timer);
   };
 }
 
-/** Watch tokens for copies made with Owlbear's own Duplicate, and draw HP. */
+/** The DM's background work, while this browser is the GM's. */
 export function startDmBackground(): () => void {
   // So players can send rolls only this browser can read
   void publishGmKey().catch((err) => console.warn("Couldn't publish the GM key", err));
-  const stopBars = startHpBars();
-  const stopCombat = startCombatWatch();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Item[] | undefined;
-  const check = () => {
-    const items = pending;
-    pending = undefined;
-    if (!items) return;
-    void separateCopies(items)
-      .then((n) => {
-        if (n) void notify(n === 1 ? "The copied monster got its own HP" : `${n} copied monsters got their own HP`);
+  let stop: (() => void) | undefined;
+  let stopped = false;
+  let release: (() => void) | undefined;
+  const begin = () => {
+    if (stopped) return;
+    const stopStats = startMapStats();
+    const stopWatch = startWatchers();
+    stop = () => {
+      stopStats();
+      stopWatch();
+    };
+  };
+  // One tab at a time: another tab of this browser takes over when this one closes
+  const locks = (globalThis.navigator as Navigator & { locks?: LockManager })?.locks;
+  if (locks?.request) {
+    void locks
+      .request("dicecloud-sheets-dm-runner", () => {
+        begin();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
       })
-      .catch((err) => console.warn("Couldn't separate copied monsters", err));
-  };
-  let stopItems: (() => void) | undefined;
-  const watch = (ready: boolean) => {
-    stopItems?.();
-    stopItems = undefined;
-    if (!ready) return;
-    stopItems = OBR.scene.items.onChange((items) => {
-      const monsters = items.filter((i) => readMonsterLink(i.metadata));
-      if (!monsters.length) return;
-      pending = monsters;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(check, 300);
-    });
-    void OBR.scene.items.getItems((i) => !!readMonsterLink(i.metadata)).then((items) => {
-      pending = items;
-      check();
-    });
-  };
-  const stopReady = OBR.scene.onReadyChange(watch);
-  void OBR.scene.isReady().then(watch);
+      .catch(() => begin());
+  } else begin();
   return () => {
-    stopBars();
-    stopCombat();
-    stopReady();
-    stopItems?.();
-    if (timer) clearTimeout(timer);
+    stopped = true;
+    stop?.();
+    release?.();
   };
 }
 
