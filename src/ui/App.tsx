@@ -13,6 +13,7 @@ import { PartyView } from "./views/PartyView";
 import { DmView } from "./dm/DmView";
 import { MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
 import { TokenImageView } from "./TokenImage";
+import { Probe, ProbePop } from "./Probe";
 import { IconButton } from "./components";
 import { findPartyCharacter, getPartyMembers, onPartyChange } from "../obr/party";
 import { requestSharedSheet } from "../obr/sheetShare";
@@ -45,6 +46,10 @@ function Shell() {
         <MonsterSheetView instanceId={params.get("inst") ?? ""} />
       ) : VIEW === "token-image" ? (
         <TokenImageView itemId={params.get("item") ?? ""} />
+      ) : VIEW === "probe" ? (
+        <Probe />
+      ) : VIEW === "probe-pop" ? (
+        <ProbePop />
       ) : (
         <PopoverApp />
       )}
