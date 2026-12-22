@@ -10,10 +10,14 @@ import { background } from "./tab";
 /** When this version's source last changed (in seconds): the greater, the newer. */
 export const BUILD: number = __BUILD__;
 
-/** Whether this tab still runs (part of) an older version than the browser already has. */
-export function isOutdated(): boolean {
+/**
+ * Whether this tab still runs (part of) an older version than the browser
+ * already has. Undefined when its background page can't be found: it's still
+ * starting, or from so long ago that it can't be.
+ */
+export function isOutdated(): boolean | undefined {
   const bg = background();
-  return !!bg && (bg.build !== BUILD || !!bg.outdated?.());
+  return bg && (bg.build !== BUILD || !!bg.outdated?.());
 }
 
 /**

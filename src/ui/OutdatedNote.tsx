@@ -1,19 +1,28 @@
 import { useEffect, useState } from "react";
+import { inOwlbear } from "../obr/env";
 import { isOutdated, onNewerVersion } from "../obr/version";
 import { Icon } from "./Icon";
 
+/** A background page that isn't there after this long isn't starting any more. */
+const STARTING_MS = 12_000;
+
 /** Says so when this browser tab still runs an older version (see version.ts). */
 export function OutdatedNote() {
-  const [outdated, setOutdated] = useState(isOutdated);
+  const [outdated, setOutdated] = useState(() => inOwlbear && !!isOutdated());
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
-    const look = () => setOutdated((was) => was || isOutdated());
+    if (!inOwlbear) return;
+    const since = Date.now();
+    let newer = false;
+    const look = () => setOutdated(newer || (isOutdated() ?? Date.now() - since > STARTING_MS));
+    const timer = setInterval(look, 5000);
+    const off = onNewerVersion(() => {
+      newer = true;
+      look();
+    });
     look();
-    // (The background page may still be starting)
-    const timer = setTimeout(look, 5000);
-    const off = onNewerVersion(() => setOutdated(true));
     return () => {
-      clearTimeout(timer);
+      clearInterval(timer);
       off();
     };
   }, []);
