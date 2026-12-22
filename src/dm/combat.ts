@@ -398,9 +398,10 @@ export function endEffects(state: CombatState, ended: Effect[]): ConditionChange
   for (const e of ended) {
     for (const t of e.targets) {
       for (const cond of e.applied?.[t] ?? []) {
-        if (state.effects.some((o) => o.targets.includes(t) && o.conditions.includes(cond))) {
+        // (A secret one never had it on the token, and mustn't leave it there now)
+        const other = state.effects.find((o) => !o.secret && o.targets.includes(t) && o.conditions.includes(cond));
+        if (other) {
           // The other effect takes it over
-          const other = state.effects.find((o) => o.targets.includes(t) && o.conditions.includes(cond))!;
           other.applied = { ...(other.applied ?? {}), [t]: [...new Set([...(other.applied?.[t] ?? []), cond])] };
           continue;
         }

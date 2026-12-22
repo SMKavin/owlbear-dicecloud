@@ -183,6 +183,13 @@ describe("effects", () => {
     expect(s.effects[0].turnsLeft).toBe(9);
   });
 
+  it("a secret one doesn't keep a condition another effect gave on the token", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["restrained"], secret: true }), () => undefined);
+    expect(removeEffect(s, "Web")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
+  });
+
   it("only the DM knows of put nothing on tokens", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     const r = addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["poisoned"], secret: true }), () => undefined);
