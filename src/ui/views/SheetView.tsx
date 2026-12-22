@@ -536,7 +536,7 @@ export function SheetView({
         {tab === "notes" ? <NotesTab store={store} /> : null}
         {tab === "log" ? (
           <LogTab
-            onFormula={() => setFormulaOpen(true)}
+            store={viewer ? undefined : store}
             character={viewer ? undefined : { id: store.id, name: sheet.name, color: sheet.color }}
             onHealSelf={
               viewer

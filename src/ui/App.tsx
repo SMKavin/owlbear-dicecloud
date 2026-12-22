@@ -209,6 +209,8 @@ function LogPage({ store }: { store?: CharacterStore }) {
   return (
     <div className="log-screen">
       <LogTab
+        // Players roll as their character; the GM rolls as the DM here (and as a character from its sheet)
+        store={own && app.player.role !== "GM" ? store : undefined}
         character={own ? { id: store!.id, name: sheet!.name, color: sheet!.color } : undefined}
         onHealSelf={
           own

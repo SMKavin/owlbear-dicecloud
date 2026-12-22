@@ -1418,6 +1418,44 @@ input[type="checkbox"] {
 .chat-form select {
   font-size: 12px;
 }
+/* Dice from the log */
+.log-roll {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border-radius: var(--radius);
+  background: var(--card);
+  color: var(--text-2);
+}
+.log-roll-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.log-roll-row input {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  padding: 4px 8px;
+}
+.log-dice {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px;
+}
+.log-dice button {
+  min-width: 0;
+  padding: 2px 4px;
+  font-size: 11px;
+}
+.log-roll select {
+  font-size: 11px;
+  padding: 3px 2px;
+  max-width: 128px;
+}
 .log-tools {
   margin: 4px 0 6px;
 }
@@ -2735,9 +2773,6 @@ button.add-chip:hover {
   user-select: none;
   touch-action: none;
 }
-body.panel-moving .panel-bar {
-  cursor: grabbing;
-}
 .panel-grip {
   color: var(--text-3);
   font-size: 12px;
@@ -2784,12 +2819,44 @@ body.panel-moving .panel-bar {
   opacity: 0.8;
   z-index: 30;
 }
-body.panel-moving,
-body.panel-sizing {
-  user-select: none;
+/* Edges to resize from (the corner above draws the grip) */
+.panel-edge {
+  position: absolute;
+  z-index: 29;
+  touch-action: none;
 }
-body.panel-sizing * {
-  cursor: nwse-resize !important;
+.panel-edge.e,
+.panel-edge.w {
+  top: 34px;
+  bottom: 16px;
+  width: 5px;
+  cursor: ew-resize;
+}
+.panel-edge.e {
+  right: 0;
+}
+.panel-edge.w {
+  left: 0;
+}
+.panel-edge.s {
+  left: 16px;
+  right: 16px;
+  bottom: 0;
+  height: 5px;
+  cursor: ns-resize;
+}
+.panel-edge.sw {
+  left: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nesw-resize;
+}
+/* While a panel is dragged its frame covers the map: the pointer looks the same everywhere */
+:root.panel-dragging,
+:root.panel-dragging * {
+  cursor: var(--panel-cursor, grabbing) !important;
+  user-select: none !important;
 }
 
 /* ===========================================================================
@@ -3800,8 +3867,8 @@ button.fr-name:hover:not(:disabled) {
   margin: 0;
 }
 
-/* A panel's frame is bigger than the panel while it's dragged, and must stay
-   see-through around it. Chrome paints a frame solid when its colour scheme
+/* A panel's frame is bigger than the panel while it's dragged (see Panel.tsx),
+   and must stay see-through around it. Chrome paints a frame solid when its colour scheme
    differs from the page around it (Owlbear's is "normal"), so the panel page
    keeps "normal" and only the panel itself is dark or light. */
 :root.panel-page {

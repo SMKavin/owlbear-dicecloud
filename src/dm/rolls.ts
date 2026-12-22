@@ -15,8 +15,11 @@ import type { MonsterInstance } from "./instances";
 
 const NO_VARIABLES = { get: () => undefined };
 
-/** Roll dice like "2d6 + 4". A critical hit doubles the dice. */
-export function rollDice(formula: string, crit = false, dice = new RandomDice()): { total: number; breakdown: string } | undefined {
+/**
+ * Roll dice like "2d6 + 4". A critical hit doubles the dice. Totals don't go
+ * below `min` (damage can't be negative); null lets them.
+ */
+export function rollDice(formula: string, crit = false, dice = new RandomDice(), min: number | null = 0): { total: number; breakdown: string } | undefined {
   // Dice and arithmetic only: a word would be read as a (missing) variable
   if (!/\d/.test(formula) || !/^[\d\s+\-−*/().dkhl]+$/i.test(formula)) return undefined;
   try {
@@ -26,7 +29,8 @@ export function rollDice(formula: string, crit = false, dice = new RandomDice())
     const rolled = resolve("roll", compiled, NO_VARIABLES, ctx);
     const reduced = resolve("reduce", rolled, NO_VARIABLES, ctx);
     if (!isFiniteNode(reduced)) return undefined;
-    return { total: Math.max(0, Math.floor(reduced.value)), breakdown: toString(rolled) };
+    const total = Math.floor(reduced.value);
+    return { total: min === null ? total : Math.max(min, total), breakdown: toString(rolled) };
   } catch {
     return undefined;
   }
@@ -148,7 +152,8 @@ export function rechargeCard(r: Roller, action: MonsterAction): { card: RollCard
 }
 
 export function formulaCard(r: Roller, formula: string): RollCard | undefined {
-  const rolled = rollDice(formula);
+  // A typed roll is whatever it comes to (1d20 - 5 can be below 0)
+  const rolled = rollDice(formula, false, undefined, null);
   if (!rolled) return undefined;
   return card(r, formula, [{ kind: "roll", label: formula, breakdown: rolled.breakdown, total: rolled.total }]);
 }
