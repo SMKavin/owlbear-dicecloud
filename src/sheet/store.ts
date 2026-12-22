@@ -11,6 +11,7 @@ import { descendants, normalizeCharacter, propTitle } from "../dicecloud/normali
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
 import type { StateChange } from "../engine/executor";
 import type { PropView } from "../engine/scope";
+import { background } from "../obr/tab";
 import {
   Account,
   Settings,
@@ -147,6 +148,11 @@ export class CharacterStore {
     return p ? this.view(p) : undefined;
   }
 
+  /** Something else the sheet shows has changed: draw it again. */
+  touch() {
+    this.bump();
+  }
+
   updateSettings(settings: Settings) {
     this.settings = settings;
     this.bump();
@@ -192,6 +198,19 @@ export class CharacterStore {
     }
     await this.refresh();
     if (opts.live && !this.disposed) void this.startLive();
+  }
+
+  /** Use the copy another page of this browser saved, if it's newer than the one here. */
+  async catchUp() {
+    const mine = this.char ? (this.status.lastFetched ?? 0) : 0;
+    if (this.char && readJSON<number>(`fetched.${this.id}`, 0) <= mine) return;
+    const snap = await loadSnapshot(this.id);
+    if (!snap || this.disposed || (this.char && snap.fetchedAt <= (this.status.lastFetched ?? 0))) return;
+    try {
+      this.setData(snap.data, snap.fetchedAt);
+    } catch (err) {
+      console.warn("Cached character couldn't be read", err);
+    }
   }
 
   private setData(data: ApiCreatureResponse, fetchedAt: number) {
@@ -358,10 +377,7 @@ export class CharacterStore {
     this.setAttrTotal(prop, value);
     this.setAttrDamage(prop, 0);
     const base = this.baseValueFor(prop, value);
-    this.write([prop._id], "Temporary hit points", async () => {
-      await this.live().setBaseValue(prop._id, base, this.token);
-      await this.live().damageAttribute(prop._id, "set", value, this.token);
-    });
+    this.write([prop._id], "Temporary hit points", () => this.writeTotal(prop._id, base, value));
     if (save) this.saveState();
   }
 
@@ -478,7 +494,7 @@ export class CharacterStore {
   /** Copy something from a library into the character (inside `parentId`, or on the character). Returns its id. */
   addFromLibrary(nodeId: string, name: string, parentId?: string): Promise<string> {
     return this.writeAwait([], name, () =>
-      this.live().insertFromLibrary(nodeId, this.parentRef(parentId), this.orderAtEnd(parentId), this.token),
+      this.writer().insertFromLibrary(nodeId, this.parentRef(parentId), this.orderAtEnd(parentId), this.token),
     );
   }
 
@@ -486,7 +502,7 @@ export class CharacterStore {
   addProperty(property: Record<string, unknown>, parentId?: string): Promise<string> {
     const doc = { tags: [], ...property, order: this.orderAtEnd(parentId) ?? 0 };
     const label = typeof property.name === "string" && property.name ? property.name : String(property.type ?? "it");
-    return this.writeAwait([], label, () => this.live().insertProperty(doc, this.parentRef(parentId), this.token));
+    return this.writeAwait([], label, () => this.writer().insertProperty(doc, this.parentRef(parentId), this.token));
   }
 
   /**
@@ -496,7 +512,7 @@ export class CharacterStore {
   async updateFields(prop: DCProp, fields: Record<string, string | number | boolean | null>) {
     for (const [path, value] of Object.entries(fields)) {
       await this.writeAwait([prop._id], propTitle(prop), () =>
-        this.live().updateProperty(prop._id, path.split("."), value === "" ? null : value, this.token),
+        this.writer().updateProperty(prop._id, path.split("."), value === "" ? null : value, this.token),
       );
     }
   }
@@ -504,17 +520,23 @@ export class CharacterStore {
   /** Change one of the character's own details (alignment, gender). */
   setCreatureField(field: "alignment" | "gender", value: string): Promise<void> {
     const trimmed = value.trim();
-    return this.writeAwait([], field, () => this.live().updateCreature(this.id, [field], trimmed || null, this.token));
+    return this.writeAwait([], field, () => this.writer().updateCreature(this.id, [field], trimmed || null, this.token));
   }
 
   /** Remove a property (DiceCloud keeps it, so it can be restored). */
   removeProp(prop: DCProp): Promise<void> {
-    return this.writeAwait([prop._id], propTitle(prop), () => this.live().removeProperty(prop._id, this.token));
+    return this.writeAwait([prop._id], propTitle(prop), () => this.writer().removeProperty(prop._id, this.token));
   }
 
   /** Bring back a property removed with removeProp. */
   restoreProp(propId: string, title: string): Promise<void> {
-    return this.writeAwait([propId], title, () => this.live().restoreProperty(propId, this.token));
+    return this.writeAwait([propId], title, () => this.writer().restoreProperty(propId, this.token));
+  }
+
+  /** Raise an attribute's base value, then set what's left of it (both are sent at once, in order). */
+  private async writeTotal(propId: string, base: number, value: number) {
+    const writer = this.writer();
+    await Promise.all([writer.setBaseValue(propId, base, this.token), writer.damageAttribute(propId, "set", value, this.token)]);
   }
 
   private get token() {
@@ -523,6 +545,16 @@ export class CharacterStore {
 
   private live() {
     return getLive(this.settings.dicecloudUrl);
+  }
+
+  /**
+   * The connection changes are saved over: the background page's, which is
+   * there as long as the room is. Saving takes a moment (DiceCloud allows a
+   * few changes a second), and the sheet may be closed before it's done.
+   */
+  private writer() {
+    const url = this.settings.dicecloudUrl;
+    return background()?.writer(url) ?? getLive(url);
   }
 
   // -------------------------------------------------------------------------
@@ -564,7 +596,7 @@ export class CharacterStore {
             if (this.canWrite) this.markApplying(prop._id);
           }
           if (this.canWrite) {
-            this.write([prop._id], change.title, () => this.live().doAction(this.id, prop._id, this.token));
+            this.write([prop._id], change.title, () => this.writer().doAction(this.id, prop._id, this.token));
           } else {
             needsDiceCloud.push(change.title);
           }
@@ -597,10 +629,10 @@ export class CharacterStore {
     this.setAttrDamage(prop, result.damage);
     if (operation === "increment") {
       this.write([propId], title || propTitle(prop), () =>
-        this.live().damageAttribute(propId, "increment", result.applied, this.token),
+        this.writer().damageAttribute(propId, "increment", result.applied, this.token),
       );
     } else {
-      this.write([propId], title || propTitle(prop), () => this.live().damageAttribute(propId, "set", result.value, this.token));
+      this.write([propId], title || propTitle(prop), () => this.writer().damageAttribute(propId, "set", result.value, this.token));
     }
     if (save) this.saveState();
   }
@@ -676,7 +708,7 @@ export class CharacterStore {
     const clamped = Math.max(0, Number.isFinite(uses) ? Math.min(usesUsed, uses) : usesUsed);
     this.setUsesUsed(prop, clamped);
     this.write([prop._id], `${propTitle(prop)} uses`, () =>
-      this.live().updateProperty(prop._id, ["usesUsed"], clamped, this.token),
+      this.writer().updateProperty(prop._id, ["usesUsed"], clamped, this.token),
     );
     if (save) this.saveState();
   }
@@ -702,7 +734,7 @@ export class CharacterStore {
     const applied = q - current;
     if (!applied) return;
     this.setItemQty(prop, q);
-    this.write([prop._id], `${propTitle(prop)} quantity`, () => this.live().adjustQuantity(prop._id, applied, this.token));
+    this.write([prop._id], `${propTitle(prop)} quantity`, () => this.writer().adjustQuantity(prop._id, applied, this.token));
     if (save) this.saveState();
   }
 
@@ -742,15 +774,15 @@ export class CharacterStore {
         this.write(
           [...affected, ...hitDiceTargets.map((h) => h.prop._id)],
           eventName === "longRest" ? "the long rest" : "the short rest",
-          () => this.live().rest(this.id, eventName as "shortRest" | "longRest", this.token),
+          () => this.writer().rest(this.id, eventName as "shortRest" | "longRest", this.token),
         );
       } else {
         // A custom event (an "event" action): reset what's tied to it, as DiceCloud does
         for (const target of resetTargets) {
           if (target.kind === "attribute") {
-            this.write([target.id], target.title, () => this.live().damageAttribute(target.id, "increment", -target.amount, this.token));
+            this.write([target.id], target.title, () => this.writer().damageAttribute(target.id, "increment", -target.amount, this.token));
           } else {
-            this.write([target.id], target.title, () => this.live().updateProperty(target.id, ["usesUsed"], 0, this.token));
+            this.write([target.id], target.title, () => this.writer().updateProperty(target.id, ["usesUsed"], 0, this.token));
           }
         }
       }
@@ -783,13 +815,13 @@ export class CharacterStore {
 
   flipToggle(prop: DCProp) {
     if (!this.canWrite) return;
-    this.write([prop._id], propTitle(prop), () => this.live().flipToggle(prop._id, this.token));
+    this.write([prop._id], propTitle(prop), () => this.writer().flipToggle(prop._id, this.token));
   }
 
   /** End a buff (or remove any property) in DiceCloud. */
   removeBuff(prop: DCProp) {
     if (!this.canWrite) return;
-    this.write([prop._id], propTitle(prop), () => this.live().removeProperty(prop._id, this.token));
+    this.write([prop._id], propTitle(prop), () => this.writer().removeProperty(prop._id, this.token));
   }
 
   /** End an effect: remove each of the copies given (all of them, or the extra ones). */
@@ -834,12 +866,12 @@ export class CharacterStore {
 
   setAttuned(prop: DCProp, attuned: boolean) {
     if (!this.canWrite) return;
-    this.write([prop._id], propTitle(prop), () => this.live().updateProperty(prop._id, ["attuned"], attuned, this.token));
+    this.write([prop._id], propTitle(prop), () => this.writer().updateProperty(prop._id, ["attuned"], attuned, this.token));
   }
 
   equip(prop: DCProp, equipped: boolean) {
     if (!this.canWrite) return;
-    this.write([prop._id], propTitle(prop), () => this.live().equip(prop._id, equipped, this.token));
+    this.write([prop._id], propTitle(prop), () => this.writer().equip(prop._id, equipped, this.token));
   }
 
   // -------------------------------------------------------------------------
@@ -879,27 +911,24 @@ export class CharacterStore {
       if (!prop || this.pending.has(id)) continue;
       const damage = this.state.attrDamage[id]?.value ?? (Number(prop.damage) || 0);
       const base = this.baseValueFor(prop, o.value);
-      this.write([id], propTitle(prop), async () => {
-        await this.live().setBaseValue(id, base, this.token);
-        await this.live().damageAttribute(id, "set", o.value - damage, this.token);
-      });
+      this.write([id], propTitle(prop), () => this.writeTotal(id, base, o.value - damage));
     }
     for (const [id, o] of Object.entries(this.state.attrDamage)) {
       const prop = char.byId.get(id);
       if (!prop || this.pending.has(id) || totals[id]) continue;
       const total = Number(prop.total) || 0;
-      this.write([id], propTitle(prop), () => this.live().damageAttribute(id, "set", total - o.value, this.token));
+      this.write([id], propTitle(prop), () => this.writer().damageAttribute(id, "set", total - o.value, this.token));
     }
     for (const [id, o] of Object.entries(this.state.usesUsed)) {
       const prop = char.byId.get(id);
       if (!prop || this.pending.has(id)) continue;
-      this.write([id], `${propTitle(prop)} uses`, () => this.live().updateProperty(id, ["usesUsed"], o.value, this.token));
+      this.write([id], `${propTitle(prop)} uses`, () => this.writer().updateProperty(id, ["usesUsed"], o.value, this.token));
     }
     for (const [id, o] of Object.entries(this.state.itemQty)) {
       const prop = char.byId.get(id);
       if (!prop || this.pending.has(id)) continue;
       const delta = o.value - (Number(prop.quantity) || 0);
-      if (delta) this.write([id], `${propTitle(prop)} quantity`, () => this.live().adjustQuantity(id, delta, this.token));
+      if (delta) this.write([id], `${propTitle(prop)} quantity`, () => this.writer().adjustQuantity(id, delta, this.token));
     }
   }
 

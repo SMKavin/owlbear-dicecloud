@@ -48,8 +48,8 @@ import { HEALTH_LABEL } from "../../dm/instances";
 import { ROLL_SHARE_LABEL, RollShare, cardSharing } from "../../dm/tokens";
 import { formulaCard } from "../../dm/rolls";
 import { publishCard } from "../../obr/rollLog";
-import { openPanel } from "../panels";
-import { extensionPath, pluginId, readLink } from "../../obr/ids";
+import { openPanel, openSheet } from "../panels";
+import { readLink } from "../../obr/ids";
 
 /** "-7", "7" → 7 damage; "+5" → 5 healing. */
 export function parseHpInput(text: string): { amount: number; kind: "damage" | "healing" } | undefined {
@@ -191,18 +191,12 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
       visible ? `${row.name} is shown to players.` : `${row.name} is hidden from players.`,
     );
   };
-  const openSheet = () => {
+  const showSheet = () => {
     if (row.kind === "monster") onExpand();
     else if (row.kind === "character" && row.tokenId && inOwlbear) {
       void OBR.scene.items.getItems([row.tokenId]).then(([token]) => {
         const link = token && readLink(token.metadata);
-        if (!link) return;
-        void OBR.modal.open({
-          id: pluginId("sheet-modal"),
-          url: extensionPath(`index.html?view=sheet&char=${encodeURIComponent(link.characterId)}&item=${encodeURIComponent(token.id)}&owner=${encodeURIComponent(link.ownerId)}`),
-          width: 860,
-          height: 900,
-        });
+        if (link) void openSheet({ characterId: link.characterId, itemId: token.id, ownerId: link.ownerId });
       });
     }
   };
@@ -280,7 +274,7 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
                 </button>
               ) : null}
               {row.kind === "character" ? (
-                <button type="button" onClick={openSheet}>
+                <button type="button" onClick={showSheet}>
                   Open their sheet
                 </button>
               ) : null}

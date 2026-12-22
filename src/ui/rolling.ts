@@ -1,107 +1,98 @@
-import type { DiceRoller } from "../engine/dice";
-import { localRoller } from "../engine/dice";
-import { ActionExecutor, ChoiceOption, InputProvider, NothingToDo } from "../engine/executor";
-import { RollCard, Visibility, Advantage, newCardId } from "../engine/rollCard";
+import type { ChoiceOption } from "../engine/executor";
+import type { Advantage, RollCard, Visibility } from "../engine/rollCard";
+import { type Situation, combineAdvantage, d20Mods, describeMods } from "../engine/situation";
+import { type RollJob, planRoll } from "../sheet/rollJobs";
 import type { CharacterStore } from "../sheet/store";
 import type { PlayerInfo } from "../obr/env";
-import { DicePlusRoller, isDicePlusReady } from "../obr/dicePlus";
+import { tellBackground } from "../obr/frames";
+import { initiativeTotal, makeRoll, pickRoller } from "../obr/makeRoll";
+import type { RollTicket } from "../obr/rollKeeper";
 import { publishCard, requestBlindRoll } from "../obr/rollLog";
+import { background } from "../obr/tab";
 import type { Settings } from "../storage";
-
-export interface RollRequest {
-  title: string;
-  subtitle?: string;
-  /** Advantage chosen by the player (shift/ctrl click or the header toggle). */
-  advantage?: Advantage;
-  run: (exec: ActionExecutor) => Promise<void>;
-  /**
-   * A plain d20 check or save: with secret checks on, the GM's browser rolls
-   * it from this instead (so the player never sees the dice).
-   */
-  blind?: { kind: "check" | "save"; bonus: number; advantage?: Advantage; autoFail?: boolean };
-}
 
 export interface RollEnvironment {
   store: CharacterStore;
   player: PlayerInfo;
   settings: Settings;
   visibility: Visibility;
+  /** Advantage the player asked for (shift/ctrl click or the header's toggle), or 0. */
+  chosen: Advantage;
+  /** What's on the character in the fight. */
+  situation: Situation;
   choose: (options: ChoiceOption[], title: string, quantity: [number, number]) => Promise<string[]>;
   /** Called with things only DiceCloud can apply (e.g. Rage's buff) when we can't write to it. */
   onNeedsDiceCloud?: (names: string[]) => void;
 }
 
-async function pickRoller(env: RollEnvironment): Promise<DiceRoller> {
-  // 3D dice are seen by everyone: only for rolls everyone may see
-  if (!env.settings.use3dDice || env.visibility !== "public") return localRoller;
-  try {
-    if (await isDicePlusReady()) return new DicePlusRoller(env.player, env.visibility);
-  } catch {
-    /* fall back to local dice */
-  }
-  return localRoller;
-}
-
-/** Roll something from the sheet, apply its effects and share the result. */
-export async function performRoll(env: RollEnvironment, request: RollRequest): Promise<RollCard | undefined> {
-  const { store } = env;
-  const char = store.char;
-  const sheet = store.sheet;
-  if (!char || !sheet) return undefined;
-  if (env.visibility === "blind" && request.blind) {
-    const b = request.blind;
+/**
+ * Roll something from the sheet, apply its effects and share the result.
+ * The background page knows about it from the start: if this page is closed
+ * while the dice are rolling, it finishes the roll.
+ */
+export async function performRoll(env: RollEnvironment, job: RollJob): Promise<RollCard | undefined> {
+  const { store, player, visibility, chosen, situation } = env;
+  const { char, sheet } = store;
+  const plan = planRoll(store, job);
+  if (!char || !sheet || !plan) return undefined;
+  if (visibility === "blind" && plan.blind) {
+    const b = plan.blind;
+    const mods = d20Mods(situation, b);
+    const advantage = chosen || combineAdvantage(b.own, mods);
     return requestBlindRoll(
       {
-        title: request.title,
-        subtitle: request.subtitle,
+        title: plan.title,
+        subtitle: plan.subtitle,
         kind: b.kind,
         bonus: b.bonus,
-        advantage: request.advantage || b.advantage || 0,
-        autoFail: b.autoFail || undefined,
+        advantage,
+        autoFail: b.autoFail || mods.fails.length > 0 || undefined,
+        dice: mods.dice.length ? mods.dice.map(({ size, sign }) => ({ size, sign })) : undefined,
+        flat: mods.bonus.length ? mods.bonus.map((x) => x.value) : undefined,
+        note: describeMods(mods, b.own, advantage),
         character: { id: char.id, name: sheet.name, color: sheet.color },
-        player: { id: env.player.id, name: env.player.name, color: env.player.color },
+        player: { id: player.id, name: player.name, color: player.color },
       },
-      env.player,
+      player,
     );
   }
-  const roller = await pickRoller(env);
-  const input: InputProvider = {
-    async advantage(suggested) {
-      if (request.advantage !== undefined && request.advantage !== 0) return request.advantage;
-      return suggested;
-    },
-    choose: env.choose,
+
+  const keeper = background()?.rolls;
+  const id = Math.random().toString(36).slice(2);
+  const ticket: RollTicket = {
+    id,
+    characterId: store.id,
+    job,
+    chosen,
+    visibility,
+    situation: [...situation],
+    editable: store.editable,
+    state: store.editable ? undefined : store.state,
   };
-  const exec = new ActionExecutor({
-    char,
-    view: store.view,
-    roller,
-    input,
-    characterName: sheet.name,
-    effectPending: (id) => store.isApplying(id),
-  });
+  keeper?.open(JSON.stringify(ticket), window);
   try {
-    await request.run(exec);
-  } catch (err) {
-    // Nothing happened, so there's no card to post (the caller shows why)
-    if (err instanceof NothingToDo) throw err;
-    exec.entries.push({ kind: "error", text: (err as Error)?.message || String(err) });
-  }
-  if (store.editable) {
-    const needsDiceCloud = store.apply(exec.changes);
+    const roller = await pickRoller(player, visibility, env.settings.use3dDice, (rollId) => keeper?.asked(id, rollId));
+    const { card, needsDiceCloud } = await makeRoll({
+      store,
+      player,
+      job,
+      chosen,
+      visibility,
+      situation,
+      roller,
+      choose: async (options, title, quantity) => {
+        keeper?.choosing(id);
+        const answer = await env.choose(options, title, quantity);
+        keeper?.chose(id, JSON.stringify(answer));
+        return answer;
+      },
+    });
+    keeper?.settled(id, JSON.stringify(card));
+    const total = initiativeTotal(job, card);
+    if (total !== undefined) tellBackground({ type: "initiative", characterId: store.id, total });
     if (needsDiceCloud.length) env.onNeedsDiceCloud?.(needsDiceCloud);
+    return await publishCard(card, player);
+  } finally {
+    keeper?.close(id);
   }
-  const card: RollCard = {
-    v: 1,
-    id: newCardId(),
-    time: Date.now(),
-    title: request.title,
-    subtitle: request.subtitle,
-    character: { id: char.id, name: sheet.name, color: sheet.color },
-    player: { id: env.player.id, name: env.player.name, color: env.player.color },
-    visibility: env.visibility,
-    entries: exec.entries,
-    physical: exec.physical || undefined,
-  };
-  return publishCard(card, env.player);
 }

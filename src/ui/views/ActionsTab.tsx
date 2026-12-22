@@ -30,7 +30,7 @@ import {
 import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
-import { useApp } from "../context";
+import { type ClickKeys, useApp } from "../context";
 import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
@@ -215,13 +215,6 @@ export function resourceInfo(
   };
 }
 
-type Modifiers = {
-  shiftKey?: boolean;
-  ctrlKey?: boolean;
-  metaKey?: boolean;
-  altKey?: boolean;
-};
-
 /**
  * Asks for the numbers an action needs before it's used (Lay on Hands'
  * Amount), showing what it will spend as you type.
@@ -389,7 +382,7 @@ export function ActionRow({
   const { damages, saves } = actionPreview(char, prop, store.view);
   const { costs, shortfall, missing, missingDetail } = resourceInfo(store, prop);
   const inputs = store.editable ? actionInputs(char, store.view, prop) : [];
-  const [asking, setAsking] = useState<Modifiers | null>(null);
+  const [asking, setAsking] = useState<ClickKeys | null>(null);
   const attack =
     prop.attackRoll?.calculation || prop.attackRoll?.parseNode
       ? Number(prop.attackRoll?.value)
@@ -405,17 +398,7 @@ export function ActionRow({
   const summary = prop.summary?.value || prop.summary?.text;
   const description = prop.description?.value || prop.description?.text;
 
-  const run = (mods?: Modifiers) =>
-    void app.roll(
-      store,
-      {
-        title: propTitle(prop),
-        subtitle:
-          ACTION_TYPE_LABELS[prop.actionType]?.replace(/s$/, "") ?? undefined,
-        run: async (exec) => exec.useAction(prop),
-      },
-      mods,
-    );
+  const run = (keys?: ClickKeys) => void app.roll(store, { kind: "action", propId: prop._id }, keys);
   const use = (e: React.MouseEvent) => {
     const mods = {
       shiftKey: e.shiftKey,

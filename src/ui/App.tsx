@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import { AppProvider, useApp, useStore } from "./context";
 import { useCharacterStore, useVitalsSync } from "./hooks";
@@ -13,18 +13,17 @@ import { PartyView } from "./views/PartyView";
 import { LastRollCard, MonsterLinkView, MonsterSheetView } from "./dm/TokenPopovers";
 import { TokenImageView } from "./TokenImage";
 import { Icon } from "./Icon";
-import { findPartyCharacter, getPartyMembers, onPartyChange } from "../obr/party";
-import { requestSharedSheet, watchOwnerState } from "../obr/sheetShare";
 import { readJSON, writeJSON } from "../storage";
-import { inOwlbear, whenReady } from "../obr/env";
-import { pluginId, readVitals, TokenVitals } from "../obr/ids";
+import { inOwlbear } from "../obr/env";
+import { pluginId } from "../obr/ids";
 import { DmFight } from "./dm/DmFight";
 import { PlayerFight } from "./TurnOrder";
 import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { PanelFrame } from "./Panel";
-import { PANEL_TITLES, openPanel } from "./panels";
+import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
+import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
 import type { CharacterStore } from "../sheet/store";
 
@@ -230,8 +229,10 @@ function PanelView({ panel }: { panel: string }) {
   const app = useApp();
   const isGM = app.player.role === "GM";
   const [kind, arg] = panel.split(":");
+  const of = readSheetPanel(panel);
+  const [name, setName] = useState<string>();
   const [activeId] = useState<string | undefined>(() => readJSON<string | null>("active", null) ?? undefined);
-  const store = useCharacterStore(kind === "sheet" || kind === "log" ? activeId : undefined, true);
+  const store = useCharacterStore((kind === "sheet" && !of) || kind === "log" ? activeId : undefined, true);
   useVitalsSync(kind === "sheet" ? store : undefined);
   const fight = useFight();
   const monster = useInstance(kind === "monster" ? arg : undefined);
@@ -255,7 +256,13 @@ function PanelView({ panel }: { panel: string }) {
       </>
     );
   }
-  else if (kind === "sheet") body = store ? <SheetView store={store} mode="popover" /> : <p className="hint">Open a character in the extension first.</p>;
+  else if (kind === "sheet" && of) {
+    title = name ?? "Sheet";
+    body = <CharacterSheet of={of} mode="popover" onName={setName} />;
+  } else if (kind === "sheet") {
+    title = store?.sheet?.name ?? "Sheet";
+    body = store ? <SheetView store={store} mode="popover" /> : <p className="hint">Open a character in the extension first.</p>;
+  }
   else body = <p className="hint">Only the GM can open this.</p>;
   return (
     <PanelFrame panel={panel} title={title}>
@@ -264,138 +271,17 @@ function PanelView({ panel }: { panel: string }) {
   );
 }
 
-/**
- * Sheet opened in a modal: from a token, the "bigger sheet" button, or the
- * GM's party list. Your own characters are editable; the GM sees other
- * players' characters read-only, with the state their browser sends.
- */
+/** The bigger sheet, in Owlbear's own window over the map. */
 function ModalSheet() {
-  const { characters, player } = useApp();
-  const characterId = params.get("char") ?? "";
-  const itemId = params.get("item") ?? undefined;
-  const ownerId = params.get("owner") ?? undefined;
-  const mine = characters.some((c) => c.id === characterId) && (!ownerId || ownerId === player.id || !player.id);
-  const store = useCharacterStore(characterId, mine);
-  useVitalsSync(mine ? store : undefined);
-  const [tokenVitals, setTokenVitals] = useState<TokenVitals>();
-  const [owner, setOwner] = useState<{ name?: string; found: boolean; fetchedAt?: number; picture?: string }>({ found: false });
-  const allowed = mine || player.role === "GM";
-  const version = useStore(store);
-  const [sharing, setSharing] = useState<{ state: "idle" | "asking" | "failed"; error?: string }>({ state: "idle" });
-  const lastAsk = useRef(0);
-
-  useEffect(() => {
-    if (!inOwlbear || !itemId) return;
-    let stop: (() => void) | undefined;
-    let alive = true;
-    void whenReady().then(async () => {
-      const read = (items: { id: string; metadata: Record<string, unknown> }[]) => {
-        const item = items.find((i) => i.id === itemId);
-        if (item) setTokenVitals(readVitals(item.metadata));
-      };
-      try {
-        read(await OBR.scene.items.getItems([itemId]));
-        if (alive) stop = OBR.scene.items.onChange(read);
-      } catch {
-        /* scene not ready */
-      }
-    });
-    return () => {
-      alive = false;
-      stop?.();
-    };
-  }, [itemId]);
-
-  // Someone else's character: who it belongs to, from the party list
-  useEffect(() => {
-    if (!store || mine || !inOwlbear) return;
-    const apply = (members: Awaited<ReturnType<typeof getPartyMembers>>) => {
-      const found = findPartyCharacter(members, characterId, ownerId);
-      setOwner({ name: found?.member.name, found: !!found, fetchedAt: found?.character.fetchedAt, picture: found?.character.picture });
-    };
-    void getPartyMembers().then(apply);
-    return onPartyChange(apply);
-  }, [store, mine, characterId, ownerId]);
-
-  // ...and their session state (HP spent, slots, uses), sent by their browser while this is open
-  useEffect(() => {
-    if (!store || mine || !inOwlbear || player.role !== "GM" || !ownerId || !player.id) return;
-    return watchOwnerState(characterId, ownerId, player, (state) => store.setExternalState(state));
-  }, [store, mine, characterId, ownerId, player]);
-
-  // GM: DiceCloud won't show this character to the GM's account, so get a
-  // copy from the owner's browser (and a fresh one when theirs is newer)
-  const asking = useRef(false);
-  const ownerName = useRef<string | undefined>(undefined);
-  ownerName.current = owner.name;
-  const askOwner = useCallback(async () => {
-    if (!store || !ownerId || asking.current) return;
-    asking.current = true;
-    lastAsk.current = Date.now();
-    setSharing({ state: "asking" });
-    try {
-      const { data, fetchedAt } = await requestSharedSheet(characterId, ownerId, player);
-      store.setSharedData(data, fetchedAt, ownerName.current || "the player");
-      setSharing({ state: "idle" });
-    } catch (err) {
-      setSharing({ state: "failed", error: (err as Error)?.message || String(err) });
-    } finally {
-      asking.current = false;
-    }
-  }, [store, ownerId, characterId, player]);
-
-  useEffect(() => {
-    if (!store || mine || !inOwlbear || player.role !== "GM" || !ownerId || ownerId === player.id) return;
-    if (sharing.state !== "idle") return;
-    const status = store.status;
-    if (!store.char) {
-      if (status.error) void askOwner();
-      return;
-    }
-    if (!status.refreshError && !status.sharedFrom) return; // DiceCloud shows it to us
-    if (status.sharedFrom) {
-      const newer = (owner.fetchedAt ?? 0) > (store.char.fetchedAt ?? 0);
-      if (!newer || Date.now() - lastAsk.current < 20_000) return;
-    }
-    void askOwner();
-  }, [store, version, mine, player, ownerId, sharing.state, owner.fetchedAt, askOwner]);
-
   const close = () => {
     if (inOwlbear) void OBR.modal.close(pluginId("sheet-modal"));
     else window.close();
   };
-
-  if (player.id && !allowed) {
-    return (
-      <div className="import-view">
-        <p className="lead">This sheet belongs to another player. Only they and the GM can open it.</p>
-        <button type="button" onClick={close}>
-          Close
-        </button>
-      </div>
-    );
-  }
-  if (!store) return null;
   return (
-    <SheetView
-      store={store}
+    <CharacterSheet
       mode="modal"
-      tokenVitals={mine || owner.found ? undefined : tokenVitals}
-      ownerName={mine ? undefined : owner.name}
-      portrait={mine ? undefined : owner.picture}
+      of={{ characterId: params.get("char") ?? "", itemId: params.get("item") ?? undefined, ownerId: params.get("owner") ?? undefined }}
       onClose={close}
-      sharing={
-        sharing.state === "idle"
-          ? undefined
-          : {
-              state: sharing.state,
-              error: sharing.error,
-              retry: () => {
-                setSharing({ state: "idle" });
-                void store.refresh();
-              },
-            }
-      }
     />
   );
 }

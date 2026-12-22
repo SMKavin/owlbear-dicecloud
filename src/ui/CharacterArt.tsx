@@ -4,13 +4,13 @@
  * pictures themselves); the GM gets the picture's link with the party list.
  * "Place my token" puts a linked token on the map where the player clicks.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import { useApp } from "./context";
-import { Dialog } from "./components";
+import { Avatar, Dialog } from "./components";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
-import { postFrameMessage } from "../obr/frames";
+import { tellBackground } from "../obr/frames";
 import { extensionPath, readLink } from "../obr/ids";
 import { linkedTokens } from "../obr/tokens";
 import { readJSON, writeJSON } from "../storage";
@@ -97,7 +97,7 @@ export async function placeToken(store: CharacterStore, player: { id: string; na
   if (!sheet) throw new Error("The character hasn't loaded yet.");
   const pic = tokenPicture(art, sheet.picture) ?? { url: new URL(extensionPath("tokens/humanoid.png"), window.location.href).href };
   const image = pic.width && pic.height ? pic : await measure(pic.url);
-  postFrameMessage({
+  tellBackground({
     type: "place-token",
     link: { characterId: store.id, name: sheet.name, ownerId: player.id, ownerName: player.name },
     image: { url: image.url, width: image.width || 256, height: image.height || 256, mime: image.mime || mimeOf(image.url) },
@@ -183,7 +183,7 @@ export function ArtDialog({ store, onClose }: { store: CharacterStore; onClose: 
     <Dialog title={`${sheet?.name ?? "Character"}'s art`} onClose={onClose} className="art-dialog">
       <section className="art-section">
         <h3>Character art</h3>
-        <p className="hint small">A full picture of your character, shown at the top of your sheet (and to the GM).</p>
+        <p className="hint small">Your sheet shows it as the small round picture beside your name: click that to see all of it. The GM's party list has it too.</p>
         <div className="art-preview portrait">{art.portrait ? <img src={art.portrait.url} alt="" /> : sheet?.picture ? <img src={sheet.picture} alt="" className="faded" /> : <span className="muted small">No picture yet</span>}</div>
         <div className="row gap wrap">
           {inOwlbear ? (
@@ -263,28 +263,60 @@ export function ArtDialog({ store, onClose }: { store: CharacterStore; onClose: 
   );
 }
 
-/** The character's art across the top of the sheet. */
-export function ArtBanner({ store, onEdit }: { store: CharacterStore; onEdit?: () => void }) {
-  const [art] = useArt(store.id);
-  const [big, setBig] = useState(false);
-  if (!art.portrait) return null;
+/**
+ * The whole picture, over the sheet: as big as fits, never cropped. The
+ * button, Escape or a click beside it closes it.
+ */
+export function PictureViewer({ src, name, onClose, onEdit }: { src: string; name: string; onClose: () => void; onEdit?: () => void }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    button.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   return (
-    <>
-      <div className="art-banner">
-        <button type="button" className="art-banner-img" onClick={() => setBig(true)} title="See the whole picture">
-          <img src={art.portrait.url} alt={`${store.sheet?.name ?? "Character"}'s art`} />
-        </button>
+    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={`${name}'s picture`} onClick={(e) => (e.target as HTMLElement).closest("img, button") || onClose()}>
+      <div className="picture-viewer-bar">
+        <span className="picture-viewer-name">{name}</span>
         {onEdit ? (
-          <button type="button" className="art-banner-edit icon-btn" onClick={onEdit} title="Change the art" aria-label="Change the art">
-            <Icon name="edit" size={14} />
+          <button
+            type="button"
+            className="ghost small"
+            onClick={() => {
+              onClose();
+              onEdit();
+            }}
+          >
+            <Icon name="edit" size={14} /> Change
           </button>
         ) : null}
+        <button ref={button} type="button" className="icon-btn picture-viewer-close" onClick={onClose} aria-label="Close the picture" title="Close (Esc)">
+          <Icon name="close" size={20} />
+        </button>
       </div>
-      {big ? (
-        <div className="art-lightbox" role="dialog" aria-label="Character art" onClick={() => setBig(false)}>
-          <img src={art.portrait.url} alt="" />
-        </div>
-      ) : null}
+      <div className="picture-viewer-img">
+        <img src={src} alt={`${name}'s picture`} referrerPolicy="no-referrer" draggable={false} />
+      </div>
+    </div>
+  );
+}
+
+/** The character's small round picture. A click shows the whole of it. */
+export function CharacterPicture({ store, src, size = 38, onEdit }: { store: CharacterStore; src?: string; size?: number; onEdit?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const name = store.sheet?.name ?? "Character";
+  const label = src ? "See the whole picture" : onEdit ? "Choose a picture" : undefined;
+  return (
+    <>
+      <button type="button" className="char-picture" onClick={() => (src ? setOpen(true) : onEdit?.())} disabled={!label} title={label} aria-label={label ?? name}>
+        <Avatar src={src} name={name} color={store.sheet?.color} size={size} />
+      </button>
+      {open && src ? <PictureViewer src={src} name={name} onClose={() => setOpen(false)} onEdit={onEdit} /> : null}
     </>
   );
 }

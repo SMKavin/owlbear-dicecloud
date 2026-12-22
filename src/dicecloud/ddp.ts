@@ -137,6 +137,7 @@ export class DdpClient {
       this.send({ msg: "connect", version: "1", support: ["1", "pre2", "pre1"] });
     };
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       let msg: any;
       try {
         msg = JSON.parse(String(event.data));
@@ -149,7 +150,9 @@ export class DdpClient {
     const onGone = () => {
       if (handled) return;
       handled = true;
-      if (this.ws === ws) this.ws = undefined;
+      // Hung up (see close): there may be a new connection already
+      if (this.ws !== ws) return;
+      this.ws = undefined;
       const wasConnected = this.status === "connected";
       this.rejectAllCalls(new DdpError("Connection to DiceCloud lost"));
       for (const sub of this.subs.values()) sub.ready = false;
@@ -202,9 +205,18 @@ export class DdpClient {
     this.closedByUser = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
-    this.ws?.close();
+    const ws = this.ws;
     this.ws = undefined;
+    ws?.close();
+    this.rejectAllCalls(new DdpError("The connection to DiceCloud was closed"));
+    for (const waiter of this.connectWaiters.splice(0)) waiter.reject(new DdpError("The connection to DiceCloud was closed"));
+    for (const sub of this.subs.values()) sub.ready = false;
     this.setStatus("disconnected");
+  }
+
+  /** Whether anything is being watched. */
+  get subscribed(): boolean {
+    return this.subs.size > 0;
   }
 
   private send(msg: unknown) {

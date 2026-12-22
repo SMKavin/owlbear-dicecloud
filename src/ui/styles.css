@@ -607,6 +607,19 @@ input[type="checkbox"] {
   font-size: 17px;
   font-weight: 700;
 }
+/* Changed by something in the fight (Haste, Slow) */
+.stat.raised {
+  border-color: var(--good);
+}
+.stat.raised .stat-value {
+  color: var(--good);
+}
+.stat.lowered {
+  border-color: var(--bad);
+}
+.stat.lowered .stat-value {
+  color: var(--bad);
+}
 
 .death-saves {
   display: flex;
@@ -651,6 +664,17 @@ input[type="checkbox"] {
 }
 .chip.buff {
   border-color: color-mix(in srgb, var(--secondary) 60%, transparent);
+}
+/* What the fight has on the character */
+.on-character {
+  align-items: center;
+}
+.on-character > svg {
+  color: var(--text-3);
+  flex: none;
+}
+.on-character .chip:not(.counts) {
+  border-style: dashed;
 }
 
 /* tabs */
@@ -2852,6 +2876,12 @@ button.add-chip:hover {
   height: 16px;
   cursor: nesw-resize;
 }
+/* Whatever opens inside a panel leaves its title bar free, to move or close it */
+.panel .dialog-backdrop,
+.panel ~ .dialog-backdrop,
+.panel .picture-viewer {
+  top: 35px;
+}
 /* While a panel is dragged its frame covers the map: the pointer looks the same everywhere */
 :root.panel-dragging,
 :root.panel-dragging * {
@@ -3346,21 +3376,36 @@ button.fr-name:hover:not(:disabled) {
 }
 .turn-banner {
   display: flex;
-  justify-content: space-between;
   align-items: center;
   gap: 8px;
   width: calc(100% - 20px);
   margin: 0 10px 8px;
-  padding: 7px 10px;
+  padding-right: 6px;
   border-radius: var(--radius);
   background: var(--card);
   border: 1px solid var(--line);
-  text-align: left;
   font-size: 13px;
 }
-.turn-banner:disabled {
+.turn-banner-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px 7px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  text-align: left;
+  font-size: inherit;
+}
+.turn-banner-main:disabled {
   opacity: 1;
   cursor: default;
+}
+.turn-banner > .primary {
+  flex: none;
 }
 .turn-banner.mine {
   border-color: var(--primary);
@@ -3736,48 +3781,72 @@ button.fr-name:hover:not(:disabled) {
 /* ===========================================================================
    Character art
    =========================================================================== */
-.art-banner {
-  position: relative;
-  margin: 0 10px 8px;
-}
-.art-banner-img {
-  display: block;
-  width: 100%;
+.char-picture {
+  flex: none;
+  display: inline-flex;
   padding: 0;
   border: 0;
-  border-radius: var(--radius);
-  overflow: hidden;
-  background: var(--card);
+  border-radius: 50%;
+  background: transparent;
 }
-.art-banner-img img {
-  display: block;
-  width: 100%;
-  max-height: 220px;
-  object-fit: cover;
-  object-position: center 25%;
+.char-picture .avatar {
+  object-position: center 20%;
 }
-.art-banner-edit {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  background: color-mix(in srgb, var(--paper) 70%, transparent);
+.char-picture:disabled {
+  opacity: 1;
 }
-.art-lightbox {
+.char-picture:hover:not(:disabled) .avatar,
+.char-picture:focus-visible .avatar {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+/* The whole picture, over the sheet */
+.picture-viewer {
   position: fixed;
   inset: 0;
   z-index: 100;
   display: flex;
+  flex-direction: column;
+  background: rgba(8, 9, 14, 0.93);
+  color: #fff;
+}
+.picture-viewer-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 14px;
+}
+.picture-viewer-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picture-viewer-bar button {
+  color: #fff;
+}
+.picture-viewer-close {
+  background: rgba(255, 255, 255, 0.16);
+}
+.picture-viewer-img {
+  flex: 1;
+  min-height: 0;
+  display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.82);
+  padding: 0 12px 12px;
   cursor: zoom-out;
-  padding: 12px;
 }
-.art-lightbox img {
+.picture-viewer-img img {
+  display: block;
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: 6px;
+  cursor: default;
 }
 .art-dialog {
   width: min(440px, calc(100vw - 16px));

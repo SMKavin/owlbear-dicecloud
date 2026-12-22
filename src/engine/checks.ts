@@ -6,7 +6,7 @@ import type { DCProp } from "../dicecloud/types";
 import { propTitle } from "../dicecloud/normalize";
 import { EvalContext, isFiniteNode, resolve, toPrimitiveOrString, toString } from "./expr";
 import { RandomDice } from "./dice";
-import { ActionExecutor } from "./executor";
+import { ActionExecutor, abilityOf } from "./executor";
 import { parseFormula } from "./parser";
 import type { Advantage } from "./rollCard";
 
@@ -22,23 +22,37 @@ function conditionalTexts(exec: ActionExecutor, prop: DCProp): string[] {
   return texts;
 }
 
+function own(prop: DCProp | undefined): Advantage {
+  const a = Number(prop?.advantage) || 0;
+  return a > 0 ? 1 : a < 0 ? -1 : 0;
+}
+
+/** `chosen`: the advantage the player asked for. Otherwise the sheet's, and what the fight adds. */
 async function d20Check(
   exec: ActionExecutor,
-  opts: { label: string; bonus: number; advantage: Advantage; kind: "check" | "save"; prop?: DCProp },
+  opts: { label: string; bonus: number; chosen: Advantage; kind: "check" | "save"; prop?: DCProp; own?: Advantage; ability?: string },
 ) {
   // DiceCloud fires "Roll check" triggers around checks, e.g. Guidance ends itself after one
   if (opts.prop) await exec.fireEventTriggers("check", "before", opts.prop);
-  const r = await exec.rollD20(opts.advantage, opts.bonus, opts.label);
+  const r = await exec.rollD20({
+    label: opts.label,
+    bonus: opts.bonus,
+    kind: opts.kind,
+    ability: opts.ability ?? abilityOf(opts.prop),
+    own: opts.own ?? own(opts.prop),
+    chosen: opts.chosen,
+  });
   exec.entries.push({
     kind: opts.kind,
-    label: opts.advantage === 1 ? "Advantage" : opts.advantage === -1 ? "Disadvantage" : undefined,
+    label: r.advantage === 1 ? "Advantage" : r.advantage === -1 ? "Disadvantage" : undefined,
     breakdown: r.breakdown,
     total: r.total,
-    advantage: opts.advantage,
+    advantage: r.advantage,
     natural: r.natural,
     crit: r.natural === 20,
     fumble: r.natural === 1,
   });
+  exec.explainD20(r);
   if (opts.prop) {
     if (Number(opts.prop.fail) > 0) {
       exec.entries.push({ kind: "error", text: "An effect makes this roll fail automatically." });
@@ -51,36 +65,37 @@ async function d20Check(
 }
 
 /** Ability check (d20 + ability modifier). */
-export async function rollAbilityCheck(exec: ActionExecutor, ability: DCProp, advantage: Advantage) {
+export async function rollAbilityCheck(exec: ActionExecutor, ability: DCProp, chosen: Advantage = 0) {
   return d20Check(exec, {
     label: `${propTitle(ability)} check`,
     bonus: Number(ability.modifier) || 0,
-    advantage,
+    chosen,
     kind: "check",
     prop: ability,
   });
 }
 
 /** Skill check, saving throw or tool check (d20 + the skill's total bonus). */
-export async function rollSkill(exec: ActionExecutor, skill: DCProp, advantage: Advantage) {
+export async function rollSkill(exec: ActionExecutor, skill: DCProp, chosen: Advantage = 0) {
   const isSave = skill.skillType === "save";
   return d20Check(exec, {
     label: isSave ? `${propTitle(skill)}` : `${propTitle(skill)} check`,
     bonus: Number(skill.value) || 0,
-    advantage,
+    chosen,
     kind: isSave ? "save" : "check",
     prop: skill,
   });
 }
 
-export async function rollInitiative(exec: ActionExecutor, bonus: number, advantage: Advantage) {
-  return d20Check(exec, { label: "Initiative", bonus, advantage, kind: "check" });
+/** Initiative is a Dexterity check: what counts for those counts for it. */
+export async function rollInitiative(exec: ActionExecutor, bonus: number, chosen: Advantage = 0, sheetAdvantage: Advantage = 0) {
+  return d20Check(exec, { label: "Initiative", bonus, chosen, own: sheetAdvantage, kind: "check", ability: "dexterity" });
 }
 
 /** Death saving throw: 10+ succeeds, natural 20 regains 1 HP, natural 1 counts twice. */
-export async function rollDeathSave(exec: ActionExecutor, bonus = 0, advantage: Advantage = 0) {
-  const r = await exec.rollD20(advantage, bonus, "Death save");
-  const success = r.total >= 10;
+export async function rollDeathSave(exec: ActionExecutor, bonus = 0, chosen: Advantage = 0) {
+  const r = await exec.rollD20({ label: "Death save", bonus, chosen, kind: "save", ability: "death" });
+  const success = r.natural !== 1 && (r.natural === 20 || r.total >= 10);
   let outcome: string;
   if (r.natural === 20) outcome = "Natural 20: you regain 1 hit point!";
   else if (r.natural === 1) outcome = "Natural 1: two failures";
@@ -94,8 +109,9 @@ export async function rollDeathSave(exec: ActionExecutor, bonus = 0, advantage: 
     success,
     crit: r.natural === 20,
     fumble: r.natural === 1,
-    advantage,
+    advantage: r.advantage,
   });
+  exec.explainD20(r);
   return { ...r, success };
 }
 

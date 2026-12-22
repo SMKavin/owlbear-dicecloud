@@ -7,8 +7,14 @@
  */
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, PlayerInfo, whenReady, notify } from "./obr/env";
-import { startTableLog } from "./obr/rollLog";
-import { onFrameMessage } from "./obr/frames";
+import { publishCard, startTableLog } from "./obr/rollLog";
+import { type FrameMessage, onFrameMessage } from "./obr/frames";
+import { offerBackground } from "./obr/tab";
+import { DiceEar, type OrphanedRoll, ResumedRoller, type RollTicket, makeRollKeeper } from "./obr/rollKeeper";
+import { initiativeTotal, makeRoll, pickRoller } from "./obr/makeRoll";
+import { getLive } from "./dicecloud/live";
+import { NothingToDo } from "./engine/executor";
+import { planRoll } from "./sheet/rollJobs";
 import { FIGHT_CHANNEL, LINK_KEY, TokenVitals, VITALS_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, readBubbles, unlinkTokens, writeInitiative, writeVitalsToTokens } from "./obr/tokens";
 import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
@@ -21,7 +27,7 @@ import { MONSTER_KEY } from "./dm/instances";
 import { findCombatant, readCombat } from "./dm/combat";
 import { CONC_END_KEY, readFightMessage } from "./dm/fightStore";
 import { FightSync, fromBroadcast, fromScene, sceneChanged } from "./dm/fightSync";
-import { restorePanels } from "./ui/panels";
+import { openSheet, restorePanels } from "./ui/panels";
 import { watchLayer } from "./ui/dragLayer";
 import { startPlacing } from "./obr/placeToken";
 
@@ -39,6 +45,9 @@ async function storeFor(characterId: string): Promise<CharacterStore | undefined
     store = new CharacterStore(characterId, { editable: true });
     stores.set(characterId, store);
     await store.load({ live: false });
+  } else {
+    // The sheet keeps getting newer copies while it's open
+    await store.catchUp();
   }
   // Pick up logins and setting changes made in the sheet since
   store.updateSettings(loadSettings());
@@ -132,14 +141,7 @@ async function setupContextMenu(me: PlayerInfo) {
       const item = context.items[0];
       const link = item && readLink(item.metadata);
       if (!link) return;
-      void OBR.modal.open({
-        id: pluginId("sheet-modal"),
-        url: extensionPath(
-          `index.html?view=sheet&char=${encodeURIComponent(link.characterId)}&item=${encodeURIComponent(item.id)}&owner=${encodeURIComponent(link.ownerId)}`,
-        ),
-        width: 860,
-        height: 900,
-      });
+      void openSheet({ characterId: link.characterId, itemId: item.id, ownerId: link.ownerId });
     },
   });
 
@@ -266,7 +268,8 @@ async function syncConcentration(characterId: string) {
 }
 
 async function handleInitiative(characterId: string, total: number) {
-  const tokens = (await linkedTokens(characterId)).filter(ownsLink);
+  // The GM can roll for any character, from its sheet
+  const tokens = (await linkedTokens(characterId)).filter((t) => player?.role === "GM" || ownsLink(t));
   if (!tokens.length) return;
   try {
     await writeInitiative(tokens, total, loadSettings().syncInitiative);
@@ -388,9 +391,84 @@ function watchTurns() {
   void OBR.scene.isReady().then((r) => look(r));
 }
 
+// ---------------------------------------------------------------------------
+// Rolls whose sheet was closed before the dice stopped
+// ---------------------------------------------------------------------------
+
+const ear = new DiceEar();
+
+/** What a roll was, for a message about it ("Stealth check"). */
+function rollName(store: CharacterStore | undefined, ticket: RollTicket): string {
+  return (store && planRoll(store, ticket.job)?.title) || "The roll";
+}
+
+async function storeForTicket(ticket: RollTicket): Promise<CharacterStore | undefined> {
+  if (ticket.editable) return storeFor(ticket.characterId);
+  // Someone else's character: the copy the page had, as its player had it then
+  const store = new CharacterStore(ticket.characterId, { editable: false });
+  await store.catchUp();
+  store.setExternalState(ticket.state);
+  return store;
+}
+
+async function finishRoll({ ticket, rollIds, choose }: OrphanedRoll) {
+  const me = player;
+  if (!me) return;
+  const store = await storeForTicket(ticket);
+  if (!store?.sheet) throw new Error("The character isn't here any more");
+  const next = await pickRoller(me, ticket.visibility, loadSettings().use3dDice);
+  try {
+    const { card, needsDiceCloud } = await makeRoll({
+      store,
+      player: me,
+      job: ticket.job,
+      chosen: ticket.chosen,
+      visibility: ticket.visibility,
+      situation: ticket.situation,
+      roller: new ResumedRoller(rollIds, ear, next),
+      choose,
+    });
+    const total = initiativeTotal(ticket.job, card);
+    if (total !== undefined) void handleInitiative(ticket.characterId, total);
+    await publishCard(card, me);
+    if (needsDiceCloud.length) void notify(`${[...new Set(needsDiceCloud)].join(", ")} wasn't applied: that needs a DiceCloud login that can edit this character.`, "WARNING");
+  } catch (err) {
+    if (err instanceof NothingToDo) void notify(err.message, "INFO");
+    else throw err;
+  }
+}
+
+function abandonRoll(ticket: RollTicket) {
+  void notify(`${rollName(stores.get(ticket.characterId), ticket)} wasn't rolled: the sheet was closed before you chose.`, "WARNING");
+}
+
+function onMessage(message: FrameMessage) {
+  if (message.type === "vitals") {
+    const { hp, maxHp, tempHp, ac } = message;
+    void handleVitals(message.characterId, { hp, maxHp, tempHp, ac });
+  }
+  if (message.type === "initiative") void handleInitiative(message.characterId, message.total);
+  if (message.type === "place-token") {
+    const { link, image, cells } = message;
+    void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
+  }
+}
+
 async function main() {
   await whenReady();
   player = await getPlayer();
+  ear.start();
+  offerBackground({
+    handle: (text) => onMessage(JSON.parse(text) as FrameMessage),
+    rolls: makeRollKeeper({
+      finish: finishRoll,
+      publish: async (card) => {
+        if (player) await publishCard(card, player);
+      },
+      abandon: abandonRoll,
+    }),
+    writer: (url) => getLive(url).hangUpWhenIdle(120_000),
+  });
   // Panels that were popped out before a reload come back (first: nothing else needs to be set up for them)
   void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
   watchLayer();
@@ -432,18 +510,7 @@ async function main() {
   });
 
 
-
-  onFrameMessage((message) => {
-    if (message.type === "vitals") {
-      const { hp, maxHp, tempHp, ac } = message;
-      void handleVitals(message.characterId, { hp, maxHp, tempHp, ac });
-    }
-    if (message.type === "initiative") void handleInitiative(message.characterId, message.total);
-    if (message.type === "place-token") {
-      const { link, image, cells } = message;
-      void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
-    }
-  });
+  onFrameMessage(onMessage);
 
   let stopItems: (() => void) | undefined;
   const watchScene = async (ready: boolean) => {

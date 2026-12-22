@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
-import OBR from "@owlbear-rodeo/sdk";
 import { useApp } from "../context";
 import { Avatar, Empty, IconButton } from "../components";
 import { Icon } from "../Icon";
 import { getPartyMembers, onPartyChange, PartyCharacter, PartyMember } from "../../obr/party";
-import { extensionPath, pluginId } from "../../obr/ids";
-import { inOwlbear } from "../../obr/env";
+import { openSheet } from "../panels";
 import { getSelectedTokenIds, linkTokens } from "../../obr/tokens";
 
 /** GM only: every player's characters with their HP, and their sheets. */
@@ -23,11 +21,7 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
     };
   }, []);
 
-  const open = (c: PartyCharacter, owner: PartyMember) => {
-    const url = extensionPath(`index.html?view=sheet&char=${encodeURIComponent(c.id)}&owner=${encodeURIComponent(owner.id)}`);
-    if (inOwlbear) void OBR.modal.open({ id: pluginId("sheet-modal"), url, width: 860, height: 900 });
-    else window.open(url, "_blank");
-  };
+  const open = (c: PartyCharacter, owner: PartyMember) => void openSheet({ characterId: c.id, ownerId: owner.id });
 
   const link = async (c: PartyCharacter, owner: PartyMember) => {
     const ids = await getSelectedTokenIds();

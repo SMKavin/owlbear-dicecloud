@@ -218,9 +218,10 @@ export function Dialog({
 }
 
 export function Avatar({ src, name, color, size = 40 }: { src?: string; name: string; color?: string; size?: number }) {
-  const [failed, setFailed] = useState(false);
-  if (src && !failed) {
-    return <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setFailed(true)} referrerPolicy="no-referrer" />;
+  // The picture that didn't load, so another one gets its chance
+  const [failed, setFailed] = useState<string>();
+  if (src && failed !== src) {
+    return <img className="avatar" src={src} alt="" width={size} height={size} onError={() => setFailed(src)} referrerPolicy="no-referrer" />;
   }
   return (
     <span className="avatar avatar-letter" style={{ width: size, height: size, background: color || "var(--primary-dark)" }}>

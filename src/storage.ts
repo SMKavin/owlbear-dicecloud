@@ -107,6 +107,8 @@ export interface Settings {
   notifyRolls: boolean;
   /** Only list prepared spells. */
   preparedOnly: boolean;
+  /** Count the fight's effects and conditions (Bless, Poisoned) in the sheet's rolls, AC and speed. */
+  fightEffects: boolean;
   dicecloudUrl: string;
 }
 
@@ -118,6 +120,7 @@ export const DEFAULT_SETTINGS: Settings = {
   writeBack: true,
   notifyRolls: true,
   preparedOnly: false,
+  fightEffects: true,
   dicecloudUrl: "https://dicecloud.com",
 };
 

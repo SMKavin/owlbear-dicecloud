@@ -15,8 +15,8 @@ import { PLUGIN_ID } from "./ids";
 
 const READY_CHANNEL = "dice-plus/isReady";
 const REQUEST_CHANNEL = "dice-plus/roll-request";
-const RESULT_CHANNEL = `${PLUGIN_ID}/roll-result`;
-const ERROR_CHANNEL = `${PLUGIN_ID}/roll-error`;
+export const DICE_RESULT_CHANNEL = `${PLUGIN_ID}/roll-result`;
+export const DICE_ERROR_CHANNEL = `${PLUGIN_ID}/roll-error`;
 
 function randomId() {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
@@ -24,10 +24,14 @@ function randomId() {
 
 let readyCache: { value: boolean; at: number } | undefined;
 
-/** Ask whether Dice+ is running for this player (cached for a minute). */
+function forgetDicePlus() {
+  readyCache = undefined;
+}
+
+/** Ask whether Dice+ is running for this player (the answer holds for a minute; ten if it's there). */
 export async function isDicePlusReady(timeoutMs = 1200): Promise<boolean> {
   if (!inOwlbear) return false;
-  if (readyCache && Date.now() - readyCache.at < 60_000) return readyCache.value;
+  if (readyCache && Date.now() - readyCache.at < (readyCache.value ? 600_000 : 60_000)) return readyCache.value;
   await whenReady();
   const requestId = randomId();
   const result = await new Promise<boolean>((resolve) => {
@@ -70,6 +74,40 @@ interface DicePlusResult {
   };
 }
 
+/** The faces that came up, by die size, in the order Dice+ lists them. */
+export type Faces = Map<number, number[]>;
+
+/** A result Dice+ sent, or undefined if this isn't one. */
+export function readDiceResult(data: unknown): { rollId: string; faces: Faces } | undefined {
+  const d = data as DicePlusResult | undefined;
+  const rollId = d?.rollId ?? d?.result?.rollId;
+  if (typeof rollId !== "string" || !d?.result) return undefined;
+  const faces: Faces = new Map();
+  for (const group of d.result.groups ?? []) {
+    for (const die of group.dice ?? []) {
+      const size = Number(String(die.diceType ?? group.diceType ?? "").replace(/^d/i, ""));
+      if (!Number.isFinite(size) || typeof die.value !== "number") continue;
+      const list = faces.get(size) ?? [];
+      list.push(die.value);
+      faces.set(size, list);
+    }
+  }
+  return { rollId, faces };
+}
+
+/** Dice+ saying it couldn't roll (a warning isn't one). */
+export function readDiceError(data: unknown): { rollId: string; error: string } | undefined {
+  const d = data as { rollId?: string; error?: string; warning?: boolean } | undefined;
+  if (typeof d?.rollId !== "string" || d.warning) return undefined;
+  return { rollId: d.rollId, error: d.error || "Dice+ couldn't roll" };
+}
+
+/** Hand the faces back in the order the dice were asked for. */
+export function dealFaces(requests: DiceRequest[], faces: Faces): { diceSize: number; values: number[] }[] {
+  const pool = new Map([...faces].map(([size, list]) => [size, [...list]]));
+  return requests.map((r) => ({ diceSize: r.diceSize, values: (pool.get(r.diceSize) ?? []).splice(0, r.number) }));
+}
+
 const TARGETS: Record<Visibility, string> = { public: "everyone", gm: "dm", self: "self", blind: "dm" };
 
 export class DicePlusRoller implements DiceRoller {
@@ -77,39 +115,36 @@ export class DicePlusRoller implements DiceRoller {
   constructor(
     private player: { id: string; name: string },
     private visibility: Visibility,
-    private timeoutMs = 25_000,
+    private opts: {
+      timeoutMs?: number;
+      /** Told each roll's id just before Dice+ is asked for it. */
+      onAsk?: (rollId: string) => void;
+    } = {},
   ) {}
 
   async rollBatch(requests: DiceRequest[], meta: RollMeta) {
     const notation = requestsToNotation(requests);
     if (!notation) return [];
     const rollId = randomId();
-    const faces = await new Promise<Map<number, number[]>>((resolve, reject) => {
+    this.opts.onAsk?.(rollId);
+    const faces = await new Promise<Faces>((resolve, reject) => {
       const timer = setTimeout(() => {
         cleanup();
+        // It may have been removed from the room: ask again before the next roll
+        forgetDicePlus();
         reject(new Error("Dice+ didn't answer in time"));
-      }, this.timeoutMs);
-      const stopResult = OBR.broadcast.onMessage(RESULT_CHANNEL, ({ data }) => {
-        const d = data as DicePlusResult;
-        if (d?.rollId !== rollId && d?.result?.rollId !== rollId) return;
+      }, this.opts.timeoutMs ?? 25_000);
+      const stopResult = OBR.broadcast.onMessage(DICE_RESULT_CHANNEL, ({ data }) => {
+        const r = readDiceResult(data);
+        if (r?.rollId !== rollId) return;
         cleanup();
-        const bySize = new Map<number, number[]>();
-        for (const group of d.result?.groups ?? []) {
-          for (const die of group.dice ?? []) {
-            const size = Number(String(die.diceType ?? group.diceType ?? "").replace(/^d/i, ""));
-            if (!Number.isFinite(size) || typeof die.value !== "number") continue;
-            const list = bySize.get(size) ?? [];
-            list.push(die.value);
-            bySize.set(size, list);
-          }
-        }
-        resolve(bySize);
+        resolve(r.faces);
       });
-      const stopError = OBR.broadcast.onMessage(ERROR_CHANNEL, ({ data }) => {
-        const d = data as { rollId?: string; error?: string; warning?: boolean };
-        if (d?.rollId !== rollId || d.warning) return;
+      const stopError = OBR.broadcast.onMessage(DICE_ERROR_CHANNEL, ({ data }) => {
+        const r = readDiceError(data);
+        if (r?.rollId !== rollId) return;
         cleanup();
-        reject(new Error(d.error || "Dice+ couldn't roll"));
+        reject(new Error(r.error));
       });
       const cleanup = () => {
         clearTimeout(timer);
@@ -137,10 +172,6 @@ export class DicePlusRoller implements DiceRoller {
           reject(err);
         });
     });
-    // Hand the faces back in request order
-    return requests.map((r) => {
-      const pool = faces.get(r.diceSize) ?? [];
-      return { diceSize: r.diceSize, values: pool.splice(0, r.number) };
-    });
+    return dealFaces(requests, faces);
   }
 }

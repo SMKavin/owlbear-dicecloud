@@ -3,7 +3,6 @@ import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { CORE_ABILITIES, passiveScore, propFromVariable } from "../../sheet/model";
-import { rollAbilityCheck, rollHitDie, rollSkill } from "../../engine/checks";
 import { signed } from "../../engine/format";
 import { useApp } from "../context";
 import { Counter, Dialog, Empty, Pips, ProficiencyDot, RollChip, Section } from "../components";
@@ -62,40 +61,8 @@ export function MainTab({ store }: { store: CharacterStore }) {
   const unmatchedSaves = sheet.saves.filter((s) => !sheet.abilities.some((a) => a.variableName === s.ability));
   const conMod = Number(propFromVariable(store.char!, store.view, "constitution")?.modifier) || 0;
 
-  const dcAdvantage = (p: DCProp) => {
-    const a = Number(p.advantage) || 0;
-    return (a > 0 ? 1 : a < 0 ? -1 : 0) as -1 | 0 | 1;
-  };
-
-  const rollCheck = (ability: DCProp, e: React.MouseEvent) =>
-    void app.roll(
-      store,
-      {
-        title: `${propTitle(ability)} check`,
-        blind: { kind: "check", bonus: Number(ability.modifier) || 0, advantage: dcAdvantage(ability), autoFail: Number(ability.fail) > 0 },
-        run: async (exec) => {
-          const fromClick = e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : 0;
-          const adv = fromClick || app.nextAdvantage || Number(ability.advantage) || 0;
-          await rollAbilityCheck(exec, ability, adv > 0 ? 1 : adv < 0 ? -1 : 0);
-        },
-      },
-      e,
-    );
-
-  const rollSkillProp = (skill: DCProp, e: React.MouseEvent) =>
-    void app.roll(
-      store,
-      {
-        title: skill.skillType === "save" ? propTitle(skill) : `${propTitle(skill)} check`,
-        blind: { kind: skill.skillType === "save" ? "save" : "check", bonus: Number(skill.value) || 0, advantage: dcAdvantage(skill), autoFail: Number(skill.fail) > 0 },
-        run: async (exec) => {
-          const fromClick = e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : 0;
-          const adv = fromClick || app.nextAdvantage || Number(skill.advantage) || 0;
-          await rollSkill(exec, skill, adv > 0 ? 1 : adv < 0 ? -1 : 0);
-        },
-      },
-      e,
-    );
+  const rollCheck = (ability: DCProp, e: React.MouseEvent) => void app.roll(store, { kind: "check", propId: ability._id }, e);
+  const rollSkillProp = (skill: DCProp, e: React.MouseEvent) => void app.roll(store, { kind: "skill", propId: skill._id }, e);
 
   return (
     <div className="main-tab">
@@ -180,9 +147,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
                   className="small"
                   disabled={!store.editable || (Number(hd.value) || 0) <= 0}
                   title={`Spend a hit die: roll ${hd.hitDiceSize} ${signed(conMod)} and heal`}
-                  onClick={(e) =>
-                    void app.roll(store, { title: `Hit die (${hd.hitDiceSize})`, run: async (exec) => void (await rollHitDie(exec, hd, conMod)) }, e)
-                  }
+                  onClick={(e) => void app.roll(store, { kind: "hitDie", propId: hd._id }, e)}
                 >
                   Spend
                 </button>
@@ -232,7 +197,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
               <button
                 type="button"
                 key={ev._id}
-                onClick={(e) => void app.roll(store, { title: propTitle(ev), subtitle: "Event", run: async (exec) => exec.useAction(ev) }, e)}
+                onClick={(e) => void app.roll(store, { kind: "action", propId: ev._id }, e)}
               >
                 <Icon name="bolt" size={16} /> {propTitle(ev)}
               </button>
@@ -252,19 +217,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
               onClick={() => {
                 const kind = rest;
                 setRest(undefined);
-                store.rest(kind);
-                void app.roll(store, {
-                  title: kind === "longRest" ? "Long rest" : "Short rest",
-                  run: async (exec) => {
-                    exec.entries.push({
-                      kind: "info",
-                      text:
-                        kind === "longRest"
-                          ? "Takes a long rest: hit points, spell slots and long-rest abilities restored, half of the hit dice regained."
-                          : "Takes a short rest: short-rest abilities restored. Spend hit dice under Resources to heal.",
-                    });
-                  },
-                });
+                void app.roll(store, { kind: "rest", rest: kind });
               }}
             >
               Take the rest

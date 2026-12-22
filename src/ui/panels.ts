@@ -13,8 +13,25 @@ import { EDGE, ensureLayer } from "./dragLayer";
 
 export { EDGE };
 
-/** "fight", "log", "encounters", "monsters", "party", "sheet", "monster:<token id>". */
+/** "fight", "log", "encounters", "monsters", "party", "sheet" (the open character), "monster:<token id>", or a character's sheet (see sheetPanel). */
 export type PanelKey = string;
+
+/** A character's sheet: whose it is and from which token it was opened, if known. */
+export interface SheetRef {
+  characterId: string;
+  itemId?: string;
+  ownerId?: string;
+}
+
+export function sheetPanel(of: SheetRef): PanelKey {
+  return ["sheet", of.characterId, of.ownerId ?? "", of.itemId ?? ""].join(":").replace(/:+$/, "");
+}
+
+export function readSheetPanel(key: PanelKey): SheetRef | undefined {
+  const [kind, characterId, ownerId, itemId] = key.split(":");
+  if (kind !== "sheet" || !characterId) return undefined;
+  return { characterId, ownerId: ownerId || undefined, itemId: itemId || undefined };
+}
 
 export interface PanelGeom {
   left: number;
@@ -212,6 +229,16 @@ export function resizeGeom(start: PanelGeom, edges: Edges, dx: number, dy: numbe
   return { left: l, top: t, width: r - l, height: b - t };
 }
 
+/** Clear of the other open panels' places: a little down and to the right of any it would cover exactly. */
+export function clearOf(g: PanelGeom, others: readonly PanelGeom[]): PanelGeom {
+  let { left, top } = g;
+  for (let i = 0; i < 8 && others.some((o) => Math.abs(o.left - left) < 14 && Math.abs(o.top - top) < 14); i++) {
+    left += 28;
+    top += 28;
+  }
+  return { ...g, left, top };
+}
+
 /** Put a panel's frame exactly here (moving it in place). */
 export async function placePanel(key: PanelKey, frame: PanelGeom): Promise<void> {
   await OBR.popover.open(popover(key, frame));
@@ -231,10 +258,32 @@ export async function openPanel(key: PanelKey): Promise<void> {
   const saved = savedGeom(key);
   // Not knowing the window's size, a panel goes back where it was (Owlbear
   // keeps it on the screen) rather than being kept to a guess
-  const g = saved && !known ? saved : clampGeom(saved ?? defaultGeom(key, screen, openPanels().length), screen);
+  const open = openPanels();
+  let g = saved && !known ? saved : clampGeom(saved ?? defaultGeom(key, screen, open.length), screen);
+  if (known && !open.includes(key)) {
+    const others = open.map((k) => allGeoms()[k]).filter((o): o is PanelGeom => !!o);
+    g = clampGeom(clearOf(g, others), screen);
+  }
   await OBR.popover.open(popover(key, g));
   saveGeom(key, g);
   setOpen(key, true);
+}
+
+/** A character's sheet, floating over the map: it stays open while you play. */
+export function openSheet(of: SheetRef): Promise<void> {
+  return openPanel(sheetPanel(of));
+}
+
+/** The bigger sheet, over everything until it's closed. */
+export async function openBigSheet(of: SheetRef): Promise<void> {
+  const query = [["char", of.characterId], ["item", of.itemId], ["owner", of.ownerId]].filter((p): p is [string, string] => !!p[1]);
+  const url = extensionPath(`index.html?view=sheet&${query.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&")}`);
+  if (!inOwlbear) {
+    window.open(url, "_blank");
+    return;
+  }
+  await whenReady();
+  await OBR.modal.open({ id: pluginId("sheet-modal"), url, width: 860, height: 900 });
 }
 
 export async function closePanel(key: PanelKey): Promise<void> {

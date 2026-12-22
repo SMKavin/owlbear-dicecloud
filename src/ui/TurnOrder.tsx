@@ -3,9 +3,11 @@
  * turn it is, pictures, conditions and effects. Monsters show how hurt they
  * look, never their numbers; ones the GM hasn't revealed aren't listed.
  */
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useApp } from "./context";
 import { useFight } from "./dm/hooks";
+import { useScene } from "./sceneStore";
+import { readLink } from "../obr/ids";
 import { HEALTH_LABEL } from "../dm/instances";
 import type { FightRow, FightView } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
@@ -109,9 +111,25 @@ export function nextUp(view: FightView): FightRow | undefined {
   return view.next ? view.rows.find((r) => r.id === view.next) : undefined;
 }
 
-export function FightHeadline({ view, me }: { view: FightView; me?: string }): ReactNode {
+/** The rows of the player's own characters. */
+function ownRows(view: FightView, me?: string, characterTokens?: string[]): FightRow[] {
+  return view.rows.filter((r) => (characterTokens ? !!r.tokenId && characterTokens.includes(r.tokenId) : !!me && r.owner === me));
+}
+
+export function FightHeadline({ view, me, mineTokens }: { view: FightView; me?: string; mineTokens?: string[] }): ReactNode {
   const current = view.rows.find((r) => r.turn);
-  if (!view.started) return <b>A fight is about to start. Roll initiative from your sheet.</b>;
+  if (!view.started) {
+    const own = ownRows(view, me, mineTokens);
+    const rolled = own.filter((r) => r.init !== undefined);
+    if (own.length && rolled.length === own.length) {
+      return (
+        <>
+          <b>A fight is about to start.</b> {own.length === 1 ? `Your initiative: ${own[0].init}` : own.map((r) => `${r.name}: ${r.init}`).join(", ")}
+        </>
+      );
+    }
+    return <b>A fight is about to start. Roll initiative from your sheet.</b>;
+  }
   const mine = !!me && current?.owner === me;
   return (
     <>
@@ -150,22 +168,37 @@ export function PlayerFight() {
   );
 }
 
-/** "Round 2 · Goblin 1's turn", over the sheet while there's a fight. Opens the turn order. */
-export function TurnBanner({ onOpen }: { onOpen?: () => void }) {
+/**
+ * "Round 2 · Goblin 1's turn", over the sheet while there's a fight. Opens
+ * the turn order, and rolls initiative while the character hasn't any.
+ */
+export function TurnBanner({ onOpen, characterId, onRoll }: { onOpen?: () => void; characterId?: string; onRoll?: (e: MouseEvent) => void }) {
   const { player } = useApp();
+  const { items } = useScene();
   const { view } = useFight();
   if (!view || !view.rows.length) return null;
   const current = view.rows.find((r) => r.turn);
-  const mine = view.started && current?.owner === player.id;
+  const mine = view.started && !!current && current.owner === player.id;
   const next = view.started ? nextUp(view) : undefined;
   const mineNext = !mine && !!next && next.owner === player.id;
+  // This sheet's character: does it still need to roll?
+  const tokens = characterId ? items.filter((i) => readLink(i.metadata)?.characterId === characterId).map((i) => i.id) : undefined;
+  const here = tokens ? view.rows.filter((r) => r.tokenId && tokens.includes(r.tokenId)) : [];
+  const toRoll = !!onRoll && (here.length ? here.some((r) => r.init === undefined) : !view.started && !!tokens?.length);
   return (
-    <button type="button" className={`turn-banner ${mine ? "mine" : ""} ${mineNext ? "soon" : ""}`} onClick={onOpen} disabled={!onOpen}>
-      <span>
-        <FightHeadline view={view} me={player.id} />
-        {mineNext ? <span className="muted"> · you're next</span> : null}
-      </span>
-      {onOpen ? <span className="muted small">Turn order ›</span> : null}
-    </button>
+    <div className={`turn-banner ${mine ? "mine" : ""} ${mineNext ? "soon" : ""}`}>
+      <button type="button" className="turn-banner-main" onClick={onOpen} disabled={!onOpen} title={onOpen ? "Open the turn order" : undefined}>
+        <span>
+          <FightHeadline view={view} me={player.id} mineTokens={here.length ? tokens : undefined} />
+          {mineNext ? <span className="muted"> · you're next</span> : null}
+        </span>
+        {onOpen && !toRoll ? <span className="muted small">Turn order ›</span> : null}
+      </button>
+      {toRoll ? (
+        <button type="button" className="primary small" onClick={onRoll}>
+          Roll initiative
+        </button>
+      ) : null}
+    </div>
   );
 }

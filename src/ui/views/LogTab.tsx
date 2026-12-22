@@ -1,8 +1,7 @@
 import { useRef, useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { Visibility } from "../../engine/rollCard";
-import { rollFormula } from "../../engine/checks";
-import { useApp } from "../context";
+import { type ClickKeys, useApp } from "../context";
 import { useRollLog, useTick } from "../hooks";
 import { clearLog, clearLogForEveryone, editCardResult, publishCard, sendChat } from "../../obr/rollLog";
 import { ApplyHandler, RollCardView } from "../RollCardView";
@@ -28,14 +27,12 @@ export function gmApplyHandler(app: ReturnType<typeof useApp>): ApplyHandler | u
   };
 }
 
-type RollEvent = { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean };
-
 /**
  * Roll a formula from the log: as the open character (its values work, and
  * 3D dice), as the DM (shared the way the DM's rolls are), or as the player.
  * False when it couldn't be rolled (the reason is shown).
  */
-async function rollFromLog(app: ReturnType<typeof useApp>, store: CharacterStore | undefined, formula: string, e?: RollEvent): Promise<boolean> {
+async function rollFromLog(app: ReturnType<typeof useApp>, store: CharacterStore | undefined, formula: string, e?: ClickKeys): Promise<boolean> {
   const f = formula.trim();
   if (!f) return false;
   const unreadable = () => {
@@ -44,7 +41,7 @@ async function rollFromLog(app: ReturnType<typeof useApp>, store: CharacterStore
   };
   if (store?.sheet) {
     if (!readableFormula(f)) return unreadable();
-    const card = await app.roll(store, { title: f, subtitle: "Custom roll", run: async (exec) => void (await rollFormula(exec, f)) }, e);
+    const card = await app.roll(store, { kind: "formula", formula: f }, e);
     return !!card;
   }
   try {
@@ -109,7 +106,7 @@ function LogRoll({ store }: { store?: CharacterStore }) {
   const asCharacter = !!store?.sheet;
   const asDm = !asCharacter && app.player.role === "GM";
 
-  const go = async (f: string, e?: RollEvent, typed?: boolean) => {
+  const go = async (f: string, e?: ClickKeys, typed?: boolean) => {
     if (!f.trim() || busy) return;
     setBusy(true);
     try {
@@ -211,7 +208,7 @@ export function LogTab({
 
   const onApply = gmApplyHandler(app);
 
-  const send = async (e?: RollEvent) => {
+  const send = async (e?: ClickKeys) => {
     const message = text.trim();
     if (!message) return;
     // "/r 2d6" rolls instead

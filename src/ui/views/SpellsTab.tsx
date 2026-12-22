@@ -5,7 +5,7 @@ import { propTitle } from "../../dicecloud/normalize";
 import { SPELL_SCHOOLS, isPrepared, spellComponents, spellSlotLevel } from "../../sheet/model";
 import { ordinal, signed } from "../../engine/format";
 import type { SpellCastOptions } from "../../engine/executor";
-import { useApp } from "../context";
+import { type ClickKeys, useApp } from "../context";
 import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { actionPreview, resourceInfo, UsesPips } from "./ActionsTab";
@@ -20,22 +20,13 @@ function levelLabel(level: number) {
 export function SpellsTab({ store }: { store: CharacterStore }) {
   const app = useApp();
   const sheet = store.sheet!;
-  const [casting, setCasting] = useState<{ spell: DCProp; event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean } }>();
+  const [casting, setCasting] = useState<{ spell: DCProp; event: ClickKeys }>();
   const preparedOnly = app.settings.preparedOnly;
   // Spells added here show even while "Prepared spells only" is on, until they're prepared
   const [justAdded, setJustAdded] = useState<ReadonlySet<string>>(new Set());
   const onAdded = (id: string) => setJustAdded((s) => new Set(s).add(id));
 
-  const cast = (spell: DCProp, options: SpellCastOptions, e?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => {
-    const level = spell.level ?? 0;
-    let subtitle = level === 0 ? "Cantrip" : `${ordinal(level)}-level spell`;
-    if (options.slotId) {
-      const slot = store.prop(options.slotId);
-      const slotLevel = slot ? spellSlotLevel(slot) : level;
-      if (slotLevel > level) subtitle = `Cast at ${ordinal(slotLevel)} level`;
-    } else if (options.ritual) subtitle = "Ritual";
-    void app.roll(store, { title: propTitle(spell), subtitle, run: async (exec) => exec.castSpell(spell, options) }, e);
-  };
+  const cast = (spell: DCProp, options: SpellCastOptions, keys?: ClickKeys) => void app.roll(store, { kind: "cast", propId: spell._id, options }, keys);
 
   const onCast = (spell: DCProp, e: React.MouseEvent) => {
     const level = spell.level ?? 0;

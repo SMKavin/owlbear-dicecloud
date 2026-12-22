@@ -7,17 +7,24 @@ import { activeCopies, groupEffects } from "../../dicecloud/effects";
 import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../../engine/effects";
 import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
-import { rollAbilityCheck, rollDeathSave, rollFormula, rollInitiative, rollSkill } from "../../engine/checks";
+import { deathSaves, setDeathSaves } from "../../sheet/rollJobs";
 import { signed } from "../../engine/format";
-import type { Visibility } from "../../engine/rollCard";
+import type { Advantage, Visibility } from "../../engine/rollCard";
+import { acWith, combineAdvantage, d20Mods, speedWith } from "../../engine/situation";
+import { readInstance } from "../../dm/instances";
 import { inOwlbear } from "../../obr/env";
-import { extensionPath, pluginId, readLink, TokenVitals } from "../../obr/ids";
+import { readLink, TokenVitals } from "../../obr/ids";
+import { initiativeTotal } from "../../obr/makeRoll";
 import { linkTokens, linkedTokens } from "../../obr/tokens";
-import { postFrameMessage } from "../../obr/frames";
-import { useApp, useStore } from "../context";
-import { Avatar, Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
+import { tellBackground } from "../../obr/frames";
+import { type ClickKeys, useApp, useStore } from "../context";
+import { useSituation } from "../hooks";
+import { getSceneSnapshot } from "../sceneStore";
+import { Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
 import { TurnBanner } from "../TurnOrder";
-import { ArtBanner, ArtDialog, useArt } from "../CharacterArt";
+import { ArtDialog, CharacterPicture, useArt } from "../CharacterArt";
+import { type SheetRef, openBigSheet } from "../panels";
+import { AdjustedStat, OnCharacterChips } from "../OnCharacter";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
@@ -41,9 +48,12 @@ const VIS_LABEL: Record<Visibility, string> = {
 };
 const VIS_ICON: Record<Visibility, string> = { public: "public", gm: "gm", blind: "eye-off", self: "private" };
 
+const advantageOf = (n: number): Advantage => (n > 0 ? 1 : n < 0 ? -1 : 0);
+
 export function SheetView({
   store,
   mode,
+  of,
   tokenVitals,
   onSwitch,
   onSettings,
@@ -55,6 +65,8 @@ export function SheetView({
 }: {
   store: CharacterStore;
   mode: "popover" | "modal";
+  /** Opened from a token, the turn order or the party list: whose it is, for the bigger sheet. */
+  of?: SheetRef;
   tokenVitals?: TokenVitals;
   onSwitch?: () => void;
   onSettings?: () => void;
@@ -76,6 +88,7 @@ export function SheetView({
   const [buff, setBuff] = useState<DCProp>();
   const [artOpen, setArtOpen] = useState(false);
   const [art] = useArt(store.editable ? store.id : undefined);
+  const on = useSituation(store);
   const sheet = store.sheet;
   const status = store.status;
 
@@ -159,39 +172,27 @@ export function SheetView({
 
   const roll = app.roll;
 
-  async function doInitiative(e: React.MouseEvent) {
-    const init = sheet!.initiative;
-    if (!init) return;
-    const card = await roll(
-      store,
-      {
-        title: "Initiative",
-        advantage: undefined,
-        run: async (exec) => {
-          const adv = (e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : app.nextAdvantage || init.advantage) as -1 | 0 | 1;
-          await rollInitiative(exec, init.bonus, adv > 0 ? 1 : adv < 0 ? -1 : 0);
-        },
-      },
-      e,
-    );
-    const total = card?.entries.find((x) => x.kind === "check")?.total;
-    if (typeof total !== "number") return;
-    postFrameMessage({ type: "initiative", characterId: store.id, total });
-    // Say where the roll went, so it's clear how to get it into the tracker
-    if (!inOwlbear || viewer) return;
+  async function doInitiative(e: ClickKeys) {
+    const card = await roll(store, { kind: "initiative" }, e);
+    const total = card && initiativeTotal({ kind: "initiative" }, card);
+    // Say where the roll went, so it's clear how to get it into the turn order
+    if (total === undefined || !inOwlbear) return;
+    const isGM = app.player.role === "GM";
     try {
-      const mine = (await linkedTokens(store.id)).filter((t) => readLink(t.metadata)?.ownerId === app.player.id);
-      if (mine.length) {
-        app.showToast(`Initiative ${total} is in the turn order.`);
+      const fight = getSceneSnapshot().fight;
+      const tokens = (await linkedTokens(store.id)).filter((t) => isGM || readLink(t.metadata)?.ownerId === app.player.id);
+      if (tokens.length) {
+        app.showToast(fight ? `Initiative ${total} is in the turn order.` : `Initiative ${total}. It goes in the turn order when a fight starts here in the next half hour.`);
         return;
       }
+      if (viewer) return;
       // Nothing linked yet: with your token selected, link it now
       const selection = (await OBR.player.getSelection()) ?? [];
       const [token] = selection.length === 1 ? await OBR.scene.items.getItems(selection) : [];
-      if (token && !readLink(token.metadata) && (token.layer === "CHARACTER" || token.layer === "MOUNT")) {
+      if (token && !readLink(token.metadata) && !readInstance(token) && (token.layer === "CHARACTER" || token.layer === "MOUNT")) {
         await linkTokens([token.id], { characterId: store.id, name: sheet!.name, ownerId: app.player.id, ownerName: app.player.name });
-        postFrameMessage({ type: "initiative", characterId: store.id, total });
-        app.showToast(`Linked ${token.name ? `"${token.name}"` : "the selected token"} to ${sheet!.name} and put initiative ${total} in the turn order.`);
+        tellBackground({ type: "initiative", characterId: store.id, total });
+        app.showToast(`Linked ${token.name ? `"${token.name}"` : "the selected token"} to ${sheet!.name} and gave it initiative ${total}.`);
         return;
       }
       app.showToast(
@@ -202,86 +203,17 @@ export function SheetView({
     }
   }
 
-  // Death saves: the character's own DiceCloud tracking if it has one, else tracked here
-  const dcDeathSaves = sheet.deathSaves;
-  const deathSaves = dcDeathSaves
-    ? {
-        successes: Number(dcDeathSaves.successes.value) || 0,
-        failures: Number(dcDeathSaves.failures.value) || 0,
-        maxSuccesses: Number(dcDeathSaves.successes.total) || 3,
-        maxFailures: Number(dcDeathSaves.failures.total) || 3,
-      }
-    : { ...store.state.deathSaves, maxSuccesses: 3, maxFailures: 3 };
-  const setDeathSaves = (successes: number, failures: number) => {
-    if (!dcDeathSaves) return store.setDeathSaves(successes, failures);
-    if (successes !== deathSaves.successes) store.setAttributeValue(dcDeathSaves.successes._id, successes);
-    if (failures !== deathSaves.failures) store.setAttributeValue(dcDeathSaves.failures._id, failures);
-  };
-
-  async function doDeathSave(e: React.MouseEvent) {
-    if (dcDeathSaves?.action) {
-      // The character's own Death Save action keeps DiceCloud's count right
-      const action = dcDeathSaves.action;
-      await roll(store, { title: "Death saving throw", subtitle: propTitle(action), run: (exec) => exec.useAction(action) }, e);
-      return;
-    }
-    let result: { natural: number; success: boolean } | undefined;
-    await roll(
-      store,
-      {
-        title: "Death saving throw",
-        run: async (exec) => {
-          result = await rollDeathSave(exec, 0, 0);
-        },
-      },
-      e,
-    );
-    if (!result) return;
-    const ds = deathSaves;
-    if (result.natural === 20) {
-      setDeathSaves(0, 0);
-      store.changeHealth(-1);
-    } else if (result.natural === 1) {
-      setDeathSaves(ds.successes, Math.min(ds.maxFailures, ds.failures + 2));
-    } else if (result.success) {
-      setDeathSaves(Math.min(ds.maxSuccesses, ds.successes + 1), ds.failures);
-    } else {
-      setDeathSaves(ds.successes, Math.min(ds.maxFailures, ds.failures + 1));
-    }
-  }
+  const saves = deathSaves(store);
+  const doDeathSave = (e: ClickKeys) => void roll(store, { kind: "deathSave" }, e);
 
   const concentration = store.state.concentration;
   const concentrationCheck = store.state.concentrationChecks?.[0];
+  const doConcentrationSave = (e: ClickKeys) => {
+    if (concentration && concentrationCheck) void roll(store, { kind: "concentration", dc: concentrationCheck.dc, name: concentration.name }, e);
+  };
 
-  async function doConcentrationSave(e: React.MouseEvent) {
-    if (!concentration || !concentrationCheck) return;
-    const dc = concentrationCheck.dc;
-    const conSave = sheet!.saves.find((p) => p.variableName === "constitutionSave" || p.ability === "constitution");
-    const con = sheet!.abilities.find((p) => p.variableName === "constitution");
-    let kept: boolean | undefined;
-    await roll(
-      store,
-      {
-        title: `Concentration (${concentration.name})`,
-        subtitle: `DC ${dc} Constitution save`,
-        run: async (exec) => {
-          const adv = (e.shiftKey ? 1 : e.ctrlKey || e.metaKey || e.altKey ? -1 : app.nextAdvantage) as -1 | 0 | 1;
-          if (conSave) await rollSkill(exec, conSave, adv);
-          else if (con) await rollAbilityCheck(exec, con, adv);
-          else await rollFormula(exec, "1d20", "Constitution save");
-          const entry = exec.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
-          if (entry && typeof entry.total === "number") {
-            kept = entry.total >= dc;
-            entry.dc = dc;
-            entry.success = kept;
-            exec.entries.push({ kind: kept ? "info" : "error", text: kept ? `Keeps concentrating on ${concentration.name}` : `Loses concentration on ${concentration.name}` });
-          }
-        },
-      },
-      e,
-    );
-    if (kept !== undefined) store.resolveConcentrationCheck(kept);
-  }
+  const dexMod = Number(sheet.abilities.find((a) => a.variableName === "dexterity")?.modifier) || 0;
+  const initMods = sheet.initiative ? combineAdvantage(advantageOf(sheet.initiative.advantage), d20Mods(on.counted, { kind: "check", ability: "dexterity" })) : 0;
 
   const liveIcon =
     status.pendingWrites > 0 ? (
@@ -303,8 +235,8 @@ export function SheetView({
   return (
     <div className={`sheet sheet-${mode}`}>
       <header className="sheet-head">
+        <CharacterPicture store={store} src={art.portrait?.url ?? portrait ?? sheet.picture} onEdit={store.editable ? () => setArtOpen(true) : undefined} />
         <button type="button" className="char-switch" onClick={onSwitch} disabled={!onSwitch} title={onSwitch ? "Switch character" : undefined}>
-          <Avatar src={art.portrait?.url ?? portrait ?? sheet.picture} name={sheet.name} color={sheet.color} size={38} />
           <span className="char-text">
             <span className="char-name">{sheet.name}</span>
             <span className="char-sub">{classSummary(sheet) || "DiceCloud character"}</span>
@@ -328,14 +260,7 @@ export function SheetView({
             <IconButton
               icon="expand"
               label="Open a bigger sheet"
-              onClick={() =>
-                void OBR.modal.open({
-                  id: pluginId("sheet-modal"),
-                  url: extensionPath(`index.html?view=sheet&char=${encodeURIComponent(store.id)}`),
-                  width: 860,
-                  height: 900,
-                })
-              }
+              onClick={() => void openBigSheet(of ?? { characterId: store.id })}
             />
           ) : null}
           {store.editable ? <IconButton icon="picture" label="Character art and token: place your token on the map" onClick={() => setArtOpen(true)} /> : null}
@@ -384,7 +309,7 @@ export function SheetView({
         <div className="banner warn">
           Took {concentrationCheck.damage} damage while concentrating on <b>{concentration.name}</b>: DC {concentrationCheck.dc} Constitution save.
           <span className="banner-actions">
-            <button type="button" className="primary small" onClick={(e) => void doConcentrationSave(e)}>
+            <button type="button" className="primary small" onClick={(e) => doConcentrationSave(e)}>
               Roll the save
             </button>
             <button type="button" className="link-btn" onClick={() => store.resolveConcentrationCheck(false)}>
@@ -411,24 +336,14 @@ export function SheetView({
           </button>
         ) : null}
         <div className="stat-grid">
-          {sheet.ac !== undefined ? (
-            <div className="stat">
-              <span className="stat-label">AC</span>
-              <span className="stat-value">{sheet.ac}</span>
-            </div>
-          ) : null}
+          {sheet.ac !== undefined ? <AdjustedStat label="AC" base={sheet.ac} now={acWith(on.counted, sheet.ac, dexMod)} /> : null}
           {sheet.initiative ? (
-            <button type="button" className="stat clickable" onClick={(e) => void doInitiative(e)} title="Roll initiative">
+            <button type="button" className="stat clickable" onClick={(e) => void doInitiative(e)} title={`Roll initiative${initMods > 0 ? " (with advantage)" : initMods < 0 ? " (with disadvantage)" : ""}`}>
               <span className="stat-label">Init</span>
               <span className="stat-value">{signed(sheet.initiative.bonus)}</span>
             </button>
           ) : null}
-          {sheet.speed !== undefined ? (
-            <div className="stat">
-              <span className="stat-label">Speed</span>
-              <span className="stat-value">{sheet.speed}</span>
-            </div>
-          ) : null}
+          {sheet.speed !== undefined ? <AdjustedStat label="Speed" base={sheet.speed} now={speedWith(on.counted, sheet.speed)} /> : null}
           {sheet.proficiencyBonus !== undefined ? (
             <div className="stat">
               <span className="stat-label">Prof</span>
@@ -448,20 +363,20 @@ export function SheetView({
         <div className="death-saves">
           <span className="ds-group">
             <span className="muted small">Successes</span>
-            <Pips value={deathSaves.successes} total={deathSaves.maxSuccesses} onChange={(v) => setDeathSaves(v, deathSaves.failures)} disabled={viewer} label="Death save success" />
+            <Pips value={saves.successes} total={saves.maxSuccesses} onChange={(v) => setDeathSaves(store, v, saves.failures)} disabled={viewer} label="Death save success" />
           </span>
           <span className="ds-group">
             <span className="muted small">Failures</span>
-            <Pips value={deathSaves.failures} total={deathSaves.maxFailures} onChange={(v) => setDeathSaves(deathSaves.successes, v)} disabled={viewer} label="Death save failure" />
+            <Pips value={saves.failures} total={saves.maxFailures} onChange={(v) => setDeathSaves(store, saves.successes, v)} disabled={viewer} label="Death save failure" />
           </span>
-          {deathSaves.successes >= deathSaves.maxSuccesses ? (
+          {saves.successes >= saves.maxSuccesses ? (
             <span className="ds-status good">Stable</span>
-          ) : deathSaves.failures >= deathSaves.maxFailures ? (
+          ) : saves.failures >= saves.maxFailures ? (
             <span className="ds-status bad">Dead</span>
           ) : viewer ? (
             <span className="ds-status">Dying</span>
           ) : (
-            <button type="button" className="primary small" onClick={(e) => void doDeathSave(e)}>
+            <button type="button" className="primary small" onClick={(e) => doDeathSave(e)}>
               Death save
             </button>
           )}
@@ -516,8 +431,8 @@ export function SheetView({
         </div>
       ) : null}
 
-      <TurnBanner onOpen={onTurnOrder} />
-      {tab === "main" ? <ArtBanner store={store} onEdit={store.editable ? () => setArtOpen(true) : undefined} /> : null}
+      <OnCharacterChips store={store} on={on} />
+      <TurnBanner onOpen={onTurnOrder} characterId={store.id} onRoll={sheet.initiative ? (e) => void doInitiative(e) : undefined} />
 
       <nav className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -585,7 +500,7 @@ export function SheetView({
           onClose={() => setFormulaOpen(false)}
           onRoll={async (formula, e) => {
             setFormulaOpen(false);
-            await roll(store, { title: formula, subtitle: "Custom roll", run: async (exec) => void (await rollFormula(exec, formula)) }, e);
+            await roll(store, { kind: "formula", formula }, e);
           }}
         />
       ) : null}

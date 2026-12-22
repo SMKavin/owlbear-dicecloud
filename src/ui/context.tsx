@@ -16,7 +16,9 @@ import {
   saveCharacters,
   saveSettings,
 } from "../storage";
-import { performRoll, RollRequest } from "./rolling";
+import type { RollJob } from "../sheet/rollJobs";
+import { performRoll } from "./rolling";
+import { situationNow } from "./situation";
 
 interface ChoiceState {
   title: string;
@@ -28,6 +30,14 @@ interface ChoiceState {
 export interface ToastAction {
   label: string;
   run: () => void;
+}
+
+/** The keys held while clicking: shift for advantage, ctrl (or cmd, alt) for disadvantage. */
+export interface ClickKeys {
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
 }
 
 interface AppState {
@@ -47,8 +57,9 @@ interface AppState {
   dismissCard: () => void;
   /** Show a roll made outside the sheet (the DM's monster rolls). */
   showCard: (card: RollCard) => void;
-  rolling: boolean;
-  roll: (store: CharacterStore, request: RollRequest, event?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }) => Promise<RollCard | undefined>;
+  /** How many of this page's rolls are under way. */
+  rolling: number;
+  roll: (store: CharacterStore, job: RollJob, event?: ClickKeys) => Promise<RollCard | undefined>;
   choice?: ChoiceState;
   answerChoice: (ids: string[]) => void;
   toast?: { message: string; kind: "info" | "error"; action?: ToastAction };
@@ -72,7 +83,7 @@ export function useStore(store: CharacterStore | undefined) {
 }
 
 /** Advantage from the click: shift = advantage, ctrl/cmd/alt = disadvantage. */
-export function advantageFromEvent(e?: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }): Advantage {
+export function advantageFromEvent(e?: ClickKeys): Advantage {
   if (!e) return 0;
   if (e.shiftKey) return 1;
   if (e.ctrlKey || e.metaKey || e.altKey) return -1;
@@ -87,7 +98,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [visibility, setVisibility] = useState<Visibility>(() => loadSettings().visibility);
   const [nextAdvantage, setNextAdvantage] = useState<Advantage>(0);
   const [lastCard, setLastCard] = useState<RollCard | undefined>();
-  const [rolling, setRolling] = useState(false);
+  const [rolling, setRolling] = useState(0);
   const [choice, setChoice] = useState<ChoiceState | undefined>();
   const [toast, setToast] = useState<AppState["toast"]>();
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -158,10 +169,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const roll = useCallback<AppState["roll"]>(
-    async (store, request, event) => {
-      const fromEvent = advantageFromEvent(event);
-      const advantage = request.advantage ?? (fromEvent !== 0 ? fromEvent : nextAdvantage);
-      setRolling(true);
+    async (store, job, event) => {
+      const chosen = advantageFromEvent(event) || nextAdvantage;
+      // The header's choice is for one roll: this one
+      if (nextAdvantage !== 0) setNextAdvantage(0);
+      setRolling((n) => n + 1);
       try {
         const card = await performRoll(
           {
@@ -169,6 +181,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             player,
             settings,
             visibility,
+            chosen,
+            situation: situationNow(store, player.role, settings.fightEffects),
             choose,
             onNeedsDiceCloud: (names) => {
               const what = [...new Set(names)].join(", ");
@@ -180,16 +194,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
               );
             },
           },
-          { ...request, advantage },
+          job,
         );
         if (card) setLastCard(card);
-        if (nextAdvantage !== 0) setNextAdvantage(0);
         return card;
       } catch (err) {
         showToast((err as Error)?.message || String(err), err instanceof NothingToDo ? "info" : "error");
         return undefined;
       } finally {
-        setRolling(false);
+        setRolling((n) => n - 1);
       }
     },
     [player, settings, visibility, choose, nextAdvantage, showToast],

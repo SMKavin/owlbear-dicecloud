@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CharacterStore } from "../sheet/store";
 import { postFrameMessage } from "../obr/frames";
 import { loadLog, onLogChange } from "../obr/rollLog";
 import type { RollCard } from "../engine/rollCard";
 import { useApp, useStore } from "./context";
+import { useScene } from "./sceneStore";
+import { NOTHING_ON, type OnCharacter, situationOf } from "./situation";
 
 /** Create, load and keep a CharacterStore in sync with settings and login. */
 export function useCharacterStore(id: string | undefined, editable: boolean): CharacterStore | undefined {
@@ -42,6 +44,17 @@ export function useVitalsSync(store: CharacterStore | undefined) {
     last.current = key;
     postFrameMessage({ type: "vitals", characterId: store.id, name: store.sheet.name, ...v });
   }, [store, version]);
+}
+
+/** What the fight on the open scene has on a character, kept current. */
+export function useSituation(store: CharacterStore | undefined): OnCharacter {
+  const scene = useScene();
+  const { player, settings } = useApp();
+  const version = useStore(store);
+  return useMemo(() => {
+    void version;
+    return store ? situationOf(store, scene, player.role, settings.fightEffects) : NOTHING_ON;
+  }, [store, version, scene, player.role, settings.fightEffects]);
 }
 
 export function useRollLog(roomId: string): RollCard[] {

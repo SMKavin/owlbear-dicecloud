@@ -114,6 +114,11 @@ export interface BlindRequest {
   bonus: number;
   advantage: Advantage;
   autoFail?: boolean;
+  /** Dice to add (Bless) or take off (Bane), and plain bonuses, from the fight. */
+  dice?: { size: number; sign: 1 | -1 }[];
+  flat?: number[];
+  /** What the fight does to it, for the card. */
+  note?: string;
   character: RollCard["character"];
   player: RollCard["player"];
 }
@@ -210,7 +215,14 @@ export async function requestBlindRoll(req: Omit<BlindRequest, "type" | "stubId"
 
 /** GM: roll a player's secret check here, and keep the result here. */
 function rollBlind(req: BlindRequest): RollCard {
-  const r = d20Result(new RandomDice().roll(req.advantage === 0 ? 1 : 2, 20), req.advantage, Number(req.bonus) || 0);
+  const dice = new RandomDice();
+  // From another player's browser: only what makes sense
+  const extras = (Array.isArray(req.dice) ? req.dice : [])
+    .filter((d) => Number.isInteger(d?.size) && d.size > 1 && d.size <= 20)
+    .slice(0, 6)
+    .map((d) => ({ size: d.size, sign: d.sign === -1 ? (-1 as const) : (1 as const), value: dice.roll(1, d.size)[0] }));
+  const flat = (Array.isArray(req.flat) ? req.flat : []).filter((n) => Number.isFinite(n)).slice(0, 6);
+  const r = d20Result(dice.roll(req.advantage === 0 ? 1 : 2, 20), req.advantage, Number(req.bonus) || 0, extras, flat);
   const entries: RollEntry[] = [
     {
       kind: req.kind,
@@ -224,6 +236,7 @@ function rollBlind(req: BlindRequest): RollCard {
     },
   ];
   if (req.autoFail) entries.push({ kind: "error", text: "An effect makes this roll fail automatically." });
+  if (typeof req.note === "string" && req.note) entries.push({ kind: "info", text: req.note.slice(0, 400) });
   entries.push({ kind: "info", text: `Rolled in secret: ${req.player.name} doesn't know the result.` });
   return { v: 1, id: req.stubId, time: Date.now(), title: req.title, subtitle: req.subtitle, character: req.character, player: req.player, visibility: "gm", entries };
 }

@@ -437,6 +437,8 @@ export interface FightEffectChip {
   secret?: boolean;
   /** This combatant is the one concentrating on it (not a target). */
   source?: boolean;
+  /** What it does. */
+  note?: string;
 }
 
 export interface FightRow {
@@ -494,6 +496,26 @@ export interface ViewInput {
   conditions: Map<string, string[]>;
 }
 
+/**
+ * The effects on a combatant, and the ones it concentrates on for others.
+ * `pictures`: conditions that are only those effects' Condition Markers
+ * pictures ("blessed" for Bless), which needn't be listed twice.
+ */
+export function effectChips(state: CombatState, id: string, gm: boolean): { effects: FightEffectChip[]; pictures: Set<string> } {
+  const effects: FightEffectChip[] = [];
+  const pictures = new Set<string>();
+  for (const e of state.effects) {
+    if (e.secret && !gm) continue;
+    const target = e.targets.includes(id);
+    const source = e.concentration && e.source === id;
+    if (!target && !source) continue;
+    const from = e.source ? state.combatants.find((c) => c.id === e.source)?.name : undefined;
+    effects.push({ id: e.id, name: e.name, left: e.turnsLeft, concentration: e.concentration, from, secret: e.secret, source: source && !target, note: e.note });
+    if (target) for (const m of e.markers ?? []) if (!e.conditions.includes(m.toLowerCase())) pictures.add(m.toLowerCase());
+  }
+  return { effects, pictures };
+}
+
 function imageOf(item: Item | undefined): string | undefined {
   return item && isImage(item) ? item.image.url : undefined;
 }
@@ -518,23 +540,15 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
   // the last one they saw: that would tell its player "your turn")
   const at = state.started && state.turn ? order.findIndex((c) => c.id === state.turn) : -1;
   const turn = at >= 0 && shownIds.has(order[at].id) ? order[at].id : undefined;
-  const nameOf = (id: string | undefined) => (id ? state.combatants.find((c) => c.id === id)?.name : undefined);
   const rows = shown.map((c): FightRow => {
     const token = c.tokenId ? input.tokens.get(c.tokenId) : undefined;
     const inst = token && c.kind === "monster" ? readInstance(token) : undefined;
     const bubbles = token ? readBubbleStats(token.metadata) : {};
     const link = token ? readLink(token.metadata) : undefined;
     const vitals = token ? readVitals(token.metadata) : undefined;
-    const conditions = c.tokenId ? (input.conditions.get(c.tokenId) ?? []) : c.conditions;
+    const { effects, pictures } = effectChips(state, c.id, gm);
+    const conditions = (c.tokenId ? (input.conditions.get(c.tokenId) ?? []) : c.conditions).filter((x) => !pictures.has(x));
     const concentration = inst ? inst.concentration : characterConcentration(c, vitals);
-    const effects: FightEffectChip[] = [];
-    for (const e of state.effects) {
-      if (e.secret && !gm) continue;
-      const target = e.targets.includes(c.id);
-      const source = e.concentration && e.source === c.id;
-      if (!target && !source) continue;
-      effects.push({ id: e.id, name: e.name, left: e.turnsLeft, concentration: e.concentration, from: nameOf(e.source), secret: e.secret, source: source && !target });
-    }
     const row: FightRow = {
       id: c.id,
       kind: c.kind,

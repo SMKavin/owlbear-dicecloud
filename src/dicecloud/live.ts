@@ -23,6 +23,10 @@ export class DiceCloudLive {
   readonly ddp: DdpClient;
   private loggedInToken?: string;
   private queue: Promise<unknown> = Promise.resolve();
+  /** Calls waiting or under way. */
+  private queued = 0;
+  private idleMs = 0;
+  private idleTimer?: ReturnType<typeof setTimeout>;
 
   constructor(public url: string = DEFAULT_DICECLOUD_URL) {
     this.ddp = new DdpClient(wsUrl(url));
@@ -113,9 +117,35 @@ export class DiceCloudLive {
   // -------------------------------------------------------------------------
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    this.queued += 1;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
     const run = this.queue.then(fn, fn);
-    this.queue = run.catch(() => undefined);
+    this.queue = run
+      .catch(() => undefined)
+      .then(() => {
+        this.queued -= 1;
+        if (!this.queued) this.hangUpLater();
+      });
     return run;
+  }
+
+  /**
+   * Hang up after this long without calls. For the background page, which
+   * saves something now and then: DiceCloud needn't keep a connection open
+   * for it all evening. The next call connects again.
+   */
+  hangUpWhenIdle(ms: number): this {
+    this.idleMs = ms;
+    return this;
+  }
+
+  private hangUpLater() {
+    if (!this.idleMs || this.idleTimer) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (!this.queued && !this.ddp.subscribed) this.ddp.close();
+    }, this.idleMs);
   }
 
   private async callWithRetry(method: string, params: unknown, attempts = 4): Promise<any> {

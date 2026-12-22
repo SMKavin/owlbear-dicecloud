@@ -22,6 +22,7 @@ import {
   toString,
 } from "./expr";
 import { DiceRoller, PoolDice, RandomDice, RecordingDice } from "./dice";
+import type { DiceSource } from "./expr";
 import {
   ActionScope,
   CharacterScope,
@@ -34,6 +35,7 @@ import {
 } from "./scope";
 import type { Advantage, RollEntry } from "./rollCard";
 import { signed } from "./format";
+import { type D20Kind, type D20Mods, type Situation, combineAdvantage, d20Mods, describeMods } from "./situation";
 
 export type StateChange =
   /** Damage (positive) or restore (negative) an attribute, or set its value. */
@@ -79,6 +81,21 @@ export interface ExecutorOptions {
   onPhysical?: () => void;
   /** Effects used a moment ago that DiceCloud hasn't sent back yet, which count as active. */
   effectPending?: EffectPending;
+  /** What's on the character in the fight (Bless, Poisoned): it counts for d20 rolls. */
+  situation?: Situation;
+}
+
+/** A d20 roll: what's added, and what counts for it. */
+export interface D20Roll {
+  label: string;
+  bonus: number;
+  kind: D20Kind;
+  /** "dexterity"; "death" for a death save. */
+  ability?: string;
+  /** Advantage the sheet gives it. */
+  own?: Advantage;
+  /** The player's choice, which wins. */
+  chosen?: Advantage;
 }
 
 /** "findFamiliarComponent" → "Find Familiar Component", for naming an item asked for by tag. */
@@ -177,27 +194,38 @@ export class ActionExecutor {
     return { rolled, reduced, errors: ctx.errors };
   }
 
-  /** Roll a d20 with advantage handling. Returns the kept value and a DiceCloud-style breakdown. */
-  async rollD20(advantage: Advantage, modifier: number, label: string) {
+  /**
+   * Roll a d20 with everything that counts for it: its bonus, the sheet's own
+   * advantage, what the fight does to it (Bless, Poisoned), and the player's
+   * choice of advantage, which wins. Push its entry, then `explainD20`.
+   */
+  async rollD20(roll: D20Roll) {
+    const own = roll.own ?? 0;
+    const mods = d20Mods(this.opts.situation, roll);
+    const advantage = roll.chosen || (await this.opts.input.advantage(combineAdvantage(own, mods), roll.label));
     const count = advantage === 0 ? 1 : 2;
-    let values: number[];
-    if (this.opts.roller.isLocal) {
-      values = new RandomDice().roll(count, 20);
-    } else {
+    const requests = [{ number: count, diceSize: 20 }, ...mods.dice.map((d) => ({ number: 1, diceSize: d.size }))];
+    let dice: DiceSource = new RandomDice();
+    if (!this.opts.roller.isLocal) {
       try {
-        const groups = await this.opts.roller.rollBatch([{ number: count, diceSize: 20 }], {
-          label,
-          characterName: this.opts.characterName,
-        });
-        values = new PoolDice(groups).roll(count, 20);
+        const groups = await this.opts.roller.rollBatch(requests, { label: roll.label, characterName: this.opts.characterName });
+        dice = new PoolDice(groups);
         this.physical = true;
         this.opts.onPhysical?.();
       } catch (err) {
         console.warn("3D dice roll failed, using local dice", err);
-        values = new RandomDice().roll(count, 20);
       }
     }
-    return d20Result(values, advantage, modifier);
+    const values = dice.roll(count, 20);
+    const extras = mods.dice.map((d) => ({ ...d, value: dice.roll(1, d.size)[0] }));
+    const flat = mods.bonus.map((b) => b.value);
+    return { ...d20Result(values, advantage, roll.bonus, extras, flat), advantage, note: describeMods(mods, own, advantage), fails: failText(mods, roll.kind) };
+  }
+
+  /** After a d20 roll's entry: what the fight did to it. */
+  explainD20(r: { note?: string; fails?: string }) {
+    if (r.fails) this.entries.push({ kind: "error", text: r.fails });
+    if (r.note) this.entries.push({ kind: "info", text: r.note });
   }
 
   // -------------------------------------------------------------------------
@@ -558,10 +586,8 @@ export class ActionExecutor {
       this.action.push(key, {});
     }
     const bonus = this.attackBonus(prop, attack);
-    const suggested: Advantage =
-      attack.advantage && !attack.disadvantage ? 1 : !attack.advantage && attack.disadvantage ? -1 : 0;
-    const advantage = await this.opts.input.advantage(suggested, `${propTitle(prop)} attack`);
-    const r = await this.rollD20(advantage, bonus, `${propTitle(prop)}: attack`);
+    const own: Advantage = attack.advantage && !attack.disadvantage ? 1 : !attack.advantage && attack.disadvantage ? -1 : 0;
+    const r = await this.rollD20({ label: `${propTitle(prop)}: attack`, bonus, kind: "attack", own });
     this.action.set("~attackDiceRoll", { value: r.natural });
     this.action.set("~attackRoll", { value: r.total });
     const crit = this.critTargets();
@@ -569,7 +595,7 @@ export class ActionExecutor {
     const criticalMiss = !criticalHit && r.natural <= crit.miss;
     if (criticalHit) this.action.set("~criticalHit", { value: true });
     if (criticalMiss) this.action.set("~criticalMiss", { value: true });
-    return { ...r, criticalHit, criticalMiss, advantage, bonus };
+    return { ...r, criticalHit, criticalMiss, bonus };
   }
 
   private async applyAttackWithoutTarget(prop: DCProp, attack: CalcField) {
@@ -586,6 +612,7 @@ export class ActionExecutor {
       advantage: r.advantage,
       natural: r.natural,
     }, prop);
+    if (!prop.silent) this.explainD20(r);
   }
 
   private async applyAttackToSelf(prop: DCProp, attack: CalcField) {
@@ -611,6 +638,7 @@ export class ActionExecutor {
       advantage: r.advantage,
       natural: r.natural,
     }, prop);
+    if (!prop.silent) this.explainD20(r);
   }
 
   // -------------------------------------------------------------------------
@@ -719,9 +747,9 @@ export class ActionExecutor {
       return false;
     }
     const bonus = Number(save.value) || 0;
-    const advantage = (save.advantage === 1 ? 1 : save.advantage === -1 ? -1 : 0) as Advantage;
-    const r = await this.rollD20(advantage, bonus, `${this.saveName(stat)} save`);
-    const success = r.total >= dc;
+    const own = (save.advantage === 1 ? 1 : save.advantage === -1 ? -1 : 0) as Advantage;
+    const r = await this.rollD20({ label: `${this.saveName(stat)} save`, bonus, kind: "save", own, ability: abilityOf(save) });
+    const success = r.total >= dc && !r.fails;
     this.action.push("~saveDiceRoll", { value: r.natural });
     this.action.push("~saveRoll", { value: r.total });
     this.action.push("~saveSucceeded", { value: success });
@@ -731,11 +759,12 @@ export class ActionExecutor {
       label: success ? "Successful save" : "Failed save",
       breakdown: r.breakdown,
       total: r.total,
-      advantage,
+      advantage: r.advantage,
       natural: r.natural,
       success,
       dc,
     }, prop);
+    if (!prop.silent) this.explainD20(r);
     return success;
   }
 
@@ -1027,8 +1056,33 @@ export function humanizeVariable(variableName: string): string {
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-/** Pick the kept d20 and format it like DiceCloud: "1d20 [ 14, ~~3~~ ] + 7". */
-export function d20Result(values: number[], advantage: Advantage, modifier: number) {
+/** The ability behind a save, check or ability score ("dexterity" for a Dexterity save). */
+export function abilityOf(prop: { ability?: unknown; variableName?: unknown } | undefined): string | undefined {
+  const name = prop?.ability || prop?.variableName;
+  if (typeof name !== "string") return undefined;
+  const base = name.replace(/Save$/, "");
+  if (ABILITY_NAMES[base]) return base;
+  return base === "death" ? "death" : undefined;
+}
+
+function failText(mods: D20Mods, kind: D20Kind): string | undefined {
+  if (!mods.fails.length) return undefined;
+  return `${mods.fails.join(" and ")}: this ${kind === "save" ? "save" : kind} fails, whatever the dice say.`;
+}
+
+/** What's added to a d20 besides its modifier: a die (Bless's d4, Bane's taken off). */
+export interface RolledExtra {
+  name?: string;
+  size: number;
+  sign: 1 | -1;
+  value: number;
+}
+
+/**
+ * Pick the kept d20 and format it like DiceCloud: "1d20 [ 14, ~~3~~ ] + 7",
+ * and then what else is added: "+ 1d4 [3]".
+ */
+export function d20Result(values: number[], advantage: Advantage, modifier: number, extras: RolledExtra[] = [], flat: number[] = []) {
   let natural: number;
   let breakdown: string;
   const mod = signed(modifier, true);
@@ -1041,5 +1095,14 @@ export function d20Result(values: number[], advantage: Advantage, modifier: numb
     natural = values[0];
     breakdown = `1d20 [${natural}] ${mod}`;
   }
-  return { natural, total: natural + modifier, breakdown, values };
+  let total = natural + modifier;
+  for (const e of extras) {
+    breakdown += ` ${e.sign < 0 ? "−" : "+"} 1d${e.size} [${e.value}]`;
+    total += e.sign * e.value;
+  }
+  for (const n of flat) {
+    breakdown += ` ${signed(n, true)}`;
+    total += n;
+  }
+  return { natural, total, breakdown, values };
 }
