@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { generateKeyPair, isEnvelope, open, seal } from "../src/obr/sealed";
+import { generateKeyPair, isEnvelope, open, openBytes, seal, sealBytes } from "../src/obr/sealed";
+import { gunzip, gzip } from "../src/obr/sheetShare";
 import { diceOnly, redactCard, type RollCard } from "../src/engine/rollCard";
 
 describe("sealed messages", () => {
@@ -24,6 +25,20 @@ describe("sealed messages", () => {
     const bytes = atob(env.ct).split("");
     bytes[0] = String.fromCharCode(bytes[0].charCodeAt(0) ^ 1);
     expect(await open(gm, { ...env, ct: btoa(bytes.join("")) })).toBeUndefined();
+  });
+
+  it("a sheet's copy for the GM: packed, sealed, and opened only by the GM's key", async () => {
+    const gm = await generateKeyPair();
+    const player = await generateKeyPair();
+    const text = JSON.stringify({ creatures: [{ name: "Bob", secret: "is a doppelgänger" }], pad: "x".repeat(50_000) });
+    const { ct, ...env } = await sealBytes(gm.pub, await gzip(text));
+    expect(ct.length).toBeLessThan(2000);
+    // It goes in pieces, which make up the text again
+    const parts = ct.match(/.{1,100}/g)!;
+    const packed = await openBytes(gm, { ...env, ct: parts.join("") });
+    expect(await gunzip(packed!)).toBe(text);
+    expect(await openBytes(player, { ...env, ct })).toBeUndefined();
+    expect(await openBytes(gm, { ...env, ct: parts.slice(1).join("") })).toBeUndefined();
   });
 
   it("the private key can't be read out", async () => {

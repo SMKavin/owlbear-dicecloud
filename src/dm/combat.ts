@@ -219,10 +219,13 @@ function takeTurnAfter(state: CombatState, order: Combatant[], at: number, out?:
   for (let k = 1; k < order.length; k++) {
     const idx = at + k;
     const c = order[idx % order.length];
-    if (!isActive(c, out)) continue;
-    if (idx >= order.length) {
+    if (idx >= order.length && !events.newRound) {
       state.round += 1;
       events.newRound = state.round;
+    }
+    if (!isActive(c, out)) {
+      passOver(state, c.id, events);
+      continue;
     }
     state.turn = c.id;
     events.started = c.id;
@@ -230,6 +233,12 @@ function takeTurnAfter(state: CombatState, order: Combatant[], at: number, out?:
     break;
   }
   return events;
+}
+
+/** Down, or skipped: what counts on their turns still runs out. */
+function passOver(state: CombatState, id: string, events: TurnEvents) {
+  countEffects(state, id, "start", events, true);
+  countEffects(state, id, "end", events, true);
 }
 
 /** A fight that has started always has someone's turn, if anyone can act (the first to join an empty order gets it). */
@@ -345,9 +354,7 @@ export function nextTurn(state: CombatState, out?: (c: Combatant) => boolean): T
       next = c;
       break;
     }
-    // Passed over (down, or skipped): what counts on their turns still runs out
-    countEffects(state, c.id, "start", events, true);
-    countEffects(state, c.id, "end", events, true);
+    passOver(state, c.id, events);
   }
   // Nobody can act: stay put, but the round still moves on
   state.turn = next?.id ?? current;
@@ -579,7 +586,7 @@ function imageOf(item: Item | undefined): string | undefined {
  * The fight as someone sees it. Players get no hidden combatants (tokens
  * hidden on the map, entries the DM hasn't shown), no monster numbers or
  * monster concentration, and no secret effects. While a hidden combatant
- * acts, players' turn marker stays on whoever acted last that they can see.
+ * acts, players see nobody's turn marked.
  */
 export function fightView(state: CombatState, input: ViewInput): FightView {
   const gm = input.role === "GM";

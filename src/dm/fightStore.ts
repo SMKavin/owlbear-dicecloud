@@ -364,7 +364,7 @@ async function postCard(card: RollCard) {
  * Which of the initiative rolls on tokens this fight has looked at: all
  * there were when it began. (A fight from an older version goes by time.)
  */
-function rememberRolls(state: CombatState, items: Item[]) {
+export function rememberRolls(state: CombatState, items: Item[]) {
   if (state.rolls) return;
   const fresh = state.rev === 0 && !state.combatants.length;
   const rolls: Record<string, number> = {};
@@ -378,7 +378,7 @@ function rememberRolls(state: CombatState, items: Item[]) {
 }
 
 /** A roll on a token that this fight hasn't looked at yet. */
-function isNewRoll(state: CombatState, tokenId: string, roll: { t: number }): boolean {
+export function isNewRoll(state: CombatState, tokenId: string, roll: { t: number }): boolean {
   if (state.rolls) return state.rolls[tokenId] !== roll.t;
   const c = combatantForToken(state, tokenId);
   return roll.t > (c ? (c.initAt ?? 0) : state.createdAt);

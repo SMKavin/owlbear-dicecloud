@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, WebSocket as WsSocket } from "ws";
 import { rawFixture } from "./helpers";
+import { DdpClient } from "../src/dicecloud/ddp";
 import { DiceCloudLive } from "../src/dicecloud/live";
 import { normalizeCharacter } from "../src/dicecloud/normalize";
 import type { ApiCreatureResponse } from "../src/dicecloud/types";
@@ -306,6 +307,8 @@ function startMockDiceCloud() {
             reply(undefined);
             break;
           }
+          case "creatureProperties.neverAnswered":
+            break;
           default:
             fail("404", `Method '${msg.method}' not found`);
         }
@@ -320,6 +323,7 @@ function startMockDiceCloud() {
     calls,
     props,
     dropConnections: () => sockets.forEach((s) => s.terminate()),
+    connections: () => sockets.size,
     close: () => new Promise<void>((r) => wss.close(() => r())),
   };
 }
@@ -397,6 +401,33 @@ describe("DiceCloud live connection (DDP)", () => {
     const sw = [...server.props.values()].find((p) => p.name === "Second Wind");
     await live.updateProperty(sw._id, ["usesUsed"], 1, "good-token");
     expect(server.props.get(sw._id).usesUsed).toBe(1);
+  });
+
+  it("hangs up after a while without calls, and connects again for the next one", async () => {
+    server = startMockDiceCloud();
+    live = new DiceCloudLive(server.url).hangUpWhenIdle(60);
+    const sw = [...server.props.values()].find((p) => p.name === "Second Wind");
+    await live.updateProperty(sw._id, ["usesUsed"], 1, "good-token");
+    await waitFor(() => server!.connections() === 0, 3000);
+    await live.updateProperty(sw._id, ["usesUsed"], 0, "good-token");
+    expect(server.props.get(sw._id).usesUsed).toBe(0);
+    // Not while a character is being watched
+    await live.watch("TestCreature12345", () => undefined, { token: "good-token" });
+    await live.updateProperty(sw._id, ["usesUsed"], 1, "good-token");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(server.connections()).toBe(1);
+  });
+
+  it("tells whoever is waiting for an answer when it's closed", async () => {
+    server = startMockDiceCloud();
+    const ddp = new DdpClient(server.url);
+    await ddp.connect();
+    const waiting = ddp.call("creatureProperties.neverAnswered", {});
+    waiting.catch(() => undefined);
+    await waitFor(() => server!.calls.some((c) => c.method === "creatureProperties.neverAnswered"));
+    ddp.close();
+    await expect(waiting).rejects.toThrow(/closed/);
+    await waitFor(() => server!.connections() === 0, 3000);
   });
 
   it("uses only methods that dicecloud.com has", async () => {

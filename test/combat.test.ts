@@ -9,6 +9,9 @@ import {
   moveCombatant,
   nextTurn,
   previousTurn,
+  effectChips,
+  giveTurn,
+  namesOn,
   removeCombatant,
   removeEffect,
   sortCombatants,
@@ -113,7 +116,85 @@ describe("turns and rounds", () => {
   });
 });
 
+describe("leaving the turn order", () => {
+  it("passes over whoever is down, into the next round if need be", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    startCombat(s);
+    nextTurn(s); // Bob
+    const r = removeCombatant(s, "bob", (x) => x.id === "cat");
+    expect([s.turn, s.round, r.events?.started, r.events?.newRound]).toEqual(["ann", 2, "ann", 2]);
+  });
+
+  it("out of turn, it changes nobody's turn", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    startCombat(s);
+    expect(removeCombatant(s, "cat").events).toBeUndefined();
+    expect([s.turn, s.round]).toEqual(["ann", 1]);
+    expect(removeCombatant(s, "nobody")).toEqual({ ended: [], conditions: [] });
+  });
+
+  it("when the last one leaves, it hasn't started any more, and can start again", () => {
+    const s = fight(c("Ann", 20));
+    startCombat(s);
+    nextTurn(s);
+    expect(s.round).toBe(2);
+    removeCombatant(s, "ann");
+    expect([s.started, s.round, s.turn]).toEqual([false, 0, undefined]);
+    addCombatants(s, [c("Bob", 3)]);
+    expect(startCombat(s).started).toBe("bob");
+    expect(s.round).toBe(1);
+  });
+
+  it("a fight that's on always has someone's turn: the first who can act gets it", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    expect(giveTurn(s)).toBeUndefined(); // not started
+    startCombat(s);
+    expect(giveTurn(s)).toBeUndefined(); // Ann has it
+    s.turn = "gone";
+    expect(giveTurn(s, (x) => x.id === "ann")).toBe("bob");
+    expect(s.turn).toBe("bob");
+  });
+});
+
 describe("effects", () => {
+  it("run out on the turns of someone who's passed over, without a word to the DM", () => {
+    const s = fight(c("Ann", 20), c("Orc", 10), c("Cat", 5));
+    startCombat(s);
+    const down = (x: Combatant) => x.id === "orc";
+    addEffect(s, effect({ name: "Entangle", targets: ["cat"], source: "orc", on: "orc", turnsLeft: 2, remind: true, conditions: ["restrained"] }), () => undefined);
+    let ev = nextTurn(s, down); // past the orc, to Cat
+    expect([s.turn, s.effects[0].turnsLeft, ev.reminders.length]).toEqual(["cat", 1, 0]);
+    nextTurn(s, down); // Ann
+    ev = nextTurn(s, down); // past the orc again
+    expect(ev.ended.map((e) => e.name)).toEqual(["Entangle"]);
+    expect(ev.conditions).toEqual([{ combatant: "cat", remove: ["restrained"] }]);
+  });
+
+  it("counted on its targets' turns, each of them is reminded on their own", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    startCombat(s);
+    addEffect(s, effect({ name: "Hold Monster", source: "ann", targets: ["bob", "cat"], on: "bob", when: "end", remind: true, turnsLeft: 10 }), () => undefined);
+    nextTurn(s); // Bob
+    const bob = nextTurn(s); // Cat; Bob's turn ended
+    const cat = nextTurn(s); // Ann; Cat's turn ended
+    const ann = nextTurn(s);
+    expect([bob, cat, ann].map((e) => e.reminders.map((r) => r.who))).toEqual([["bob"], ["cat"], []]);
+    // ...but it counts down once a round
+    expect(s.effects[0].turnsLeft).toBe(9);
+  });
+
+  it("only the DM knows of put nothing on tokens", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    const r = addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["poisoned"], secret: true }), () => undefined);
+    expect(r.conditions).toEqual([]);
+    expect(removeEffect(s, "Curse")).toEqual([]);
+    addEffect(s, effect({ name: "Mind Spike", targets: ["bob"], conditions: ["prone"], secret: true }), () => undefined);
+    // For the DM it counts all the same
+    expect(namesOn(s, "bob", ["blinded"], true)).toEqual(["Mind Spike", "prone", "blinded"]);
+    expect(namesOn(s, "bob", ["blinded"], false)).toEqual(["blinded"]);
+    expect(effectChips(s, "bob", false).effects).toEqual([]);
+  });
+
   it("lasts a number of its source's turns, counted at the start of them", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
@@ -306,6 +387,31 @@ describe("what players see", () => {
     expect([orc.hp, orc.maxHp, orc.ac, orc.concentration]).toEqual([4, 15, 13, "Hex"]);
     expect(orc.effects.map((e) => [e.name, e.secret])).toEqual([["Mind link", true]]);
     expect(v.hiddenCount).toBe(2);
+  });
+
+  it("shows an AC with what the fight adds, and why; a secret effect only to the DM", () => {
+    const s = fight(c("Ann", 20, { tokenId: "ann-t" }), c("Orc", 10, { kind: "monster", tokenId: "orc-t" }));
+    const tokens = [token("ann-t", { owner: "p1", bubbles: { health: 9, "max health": 12, "armor class": 16 } }), token("orc-t", { name: "Orc", monster: { hp: 4, max: 15, ac: 13 } })];
+    addEffect(s, effect({ name: "Haste", targets: ["ann"] }), () => undefined);
+    addEffect(s, effect({ name: "Slow", targets: ["ann"], secret: true }), () => undefined);
+    addEffect(s, effect({ name: "Shield of Faith", targets: ["orc"] }), () => undefined);
+    const mine = viewOf(s, "PLAYER", tokens).rows;
+    expect([mine[0].ac, mine[0].acOwn, mine[0].acWhy]).toEqual([18, 16, ["Haste +2"]]);
+    expect(mine[1].ac).toBeUndefined();
+    const dm = viewOf(s, "GM", tokens).rows;
+    expect([dm[0].ac, dm[0].acWhy]).toEqual([16, ["Haste +2", "Slow −2"]]);
+    expect([dm[1].ac, dm[1].acOwn]).toEqual([15, 13]);
+    // Haste on the character's own DiceCloud sheet is in its AC already
+    tokens[0].metadata[VITALS_KEY] = { ac: 18, has: ["haste"], updatedAt: 1 };
+    expect(viewOf(s, "PLAYER", tokens).rows[0]).toMatchObject({ ac: 18 });
+    expect(viewOf(s, "PLAYER", tokens).rows[0].acWhy).toBeUndefined();
+  });
+
+  it("doesn't list an effect's Condition Markers picture beside the effect", () => {
+    const s = fight(c("Ann", 20, { tokenId: "ann-t" }));
+    addEffect(s, effect({ name: "Bless", targets: ["ann"], markers: ["Blessed"] }), () => undefined);
+    const row = viewOf(s, "PLAYER", [token("ann-t")], [["ann-t", ["blessed", "prone"]]]).rows[0];
+    expect([row.effects.map((e) => e.name), row.conditions]).toEqual([["Bless"], ["prone"]]);
   });
 
   it("shows players nobody's turn while a hidden creature acts, and who's next", () => {

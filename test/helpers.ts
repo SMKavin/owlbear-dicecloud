@@ -49,6 +49,7 @@ export function makeExecutor(
     choose?: string[] | ((ids: string[]) => string[]);
     view?: PropView;
     effectPending?: (templateId: string) => boolean;
+    situation?: string[];
   } = {},
 ) {
   const roller = new ScriptedRoller(faces);
@@ -59,6 +60,7 @@ export function makeExecutor(
     input: makeInput(opts),
     characterName: "Thorin",
     effectPending: opts.effectPending,
+    situation: opts.situation,
   });
   return { exec, roller };
 }
