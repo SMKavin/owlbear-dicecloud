@@ -99,7 +99,7 @@ export function TokenImageView({ itemId }: { itemId: string }) {
   const [img, setImg] = useState<HTMLImageElement>();
   const [crop, setCrop] = useState<Crop>({ cx: 0.5, cy: 0.5, zoom: 1 });
   const [shape, setShape] = useState<Shape>("circle");
-  const [border, setBorder] = useState(6);
+  const [border, setBorder] = useState(4);
   const [color, setColor] = useState("#ffffff");
   const [cells, setCells] = useState<number>(1);
   const [busy, setBusy] = useState<string>();
