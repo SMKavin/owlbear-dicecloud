@@ -21,7 +21,7 @@
  * directly (and hears the pointer over it) without messages in between.
  */
 import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef } from "react";
-import { Edges, LAYER_FILE, PanelGeom, PanelKey, clampGeom, clampMove, closeLayer, closePanel, layerGeom, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, sizeLayer, windowSize } from "./panels";
+import { Edges, LAYER_FILE, LAYER_IDLE, PanelGeom, PanelKey, clampGeom, clampMove, closeLayer, closePanel, layerGeom, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, sizeLayer, windowSize } from "./panels";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
 
@@ -264,7 +264,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     // The drag layer: open it now (it takes a moment to load), and give it this page's styles
     let tries = 0;
     void windowSize().then(() => {
-      if (!findLayer()) void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+      if (!findLayer()) void sizeLayer(LAYER_IDLE).catch(() => undefined);
     });
     const timer = window.setInterval(() => {
       const w = findLayer();
@@ -326,7 +326,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       d.copy = undefined;
       if (d.layer) setDragging(d.layer, null);
       // Unless another drag has the layer now
-      if (d.layer && d.layer.document.documentElement.dataset.dragId === String(d.id)) void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+      if (d.layer && d.layer.document.documentElement.dataset.dragId === String(d.id)) void sizeLayer(LAYER_IDLE).catch(() => undefined);
     };
     if (d.copy) requestAnimationFrame(() => requestAnimationFrame(done));
     else done();
@@ -517,7 +517,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       void sizeLayer(area).catch(() => undefined);
     } else {
       // No layer (it was closed, or hasn't loaded yet): open it for next time
-      void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+      void sizeLayer(LAYER_IDLE).catch(() => undefined);
     }
   };
 

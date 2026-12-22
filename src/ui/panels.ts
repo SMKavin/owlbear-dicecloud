@@ -125,16 +125,20 @@ export async function screenSize(): Promise<{ width: number; height: number }> {
   return (await windowSize()) ?? { width: 1280, height: 800 };
 }
 
-/** The size of Owlbear's window as Owlbear says it, once it can (undefined if it doesn't). */
+/** The size of Owlbear's window as Owlbear says it, once it can (undefined if it doesn't, after a few tries). */
 export async function windowSize(): Promise<{ width: number; height: number } | undefined> {
   if (!inOwlbear) return undefined;
-  // Asked before Owlbear has connected to the page, it can't answer
+  // Asked before Owlbear has connected to the page, it can't answer; just
+  // after a room loads, it may not know yet
   await whenReady();
-  try {
-    const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
-    if (width > 0 && height > 0) return { width, height };
-  } catch {
-    /* Owlbear didn't say */
+  for (let i = 0; i < 6; i++) {
+    try {
+      const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
+      if (width > 0 && height > 0) return { width, height };
+    } catch {
+      /* not yet */
+    }
+    await new Promise((r) => setTimeout(r, 250 * (i + 1)));
   }
   return undefined;
 }
@@ -176,14 +180,20 @@ function popover(key: PanelKey, g: PanelGeom) {
 const LAYER_ID = pluginId("panel-layer");
 /** The drag layer's page. */
 export const LAYER_FILE = "drag-layer.html";
+/**
+ * The drag layer's size when no panel is dragged: a speck. (Not 1 px: Owlbear
+ * sizes popovers the way MUI does, which reads 1 and less as a fraction of the
+ * window, so 1 would be the whole window.)
+ */
+export const LAYER_IDLE = { width: 2, height: 2 };
 
 /** Open the drag layer, or change its size (it never moves). */
 export async function sizeLayer(size: Size): Promise<void> {
   await OBR.popover.open({
     id: LAYER_ID,
     url: extensionPath(LAYER_FILE),
-    width: Math.max(1, Math.round(size.width)),
-    height: Math.max(1, Math.round(size.height)),
+    width: Math.max(2, Math.round(size.width)),
+    height: Math.max(2, Math.round(size.height)),
     anchorReference: "POSITION",
     anchorPosition: { left: EDGE, top: EDGE },
     anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
@@ -244,8 +254,12 @@ export async function openPanel(key: PanelKey): Promise<void> {
     return;
   }
   await whenReady();
-  const screen = await screenSize();
-  const g = clampGeom(savedGeom(key) ?? defaultGeom(key, screen, openPanels().length), screen);
+  const known = await windowSize();
+  const screen = known ?? { width: 1280, height: 800 };
+  const saved = savedGeom(key);
+  // Not knowing the window's size, a panel goes back where it was (Owlbear
+  // keeps it on the screen) rather than being kept to a guess
+  const g = saved && !known ? saved : clampGeom(saved ?? defaultGeom(key, screen, openPanels().length), screen);
   await OBR.popover.open(popover(key, g));
   saveGeom(key, g);
   setOpen(key, true);
