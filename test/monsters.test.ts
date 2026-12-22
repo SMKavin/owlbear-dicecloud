@@ -120,14 +120,18 @@ describe("numbers from a stat block", () => {
 
   it("applies resistance, vulnerability and immunity", () => {
     const m = { resistances: ["fire", "slashing"], vulnerabilities: ["cold"], immunities: ["poison"], resistanceNote: "fire; bludgeoning, piercing, and slashing from nonmagical attacks" };
-    expect(adjustDamage(m, 15, "fire")).toEqual({ amount: 7, reason: "resistant" });
-    expect(adjustDamage(m, 10, "cold")).toEqual({ amount: 20, reason: "vulnerable" });
-    expect(adjustDamage(m, 10, "poison")).toEqual({ amount: 0, reason: "immune" });
-    expect(adjustDamage(m, 10, "slashing")).toEqual({ amount: 5, reason: "resistant" });
+    expect(adjustDamage(m, 15, "fire")).toMatchObject({ amount: 7, reason: "resistant" });
+    expect(adjustDamage(m, 10, "cold")).toMatchObject({ amount: 20, reason: "vulnerable" });
+    expect(adjustDamage(m, 10, "poison")).toMatchObject({ amount: 0, reason: "immune" });
+    expect(adjustDamage(m, 10, "slashing")).toMatchObject({ amount: 5, reason: "resistant" });
     // "from nonmagical attacks": a magic sword cuts through
     expect(adjustDamage(m, 10, "slashing", true)).toEqual({ amount: 10 });
     expect(adjustDamage(m, 10, undefined)).toEqual({ amount: 10 });
-    expect(adjustDamage({ resistances: ["fire"], vulnerabilities: ["fire"] }, 10, "fire")).toEqual({ amount: 10 });
+    // Halved, then doubled: 11 comes to 10
+    expect(adjustDamage({ resistances: ["fire"], vulnerabilities: ["fire"] }, 11, "fire").amount).toBe(10);
+    // What's on it counts too, once
+    expect(adjustDamage(m, 10, "slashing", false, ["Stoneskin"]).amount).toBe(5);
+    expect(adjustDamage(undefined, 9, "slashing", false, ["Stoneskin"])).toEqual({ amount: 4, reason: "resistant", because: "resistant: Stoneskin" });
   });
 
   it("finds the save DC and damage in an action's text", () => {
@@ -357,5 +361,62 @@ describe("where new tokens go, around big tokens", () => {
     // A 2×2 token (half 100) at the middle, with 100-wide squares
     const spots = pickSpots({ x: 0, y: 0 }, 1, 100, [{ x: 0, y: 0, half: 100 }]);
     expect(Math.max(Math.abs(spots[0].x), Math.abs(spots[0].y))).toBeGreaterThanOrEqual(200);
+  });
+});
+
+describe("the shipped attacks", () => {
+  interface Act {
+    name: string;
+    desc: string;
+    attacks?: { toHit?: number; reach?: number; range?: number; label?: string; damage: { dice: string; type?: string }[] }[];
+  }
+  const every = (source: string): { monster: string; action: Act }[] =>
+    (readJson(`${source}.json`).monsters as (Record<string, Act[]> & { name: string })[]).flatMap((m) =>
+      ["actions", "bonusActions", "reactions", "legendaryActions"].flatMap((g) => (m[g] ?? []).filter((a) => a.attacks).map((action) => ({ monster: m.name, action }))),
+    );
+  const of = (source: string, monster: string, action: string) => every(source).find((x) => x.monster === monster && x.action.name === action)!.action.attacks!;
+
+  it("deal what their words say, bonus and all", () => {
+    let n = 0;
+    for (const source of ["srd-2014", "srd-2024", "tob-2023", "tob2", "ccdx", "bfrd", "a5e-mm"]) {
+      for (const { monster, action } of every(source)) {
+        const words = action.desc.replace(/[*_]/g, "");
+        const said = /(?:Hit:|Attack Roll:.*?(?:ft\.|feet)[^.]*?\.?)\s*(?:\d+\s*\((\d+d\d+(?:\s*[+\-−]\s*\d+)?)\)|(\d+))\s+(?:magical )?(\w+) damage/i.exec(words);
+        if (!said) continue;
+        n++;
+        const first = action.attacks!.find((a) => a.label !== "two hands") ?? action.attacks![0];
+        // (Thrown and swung alike, unless the words tell them apart)
+        if (/in melee|make a melee attack/i.test(words)) continue;
+        expect(first.damage[0]?.dice.replace(/\s/g, ""), `${monster}: ${action.name}`).toBe((said[1] ?? said[2]).replace(/\s/g, "").replace("−", "-"));
+      }
+    }
+    expect(n).toBeGreaterThan(3000);
+  });
+
+  it("have every kind of damage, and each way to use them", () => {
+    expect(of("srd-2014", "Adult Red Dragon", "Claw")[0].damage).toEqual([{ dice: "2d6 + 8", type: "slashing" }]);
+    expect(of("srd-2014", "Adult Red Dragon", "Bite")[0].damage).toEqual([
+      { dice: "2d10 + 8", type: "piercing" },
+      { dice: "2d6", type: "fire" },
+    ]);
+    expect(of("srd-2014", "Acolyte", "Club")[0].damage).toEqual([{ dice: "1d4", type: "bludgeoning" }]);
+    expect(of("srd-2014", "Salamander", "Spear").map((a) => [a.label, a.damage.map((d) => d.dice).join(" + "), !!a.reach])).toEqual([
+      ["melee", "2d6 + 4 + 1d6", true],
+      ["two hands", "2d8 + 4 + 1d6", true],
+      ["ranged", "2d6 + 4 + 1d6", false],
+    ]);
+    expect(of("srd-2014", "Swarm of Rats", "Bites").map((a) => [a.label, a.damage[0].dice])).toEqual([
+      [undefined, "2d6"],
+      ["half its hit points or fewer", "1d6"],
+    ]);
+    // Only what the bite does: the poison has a save, and a button of its own
+    expect(of("srd-2014", "Giant Spider", "Bite")[0].damage).toEqual([{ dice: "1d8 + 3", type: "piercing" }]);
+    expect(of("srd-2014", "Guardian Naga", "Spit Poison")[0].damage).toEqual([]);
+    expect(of("srd-2024", "Goblin Warrior", "Scimitar").map((a) => a.label)).toEqual([undefined, "with advantage"]);
+  });
+
+  it("can all be rolled", () => {
+    for (const source of ["srd-2014", "srd-2024", "tob-2023", "tob2", "ccdx", "bfrd", "a5e-mm"])
+      for (const { monster, action } of every(source)) for (const a of action.attacks!) for (const d of a.damage) expect(rollDice(d.dice)?.total, `${monster}: ${action.name}: ${d.dice}`).toBeGreaterThanOrEqual(0);
   });
 });

@@ -16,6 +16,8 @@ import {
   saveCharacters,
   saveSettings,
 } from "../storage";
+import type { RollAftermath } from "../obr/makeRoll";
+import { findDef } from "../rules";
 import type { RollJob } from "../sheet/rollJobs";
 import { performRoll } from "./rolling";
 import { situationNow } from "./situation";
@@ -42,6 +44,13 @@ export interface ClickKeys {
   altKey?: boolean;
 }
 
+/** The last roll from a sheet, and what it means for effects (effects/AfterRoll.tsx deals with it). */
+export interface Aftermath {
+  card: RollCard;
+  after: RollAftermath;
+  store: CharacterStore;
+}
+
 interface AppState {
   player: PlayerInfo;
   settings: Settings;
@@ -56,6 +65,7 @@ interface AppState {
   nextAdvantage: Advantage;
   setNextAdvantage: (a: Advantage) => void;
   lastCard?: RollCard;
+  aftermath?: Aftermath;
   dismissCard: () => void;
   /** Show a roll made outside the sheet (the DM's monster rolls). */
   showCard: (card: RollCard) => void;
@@ -100,6 +110,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [visibility, setVisibility] = useState<Visibility>(() => loadSettings().visibility);
   const [nextAdvantage, setNextAdvantage] = useState<Advantage>(0);
   const [lastCard, setLastCard] = useState<RollCard | undefined>();
+  const [aftermath, setAftermath] = useState<Aftermath>();
   const [rolling, setRolling] = useState(0);
   const [choice, setChoice] = useState<ChoiceState | undefined>();
   const [toast, setToast] = useState<AppState["toast"]>();
@@ -109,11 +120,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // The latest roll stays on screen for a while, then gets out of the way
   useEffect(() => {
     if (cardTimer.current) clearTimeout(cardTimer.current);
-    if (lastCard) cardTimer.current = setTimeout(() => setLastCard(undefined), 15000);
+    // (Longer when there's something to decide on)
+    const stays = aftermath?.after.offers.length ? 60000 : 15000;
+    if (lastCard) cardTimer.current = setTimeout(() => setLastCard(undefined), stays);
     return () => {
       if (cardTimer.current) clearTimeout(cardTimer.current);
     };
-  }, [lastCard]);
+  }, [lastCard, aftermath]);
 
   useEffect(() => {
     let alive = true;
@@ -177,7 +190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (nextAdvantage !== 0) setNextAdvantage(0);
       setRolling((n) => n + 1);
       try {
-        const card = await performRoll(
+        const done = await performRoll(
           {
             store,
             player,
@@ -187,7 +200,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
             situation: situationNow(store, player.role, settings.fightEffects),
             choose,
             onNeedsDiceCloud: (names) => {
-              const what = [...new Set(names)].join(", ");
+              // (What the effects library knows is put on by the sheet itself)
+              const what = [...new Set(names)].filter((n) => !settings.placeEffects || !findDef(n)).join(", ");
+              if (!what) return;
               showToast(
                 store.loggedIn
                   ? `${what} wasn't applied: your DiceCloud account can't edit this character.`
@@ -198,8 +213,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           },
           job,
         );
-        if (card) setLastCard(card);
-        return card;
+        if (!done) return undefined;
+        setLastCard(done.card);
+        // What's added to a roll leaves the rest of what that one offered; an attack of its own has offers of its own
+        if (job.kind !== "extra" || done.after?.attacked) setAftermath(done.after && { card: done.card, after: done.after, store });
+        return done.card;
       } catch (err) {
         showToast((err as Error)?.message || String(err), err instanceof NothingToDo ? "info" : "error");
         return undefined;
@@ -224,8 +242,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       nextAdvantage,
       setNextAdvantage,
       lastCard,
+      aftermath,
       dismissCard: () => setLastCard(undefined),
-      showCard: (card: RollCard) => setLastCard(card),
+      showCard: (card: RollCard) => {
+        setLastCard(card);
+        setAftermath(undefined);
+      },
       rolling,
       roll,
       choice,
@@ -233,7 +255,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
     }),
-    [player, settings, setSettings, account, setAccount, characters, setCharacters, visibility, nextAdvantage, lastCard, rolling, roll, choice, answerChoice, toast, showToast],
+    [player, settings, setSettings, account, setAccount, characters, setCharacters, visibility, nextAdvantage, lastCard, aftermath, rolling, roll, choice, answerChoice, toast, showToast],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

@@ -3,6 +3,7 @@ import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { SPELL_SCHOOLS, isPrepared, spellComponents, spellSlotLevel } from "../../sheet/model";
+import { attackKinds } from "../../engine/attacks";
 import { ordinal, signed } from "../../engine/format";
 import type { SpellCastOptions } from "../../engine/executor";
 import { type ClickKeys, useApp } from "../context";
@@ -192,7 +193,7 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
             </span>
           </div>
           <div className="action-controls">
-            {attack !== undefined ? <RollHints kind="attack" own={attackOwn(spell)} /> : null}
+            {attack !== undefined ? <RollHints kind="attack" attack={attackKinds(char, spell)} own={attackOwn(spell)} /> : null}
             <UsesPips store={store} prop={spell} />
             <button type="button" className={`use-btn ${attack !== undefined && Number.isFinite(attack) ? "attack" : ""}`} onClick={onCast} title="Cast (shift: advantage, ctrl: disadvantage)">
               {attack !== undefined && Number.isFinite(attack) ? signed(attack) : "Cast"}

@@ -6,7 +6,7 @@ import type { DCProp } from "../dicecloud/types";
 import { propTitle } from "../dicecloud/normalize";
 import { EvalContext, isFiniteNode, resolve, toPrimitiveOrString, toString } from "./expr";
 import { RandomDice } from "./dice";
-import { ActionExecutor, abilityOf } from "./executor";
+import { ActionExecutor, abilityOf, skillWords } from "./executor";
 import { parseFormula } from "./parser";
 import type { Advantage } from "./rollCard";
 
@@ -30,7 +30,7 @@ function own(prop: DCProp | undefined): Advantage {
 /** `chosen`: the advantage the player asked for. Otherwise the sheet's, and what the fight adds. */
 async function d20Check(
   exec: ActionExecutor,
-  opts: { label: string; bonus: number; chosen: Advantage; kind: "check" | "save"; prop?: DCProp; own?: Advantage; ability?: string },
+  opts: { label: string; bonus: number; chosen: Advantage; kind: "check" | "save"; prop?: DCProp; own?: Advantage; ability?: string; skill?: string },
 ) {
   // DiceCloud fires "Roll check" triggers around checks, e.g. Guidance ends itself after one
   if (opts.prop) await exec.fireEventTriggers("check", "before", opts.prop);
@@ -39,6 +39,7 @@ async function d20Check(
     bonus: opts.bonus,
     kind: opts.kind,
     ability: opts.ability ?? abilityOf(opts.prop),
+    skill: opts.skill,
     own: opts.own ?? own(opts.prop),
     chosen: opts.chosen,
   });
@@ -76,7 +77,7 @@ export async function rollAbilityCheck(exec: ActionExecutor, ability: DCProp, ch
 }
 
 /** Skill check, saving throw or tool check (d20 + the skill's total bonus). */
-export async function rollSkill(exec: ActionExecutor, skill: DCProp, chosen: Advantage = 0) {
+export async function rollSkill(exec: ActionExecutor, skill: DCProp, chosen: Advantage = 0, what?: string) {
   const isSave = skill.skillType === "save";
   return d20Check(exec, {
     label: isSave ? `${propTitle(skill)}` : `${propTitle(skill)} check`,
@@ -84,12 +85,13 @@ export async function rollSkill(exec: ActionExecutor, skill: DCProp, chosen: Adv
     chosen,
     kind: isSave ? "save" : "check",
     prop: skill,
+    skill: what ?? (isSave ? undefined : skillWords(skill.variableName)),
   });
 }
 
 /** Initiative is a Dexterity check: what counts for those counts for it. */
 export async function rollInitiative(exec: ActionExecutor, bonus: number, chosen: Advantage = 0, sheetAdvantage: Advantage = 0) {
-  return d20Check(exec, { label: "Initiative", bonus, chosen, own: sheetAdvantage, kind: "check", ability: "dexterity" });
+  return d20Check(exec, { label: "Initiative", bonus, chosen, own: sheetAdvantage, kind: "check", ability: "dexterity", skill: "initiative" });
 }
 
 /** Death saving throw: 10+ succeeds, natural 20 regains 1 HP, natural 1 counts twice. */

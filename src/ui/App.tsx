@@ -23,6 +23,7 @@ import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { PanelFrame } from "./Panel";
 import { OutdatedNote } from "./OutdatedNote";
+import { Safe } from "./Safe";
 import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
 import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
@@ -34,9 +35,11 @@ const VIEW = params.get("view");
 
 export function App() {
   return (
-    <AppProvider>
-      <Shell />
-    </AppProvider>
+    <Safe>
+      <AppProvider>
+        <Shell />
+      </AppProvider>
+    </Safe>
   );
 }
 
@@ -105,6 +108,7 @@ type Screen = Page | "import" | "settings";
 
 const PAGE_ICON: Record<Page, string> = { sheet: "sheet", fight: "swords", encounters: "map", monsters: "monster", party: "public", log: "log" };
 const PAGE_LABEL: Record<Page, string> = { sheet: "Sheet", fight: "Turn order", encounters: "Encounters", monsters: "Monsters", party: "Party", log: "Log" };
+const THE_PAGE: Record<Page, string> = { sheet: "The sheet", fight: "The turn order", encounters: "The encounters page", monsters: "The monsters page", party: "The party page", log: "The log" };
 const GM_PAGES: Page[] = ["sheet", "fight", "encounters", "monsters", "party", "log"];
 const PLAYER_PAGES: Page[] = ["sheet", "fight", "log"];
 
@@ -208,7 +212,11 @@ function PopoverApp() {
     <div className="app-shell">
       <AppNav page={page} pages={pages} onPage={(p) => setScreen(p)} badge={badge} />
       <OutdatedNote />
-      <div className="app-page">{body}</div>
+      <div className="app-page">
+        <Safe what={page && THE_PAGE[page]} of={`${current}:${activeId ?? ""}`}>
+          {body}
+        </Safe>
+      </div>
     </div>
   );
 }
@@ -280,7 +288,7 @@ function PanelView({ panel }: { panel: string }) {
   else body = <p className="hint">Only the GM can open this.</p>;
   return (
     <PanelFrame panel={panel} title={title} note={<OutdatedNote />}>
-      {body}
+      <Safe>{body}</Safe>
     </PanelFrame>
   );
 }

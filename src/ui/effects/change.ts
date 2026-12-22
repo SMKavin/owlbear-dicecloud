@@ -1,0 +1,90 @@
+/**
+ * Changing an effect that's on somebody, from whatever page shows it: it may
+ * be the fight's (the GM's browser changes that), or the creature's own (on
+ * its player's sheet, or on the monster).
+ */
+import type { FightEffectChip } from "../../dm/combat";
+import { changeEffect, endEffect, endMonsterEffects, freeFrom, setMonsterEffect, tellSheet, tryToEnd } from "../../dm/fightStore";
+import { NoAnswer, THE_GM, type Whose, ask } from "../../obr/ask";
+import type { SheetNote } from "../../obr/inbox";
+import { titleOf } from "../../rules";
+import type { CharacterStore } from "../../sheet/store";
+import type { From } from "./place";
+
+export interface Holder extends Whose {
+  /** It's a monster, which keeps its own effects on its token. */
+  monster?: boolean;
+  /** The player whose character it is (Owlbear id). */
+  owner?: string;
+}
+
+/** The open sheet keeps this effect itself. */
+const ownSheet = (chip: FightEffectChip, from: From): CharacterStore | undefined => (chip.sheet && from.store?.editable && from.store.effects.some((e) => e.id === chip.id) ? from.store : undefined);
+
+async function askGm(what: Parameters<typeof ask>[1]): Promise<string | undefined> {
+  try {
+    const a = await ask(THE_GM, what);
+    if (!a.ok) throw new Error(a.text ?? "That didn't work.");
+    return a.text;
+  } catch (err) {
+    if (err instanceof NoAnswer) throw new Error("The GM isn't here to change the turn order.");
+    throw err;
+  }
+}
+
+/** Something for a character's sheet that isn't open here: by way of its token, or of its player's browser. */
+async function toSheet(holder: Holder, from: From, note: Omit<SheetNote, "id" | "t">): Promise<void> {
+  if (holder.token && from.role === "GM") return tellSheet(holder.token, note);
+  if (!holder.character || !holder.owner) throw new Error("Its player's sheet keeps this one.");
+  try {
+    const a = await ask(holder.owner, { op: "sheet", character: holder.character, note });
+    if (!a.ok) throw new Error(a.text ?? "That didn't work.");
+  } catch (err) {
+    if (err instanceof NoAnswer) throw new Error("Its player isn't here to change their sheet.");
+    throw err;
+  }
+}
+
+/** End it: for the one it's shown on, or for everyone it's on. */
+export async function endShown(chip: FightEffectChip, holder: Holder, from: From, all = true): Promise<void> {
+  const store = ownSheet(chip, from);
+  if (store) return void store.endEffects([chip.id]);
+  if (chip.sheet) {
+    if (holder.monster && holder.token) return void (await endMonsterEffects(holder.token, [chip.id]));
+    return toSheet(holder, from, { end: [chip.id] });
+  }
+  if (from.role !== "GM") return void (await askGm({ op: "end", effect: chip.id, who: holder, all }));
+  if (all || !holder.combatant) await endEffect(chip.id);
+  else await freeFrom(chip.id, holder.combatant, "removed");
+}
+
+/** Change how long it lasts (null: until it's removed), or its choice. */
+export async function changeShown(chip: FightEffectChip, holder: Holder, from: From, change: { left?: number | null; pick?: string; dc?: number | null }): Promise<void> {
+  const own = { ...(change.left !== undefined ? { left: change.left === null ? undefined : Math.max(1, change.left) } : {}), ...(change.pick !== undefined ? { pick: change.pick } : {}), ...(change.dc !== undefined ? { dc: change.dc ?? undefined } : {}) };
+  const store = ownSheet(chip, from);
+  if (store) return store.changeEffect(chip.id, own);
+  if (chip.sheet) {
+    if (holder.monster && holder.token) return setMonsterEffect(holder.token, chip.id, own);
+    return toSheet(holder, from, { set: { id: chip.id, ...own } });
+  }
+  if (from.role !== "GM") throw new Error("The GM's turn order keeps this one.");
+  await changeEffect(chip.id, { turnsLeft: change.left, pick: change.pick, dc: change.dc });
+}
+
+/** The save (or the check) that ends it was made elsewhere, or the DM says so. */
+export async function savedAgainst(chip: FightEffectChip, holder: Holder, from: From, ok: boolean): Promise<string> {
+  const title = titleOf(chip.on.name, chip.on.pick);
+  const store = ownSheet(chip, from);
+  // Without a turn order nobody else has to know
+  if (store && !holder.combatant) {
+    if (ok) store.endEffects([chip.id]);
+    return ok ? `${title} is over.` : `${title} goes on.`;
+  }
+  if (from.role !== "GM") return (await askGm({ op: "saved", who: holder, effect: chip.id, ok })) ?? (ok ? `${title} is over.` : `${title} goes on.`);
+  if (holder.combatant) {
+    const r = await tryToEnd(chip.id, holder.combatant, { ok });
+    return r?.notices.join(" ") || (ok ? `${title} is over.` : `${title} goes on.`);
+  }
+  if (ok) await endShown(chip, holder, from, false);
+  return ok ? `${title} is over.` : `${title} goes on.`;
+}

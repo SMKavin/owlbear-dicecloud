@@ -11,6 +11,8 @@
 import type { Item } from "@owlbear-rodeo/sdk";
 import { Monster, abilityMod, adjustDamage, averageOf } from "./monster";
 import { randomDie } from "../engine/dice";
+import type { Situation } from "../engine/situation";
+import type { OwnEffect } from "../sheet/ownEffects";
 import { CONDITIONS_KEY, pluginId } from "../obr/ids";
 import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
 
@@ -43,6 +45,8 @@ export interface MonsterInstance {
   conditions: string[];
   exhaustion?: number;
   concentration?: string;
+  /** Effects on it outside the turn order: they stay with it. */
+  fx?: OwnEffect[];
   /** Uses spent, by action name: per-day uses, or 1 for a spent recharge ability. */
   spent?: Record<string, number>;
   legendaryUsed?: number;
@@ -72,6 +76,7 @@ interface MonsterRecord {
   no?: number;
   ex?: number;
   conc?: string;
+  fx?: OwnEffect[];
   sp?: Record<string, number>;
   lg?: number;
   lr?: number;
@@ -134,6 +139,7 @@ export function readInstance(item: Pick<Item, "id" | "metadata" | "visible">): M
     conditions: storedConditions(item.metadata),
     exhaustion: r.ex,
     concentration: r.conc,
+    fx: Array.isArray(r.fx) && r.fx.length ? r.fx : undefined,
     spent: r.sp,
     legendaryUsed: r.lg,
     legendaryResistanceUsed: r.lr,
@@ -176,6 +182,7 @@ function toRecord(inst: MonsterInstance): MonsterRecord {
   if (inst.number !== undefined) r.no = inst.number;
   if (inst.exhaustion) r.ex = inst.exhaustion;
   if (inst.concentration) r.conc = inst.concentration;
+  if (inst.fx?.length) r.fx = inst.fx;
   if (inst.spent && Object.keys(inst.spent).length) r.sp = inst.spent;
   if (inst.legendaryUsed) r.lg = inst.legendaryUsed;
   if (inst.legendaryResistanceUsed) r.lr = inst.legendaryResistanceUsed;
@@ -250,6 +257,8 @@ export interface DamageResult {
   /** Damage after resistances, before temporary HP. */
   dealt: number;
   reason?: "immune" | "resistant" | "vulnerable";
+  /** "resistant: Rage" */
+  because?: string;
   /** How much temporary HP took. */
   absorbed: number;
   /** Constitution save DC to keep concentrating, when it was. */
@@ -257,14 +266,15 @@ export interface DamageResult {
   dropped: boolean;
 }
 
-export function damage(inst: MonsterInstance, monster: Monster | undefined, amount: number, type?: string, magical = false): DamageResult {
-  const adjusted = monster ? adjustDamage(monster, amount, type, magical) : { amount: Math.max(0, amount) };
+/** `on`: what's on it, which can make it resist (Stoneskin). */
+export function damage(inst: MonsterInstance, monster: Monster | undefined, amount: number, type?: string, magical = false, on: Situation = []): DamageResult {
+  const adjusted = adjustDamage(monster, amount, type, magical, on);
   remember(inst, `${adjusted.amount} ${type ?? ""} damage`.replace(/\s+/g, " ").trim());
   const absorbed = Math.min(inst.tempHp, adjusted.amount);
   inst.tempHp -= absorbed;
   const before = inst.hp;
   inst.hp = Math.max(0, inst.hp - (adjusted.amount - absorbed));
-  const result: DamageResult = { dealt: adjusted.amount, reason: adjusted.reason, absorbed, dropped: before > 0 && inst.hp === 0 };
+  const result: DamageResult = { dealt: adjusted.amount, reason: adjusted.reason, because: adjusted.because, absorbed, dropped: before > 0 && inst.hp === 0 };
   if (inst.concentration && adjusted.amount > 0) result.concentrationDc = Math.min(30, Math.max(10, Math.floor(adjusted.amount / 2)));
   return result;
 }
@@ -305,6 +315,11 @@ export function healthTier(inst: Pick<MonsterInstance, "hp" | "maxHp">): HealthT
 }
 
 export const HEALTH_LABEL: Record<HealthTier, string> = { unhurt: "Unhurt", hurt: "Hurt", bloodied: "Bloodied", down: "Down" };
+
+/** What its own record says is on it, besides effects: how exhausted it is. */
+export function exhaustionOf(inst: Pick<MonsterInstance, "exhaustion"> | undefined): string[] {
+  return inst?.exhaustion ? [`Exhaustion ${Math.min(6, inst.exhaustion)}`] : [];
+}
 
 /** A monster's initiative bonus, and its Dexterity modifier for breaking ties. */
 export function initiativeOf(monster: Monster | undefined): { bonus: number; dex: number } {

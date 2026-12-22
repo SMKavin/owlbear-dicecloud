@@ -6,19 +6,29 @@ import { getPartyMembers, onPartyChange, PartyCharacter, PartyMember } from "../
 import { openSheet } from "../panels";
 import { getSelectedTokenIds, linkTokens } from "../../obr/tokens";
 import type { FightRow } from "../../dm/combat";
-import { useFight } from "../dm/hooks";
-import { AcText, Chips } from "../TurnOrder";
+import { readLink } from "../../obr/ids";
+import { conditionLabel } from "../../dm/conditionNames";
+import { useFight, useOnToken, useScene } from "../dm/hooks";
+import { EffectChip } from "../effects/Chip";
+import { useCreatures } from "../effects/creatures";
+import { EffectInfo } from "../effects/EffectInfo";
+import { EffectWindow } from "../effects/EffectWindow";
+import { AcText, RowHints } from "../TurnOrder";
 
 /** GM only: every player's characters with their HP, and their sheets. */
 export function PartyView({ onBack }: { onBack?: () => void }) {
   const app = useApp();
   const [members, setMembers] = useState<PartyMember[]>([]);
   const fight = useFight();
-  /** A character in the fight: its row there, with what the fight has put on it. */
+  const scene = useScene();
+  const creatures = useCreatures();
+  const [adding, setAdding] = useState<string>();
+  /** A character in the fight: its row there. */
   const inFight = (c: PartyCharacter) => {
     const id = fight.state?.combatants.find((x) => x.characterId === c.id)?.id;
     return id ? fight.view?.rows.find((r) => r.id === id) : undefined;
   };
+  const tokenOf = (c: PartyCharacter) => inFight(c)?.tokenId ?? scene.items.find((i) => readLink(i.metadata)?.characterId === c.id)?.id;
 
   useEffect(() => {
     let alive = true;
@@ -69,16 +79,23 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
             {!m.info?.characters.length ? (
               <p className="muted small">No DiceCloud characters yet{m.info ? "" : " (they haven't opened DiceCloud Sheets, or have an older version)"}.</p>
             ) : (
-              m.info.characters.map((c) => <PartyRow key={c.id} c={c} row={inFight(c)} onOpen={() => open(c, m)} onLink={() => void link(c, m)} />)
+              m.info.characters.map((c) => (
+                <PartyRow key={c.id} c={c} owner={m.id} row={inFight(c)} token={tokenOf(c)} onOpen={() => open(c, m)} onLink={() => void link(c, m)} onAdd={() => setAdding(creatures.find((x) => x.whose.character === c.id)?.key)} />
+              ))
             )}
           </section>
         ))
       )}
+      {adding ? <EffectWindow creatures={creatures} targets={[adding]} onClose={() => setAdding(undefined)} /> : null}
     </div>
   );
 }
 
-function PartyRow({ c, row, onOpen, onLink }: { c: PartyCharacter; row?: FightRow; onOpen: () => void; onLink: () => void }) {
+function PartyRow({ c, owner, row, token, onOpen, onLink, onAdd }: { c: PartyCharacter; owner: string; row?: FightRow; token?: string; onOpen: () => void; onLink: () => void; onAdd: () => void }) {
+  const { state, view } = useFight();
+  const { effects, conditions } = useOnToken(token ?? "");
+  const [shown, setShown] = useState<string>();
+  const effect = effects.find((e) => e.id === shown);
   return (
     <div className="party-char">
       <Avatar src={c.picture} name={c.name} size={36} />
@@ -101,8 +118,21 @@ function PartyRow({ c, row, onOpen, onLink }: { c: PartyCharacter; row?: FightRo
             ` · AC ${c.ac}`
           ) : null}
         </span>
-        {row ? <Chips row={{ ...row, concentration: undefined }} /> : null}
-        {c.concentration ? (
+        <span className="fr-chips-line">
+          {row ? <RowHints row={row} /> : null}
+          {conditions.map((x) => (
+            <span key={x} className="chip condition on small">
+              {conditionLabel(x)}
+            </span>
+          ))}
+          {effects.map((e) => (
+            <EffectChip key={e.id} chip={e} onClick={() => setShown(e.id)} />
+          ))}
+          <button type="button" className="fr-add" onClick={onAdd} title={`Put an effect on ${c.name}: a spell, a condition, a potion…`}>
+            + Effect
+          </button>
+        </span>
+        {c.concentration && !effects.some((e) => e.mine && e.concentration) ? (
           <span className="saved-sub concentration-note">
             <Icon name="focus" size={12} /> Concentrating on {c.concentration}
           </span>
@@ -116,6 +146,7 @@ function PartyRow({ c, row, onOpen, onLink }: { c: PartyCharacter; row?: FightRo
           <Icon name="link" size={14} />
         </button>
       </div>
+      {effect ? <EffectInfo chip={effect} holder={{ combatant: row?.id, token, character: c.id, name: c.name, owner }} fight={state} view={view} onClose={() => setShown(undefined)} /> : null}
     </div>
   );
 }

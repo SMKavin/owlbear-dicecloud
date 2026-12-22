@@ -11,7 +11,7 @@ import {
   previousTurn,
   effectChips,
   giveTurn,
-  namesOn,
+  situationIn,
   removeCombatant,
   retargetEffect,
   removeEffect,
@@ -162,9 +162,9 @@ describe("effects", () => {
     const s = fight(c("Ann", 20), c("Orc", 10), c("Cat", 5));
     startCombat(s);
     const down = (x: Combatant) => x.id === "orc";
-    addEffect(s, effect({ name: "Entangle", targets: ["cat"], source: "orc", on: "orc", turnsLeft: 2, remind: true, conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Entangle", targets: ["cat"], source: "orc", on: "orc", turnsLeft: 2, remind: true, conditions: ["restrained"] }));
     let ev = nextTurn(s, down); // past the orc, to Cat
-    expect([s.turn, s.effects[0].turnsLeft, ev.reminders.length]).toEqual(["cat", 1, 0]);
+    expect([s.turn, s.effects[0].turnsLeft, ev.due.length]).toEqual(["cat", 1, 0]);
     nextTurn(s, down); // Ann
     ev = nextTurn(s, down); // past the orc again
     expect(ev.ended.map((e) => e.name)).toEqual(["Entangle"]);
@@ -174,28 +174,29 @@ describe("effects", () => {
   it("counted on its targets' turns, each of them is reminded on their own", () => {
     const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
     startCombat(s);
-    addEffect(s, effect({ name: "Hold Monster", source: "ann", targets: ["bob", "cat"], on: "bob", when: "end", remind: true, turnsLeft: 10 }), () => undefined);
+    addEffect(s, effect({ name: "Hold Monster", source: "ann", targets: ["bob", "cat"], on: "bob", when: "end", remind: true, turnsLeft: 10 }));
     nextTurn(s); // Bob
     const bob = nextTurn(s); // Cat; Bob's turn ended
     const cat = nextTurn(s); // Ann; Cat's turn ended
     const ann = nextTurn(s);
-    expect([bob, cat, ann].map((e) => e.reminders.map((r) => r.who))).toEqual([["bob"], ["cat"], []]);
+    expect([bob, cat, ann].map((e) => e.due.map((r) => [r.who, r.kind, r.when]))).toEqual([[["bob", "again", "end"]], [["cat", "again", "end"]], []]);
     // ...but it counts down once a round
     expect(s.effects[0].turnsLeft).toBe(9);
   });
 
   it("on somebody who has left isn't started; on some who have, only for the others", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
-    expect(addEffect(s, effect({ name: "Bless", targets: ["gone"], source: "ann" }), () => undefined).effect).toBeUndefined();
+    expect(addEffect(s, effect({ name: "Bless", targets: ["gone"], source: "ann" })).effect).toBeUndefined();
     expect(s.effects).toEqual([]);
-    const r = addEffect(s, effect({ name: "Bane", targets: ["gone", "bob", "bob"], source: "gone", on: "gone", concentration: true }), () => undefined);
-    expect(r.effect).toMatchObject({ targets: ["bob"], source: undefined, on: "bob", concentration: false });
+    const r = addEffect(s, effect({ name: "Bane", targets: ["gone", "bob", "bob"], source: "gone", on: "gone", concentration: true }));
+    expect(r.effect).toMatchObject({ targets: ["bob"], on: "bob", concentration: false });
+    expect(r.effect!.source).toBeUndefined();
   });
 
   it("changing who it's on hands a condition over to another effect that gives it", () => {
     const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
-    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }), () => undefined);
-    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), () => undefined, (id) => id === "bob");
+    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }));
+    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), (id) => id === "bob");
     const r = retargetEffect(s, "Web", ["ann", "cat"]);
     expect(r).toMatchObject({ gone: ["bob"], added: ["ann"], conditions: [{ combatant: "ann", add: ["restrained"] }] });
     expect(removeEffect(s, "Net")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
@@ -206,27 +207,47 @@ describe("effects", () => {
 
   it("a secret one doesn't keep a condition another effect gave on the token", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
-    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
-    addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["restrained"], secret: true }), () => undefined);
+    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }));
+    addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["restrained"], secret: true }));
     expect(removeEffect(s, "Web")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
+  });
+
+  it("that is a condition and nothing else is listed once", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    addEffect(s, effect({ name: "Blinded", targets: ["bob"], conditions: ["blinded"] }));
+    addEffect(s, effect({ name: "Hold Person", targets: ["bob"], conditions: ["paralyzed"] }));
+    const { effects, pictures } = effectChips(s, "bob", true);
+    expect(effects.map((e) => e.name)).toEqual(["Blinded", "Hold Person"]);
+    // Paralyzed comes with the spell: that's worth its own chip
+    expect([...pictures]).toEqual(["blinded"]);
+  });
+
+  it("on a place and on those in it is one thing to whoever made it", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    addEffect(s, effect({ name: "Moonbeam", source: "ann", targets: ["bob", "cat"], concentration: true, turnsLeft: 9 }));
+    const own = [{ id: "o1", name: "Moonbeam", at: 0, place: true, conc: true, left: 9 }];
+    expect(effectChips(s, "ann", true, own).effects.map((e) => [e.name, e.place, e.onto, e.left])).toEqual([["Moonbeam", true, "Bob, Cat", 9]]);
+    // Without her sheet's part of it, it's still hers
+    expect(effectChips(s, "ann", true).effects.map((e) => [e.name, e.source, e.onto])).toEqual([["Moonbeam", true, "Bob, Cat"]]);
+    expect(effectChips(s, "bob", true).effects.map((e) => [e.name, e.place, e.from])).toEqual([["Moonbeam", undefined, "Ann"]]);
   });
 
   it("only the DM knows of put nothing on tokens", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
-    const r = addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["poisoned"], secret: true }), () => undefined);
+    const r = addEffect(s, effect({ name: "Curse", targets: ["bob"], conditions: ["poisoned"], secret: true }));
     expect(r.conditions).toEqual([]);
     expect(removeEffect(s, "Curse")).toEqual([]);
-    addEffect(s, effect({ name: "Mind Spike", targets: ["bob"], conditions: ["prone"], secret: true }), () => undefined);
+    addEffect(s, effect({ name: "Mind Spike", targets: ["bob"], conditions: ["prone"], secret: true }));
     // For the DM it counts all the same
-    expect(namesOn(s, "bob", ["blinded"], true)).toEqual(["Mind Spike", "prone", "blinded"]);
-    expect(namesOn(s, "bob", ["blinded"], false)).toEqual(["blinded"]);
+    expect(situationIn(s, "bob", ["blinded"], true)).toMatchObject([{ name: "Mind Spike", conds: ["prone"] }, "blinded"]);
+    expect(situationIn(s, "bob", ["blinded"], false)).toEqual(["blinded"]);
     expect(effectChips(s, "bob", false).effects).toEqual([]);
   });
 
   it("lasts a number of its source's turns, counted at the start of them", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
-    addEffect(s, effect({ name: "Bless", source: "ann", targets: ["ann", "bob"], turnsLeft: 2 }), () => undefined);
+    addEffect(s, effect({ name: "Bless", source: "ann", targets: ["ann", "bob"], turnsLeft: 2 }));
     nextTurn(s); // Bob
     expect(s.effects).toHaveLength(1);
     let ev = nextTurn(s); // Ann, round 2: 1 left
@@ -241,20 +262,21 @@ describe("effects", () => {
   it("can end at the end of someone's turn, and reminds the DM", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
-    addEffect(s, effect({ name: "Hold Person", source: "ann", targets: ["bob"], on: "bob", when: "end", remind: true, conditions: ["paralyzed"] }), () => undefined);
-    const ev = nextTurn(s); // Bob's turn starts: no reminder yet (counted at the end)
-    expect(ev.reminders).toEqual([]);
+    addEffect(s, effect({ name: "Hold Person", source: "ann", targets: ["bob"], on: "bob", when: "end", remind: true, conditions: ["paralyzed"] }));
+    const ev = nextTurn(s); // Bob's turn starts: nothing is due yet (it's at the end)
+    expect(ev.due).toEqual([]);
     const end = nextTurn(s); // Bob's turn ends
-    expect(end.reminders.map((r) => [r.effect.name, r.when, r.who])).toEqual([["Hold Person", "end", "bob"]]);
+    expect(end.due.map((r) => [r.what.name, r.when, r.who])).toEqual([["Hold Person", "end", "bob"]]);
+    expect(s.todo).toEqual(end.due);
     expect(s.effects).toHaveLength(1);
   });
 
   it("gives conditions, and takes them away only when no other effect gives them", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
-    const a = addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
+    const a = addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }));
     expect(a.conditions).toEqual([{ combatant: "bob", add: ["restrained"] }]);
-    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }));
     expect(removeEffect(s, "Web")).toEqual([]);
     expect(removeEffect(s, "Net")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
   });
@@ -262,8 +284,8 @@ describe("effects", () => {
   it("a new concentration effect ends the source's old one", () => {
     const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
     startCombat(s);
-    addEffect(s, effect({ name: "Hold Person", source: "ann", targets: ["bob"], concentration: true, conditions: ["paralyzed"] }), () => undefined);
-    const r = addEffect(s, effect({ name: "Bless", source: "ann", targets: ["ann", "cat"], concentration: true }), () => "Hold Person");
+    addEffect(s, effect({ name: "Hold Person", source: "ann", targets: ["bob"], concentration: true, conditions: ["paralyzed"] }));
+    const r = addEffect(s, effect({ name: "Bless", source: "ann", targets: ["ann", "cat"], concentration: true }));
     expect(r.ended.map((e) => e.name)).toEqual(["Hold Person"]);
     expect(r.conditions).toEqual([{ combatant: "bob", remove: ["paralyzed"] }]);
     expect(s.effects.map((e) => e.name)).toEqual(["Bless"]);
@@ -272,9 +294,9 @@ describe("effects", () => {
   it("ends a leaving source's concentration effects and effects on the one who left", () => {
     const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
     startCombat(s);
-    addEffect(s, effect({ name: "Bane", source: "ann", targets: ["bob", "cat"], concentration: true }), () => undefined);
-    addEffect(s, effect({ name: "Mark", source: "bob", targets: ["cat"] }), () => undefined);
-    addEffect(s, effect({ name: "Shield", source: "cat", targets: ["cat"] }), () => undefined);
+    addEffect(s, effect({ name: "Bane", source: "ann", targets: ["bob", "cat"], concentration: true }));
+    addEffect(s, effect({ name: "Mark", source: "bob", targets: ["cat"] }));
+    addEffect(s, effect({ name: "Shield", source: "cat", targets: ["cat"] }));
     removeCombatant(s, "cat");
     expect(s.effects.map((e) => [e.name, e.targets])).toEqual([["Bane", ["bob"]]]);
     const r = removeCombatant(s, "ann");
@@ -288,7 +310,7 @@ describe("conditions effects give", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
     const has = (id: string, cond: string) => id === "bob" && cond === "prone";
-    const r = addEffect(s, effect({ name: "Laughter", targets: ["bob"], conditions: ["prone", "incapacitated"] }), () => undefined, has);
+    const r = addEffect(s, effect({ name: "Laughter", targets: ["bob"], conditions: ["prone", "incapacitated"] }), has);
     expect(r.conditions).toEqual([{ combatant: "bob", add: ["incapacitated"] }]);
     expect(removeEffect(s, "Laughter")).toEqual([{ combatant: "bob", remove: ["incapacitated"] }]);
   });
@@ -296,9 +318,9 @@ describe("conditions effects give", () => {
   it("hands a condition over to another effect that gives it too", () => {
     const s = fight(c("Ann", 20), c("Bob", 10));
     startCombat(s);
-    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Web", targets: ["bob"], conditions: ["restrained"] }));
     const has = (id: string, cond: string) => id === "bob" && cond === "restrained";
-    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), () => undefined, has);
+    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), has);
     expect(removeEffect(s, "Web")).toEqual([]);
     expect(removeEffect(s, "Net")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
   });
@@ -306,7 +328,7 @@ describe("conditions effects give", () => {
   it("a combatant who leaves loses what effects on others gave them", () => {
     const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
     startCombat(s);
-    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }));
     const r = removeCombatant(s, "cat");
     expect(r.conditions).toEqual([{ combatant: "cat", remove: ["restrained"] }]);
     expect(s.effects[0].targets).toEqual(["bob"]);
@@ -400,8 +422,8 @@ describe("what players see", () => {
   it("leaves out hidden creatures and entries, monster numbers and concentration, and secret effects", () => {
     const { s, tokens } = make();
     startCombat(s);
-    addEffect(s, effect({ name: "Bless", targets: ["ann"], turnsLeft: 10 }), () => undefined);
-    addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }), () => undefined);
+    addEffect(s, effect({ name: "Bless", targets: ["ann"], turnsLeft: 10 }));
+    addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }));
     const v = viewOf(s, "PLAYER", tokens, [["orc-t", ["prone"]]]);
     expect(v.rows.map((r) => r.name)).toEqual(["Ann", "Orc"]);
     const orc = v.rows[1];
@@ -419,7 +441,7 @@ describe("what players see", () => {
   it("shows the GM everything, marking what players can't see", () => {
     const { s, tokens } = make();
     startCombat(s);
-    addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }), () => undefined);
+    addEffect(s, effect({ name: "Mind link", targets: ["orc"], secret: true }));
     const v = viewOf(s, "GM", tokens);
     expect(v.rows.map((r) => [r.name, r.hidden])).toEqual([
       ["Ann", false],
@@ -436,9 +458,9 @@ describe("what players see", () => {
   it("shows an AC with what the fight adds, and why; a secret effect only to the DM", () => {
     const s = fight(c("Ann", 20, { tokenId: "ann-t" }), c("Orc", 10, { kind: "monster", tokenId: "orc-t" }));
     const tokens = [token("ann-t", { owner: "p1", bubbles: { health: 9, "max health": 12, "armor class": 16 } }), token("orc-t", { name: "Orc", monster: { hp: 4, max: 15, ac: 13 } })];
-    addEffect(s, effect({ name: "Haste", targets: ["ann"] }), () => undefined);
-    addEffect(s, effect({ name: "Slow", targets: ["ann"], secret: true }), () => undefined);
-    addEffect(s, effect({ name: "Shield of Faith", targets: ["orc"] }), () => undefined);
+    addEffect(s, effect({ name: "Haste", targets: ["ann"] }));
+    addEffect(s, effect({ name: "Slow", targets: ["ann"], secret: true }));
+    addEffect(s, effect({ name: "Shield of Faith", targets: ["orc"] }));
     const mine = viewOf(s, "PLAYER", tokens).rows;
     expect([mine[0].ac, mine[0].acOwn, mine[0].acWhy]).toEqual([18, 16, ["Haste +2"]]);
     expect(mine[1].ac).toBeUndefined();
@@ -453,7 +475,7 @@ describe("what players see", () => {
 
   it("doesn't list an effect's Condition Markers picture beside the effect", () => {
     const s = fight(c("Ann", 20, { tokenId: "ann-t" }));
-    addEffect(s, effect({ name: "Bless", targets: ["ann"], markers: ["Blessed"] }), () => undefined);
+    addEffect(s, effect({ name: "Bless", targets: ["ann"], markers: ["Blessed"] }));
     const row = viewOf(s, "PLAYER", [token("ann-t")], [["ann-t", ["blessed", "prone"]]]).rows[0];
     expect([row.effects.map((e) => e.name), row.conditions]).toEqual([["Bless"], ["prone"]]);
   });

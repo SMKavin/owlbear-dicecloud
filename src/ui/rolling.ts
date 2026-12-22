@@ -5,7 +5,7 @@ import { type RollJob, planRoll } from "../sheet/rollJobs";
 import type { CharacterStore } from "../sheet/store";
 import type { PlayerInfo } from "../obr/env";
 import { tellBackground } from "../obr/frames";
-import { initiativeTotal, makeRoll, pickRoller } from "../obr/makeRoll";
+import { type RollAftermath, initiativeTotal, makeRoll, pickRoller } from "../obr/makeRoll";
 import type { RollTicket } from "../obr/rollKeeper";
 import { publishCard, requestBlindRoll } from "../obr/rollLog";
 import { background } from "../obr/tab";
@@ -25,12 +25,18 @@ export interface RollEnvironment {
   onNeedsDiceCloud?: (names: string[]) => void;
 }
 
+/** A roll that's done; `after`: what it means for effects (not for one the GM's browser makes in secret). */
+export interface Performed {
+  card: RollCard;
+  after?: RollAftermath;
+}
+
 /**
  * Roll something from the sheet, apply its effects and share the result.
  * The background page knows about it from the start: if this page is closed
  * while the dice are rolling, it finishes the roll.
  */
-export async function performRoll(env: RollEnvironment, job: RollJob): Promise<RollCard | undefined> {
+export async function performRoll(env: RollEnvironment, job: RollJob): Promise<Performed | undefined> {
   const { store, player, visibility, chosen, situation } = env;
   const { char, sheet } = store;
   const plan = planRoll(store, job);
@@ -39,7 +45,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<R
     const b = plan.blind;
     const mods = d20Mods(situation, b);
     const advantage = chosen || combineAdvantage(b.own, mods);
-    return requestBlindRoll(
+    const card = await requestBlindRoll(
       {
         title: plan.title,
         subtitle: plan.subtitle,
@@ -55,6 +61,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<R
       },
       player,
     );
+    return card && { card };
   }
 
   const keeper = background()?.rolls;
@@ -72,7 +79,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<R
   keeper?.open(JSON.stringify(ticket), window);
   try {
     const roller = await pickRoller(player, visibility, env.settings.use3dDice, (rollId) => keeper?.asked(id, rollId));
-    const { card, needsDiceCloud } = await makeRoll({
+    const { card, needsDiceCloud, after } = await makeRoll({
       store,
       player,
       job,
@@ -91,7 +98,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<R
     const total = initiativeTotal(job, card);
     if (total !== undefined) tellBackground({ type: "initiative", characterId: store.id, total });
     if (needsDiceCloud.length) env.onNeedsDiceCloud?.(needsDiceCloud);
-    return await publishCard(card, player);
+    return { card: await publishCard(card, player), after };
   } finally {
     keeper?.close(id);
   }

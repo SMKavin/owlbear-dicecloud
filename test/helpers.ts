@@ -4,6 +4,7 @@ import type { ApiCreatureResponse, CharacterData } from "../src/dicecloud/types"
 import type { DiceRequest, DiceRoller } from "../src/engine/dice";
 import { ActionExecutor, InputProvider } from "../src/engine/executor";
 import type { PropView } from "../src/engine/scope";
+import type { Situation } from "../src/engine/situation";
 
 export function loadFixture(): CharacterData {
   return normalizeCharacter(JSON.parse(JSON.stringify(fixture)) as ApiCreatureResponse);
@@ -49,7 +50,7 @@ export function makeExecutor(
     choose?: string[] | ((ids: string[]) => string[]);
     view?: PropView;
     effectPending?: (templateId: string) => boolean;
-    situation?: string[];
+    situation?: Situation;
   } = {},
 ) {
   const roller = new ScriptedRoller(faces);

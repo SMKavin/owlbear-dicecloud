@@ -7,12 +7,13 @@
 import { useEffect, useMemo, useState } from "react";
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { useApp } from "../context";
-import { Dialog, Empty, InlineInput, Menu } from "../components";
+import { Dialog, Empty, InlineInput, Menu, TokenPicture } from "../components";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { inOwlbear } from "../../obr/env";
 import { type PartyMember, getPartyMembers, onPartyChange } from "../../obr/party";
 import { plural } from "../../engine/format";
+import { imageOf } from "../../dm/combat";
 import { HEALTH_LABEL, MonsterInstance, healthTier, readInstance } from "../../dm/instances";
 import { getMonster } from "../../dm/library";
 import { Monster, monsterXp } from "../../dm/monster";
@@ -31,14 +32,12 @@ import {
   updateEncounter,
 } from "../../dm/encounters";
 import { useDmSettings, useEncounters, useScene, useSceneMonsters, useSelection } from "./hooks";
-import { TokenPicture } from "../TurnOrder";
 import { conditionLabel } from "../../dm/conditionNames";
 import { conditionsByToken } from "../../dm/conditions";
 import { openPanel } from "../panels";
 import type { LocationKey } from "../../obr/locationKeys";
 import { extensionPath, pluginId } from "../../obr/ids";
 
-const isImage = (i: Item): i is Item & { image: { url: string } } => i.type === "IMAGE";
 
 /** The party's levels, from the players' characters (or as the DM sets them). */
 function usePartyLevels(): [number[], (levels: number[] | undefined) => void, boolean] {
@@ -127,7 +126,7 @@ function MemberRow({ item, inst, conditions, onRemove }: { item: Item; inst?: Mo
   return (
     <li className={`enc-member ${item.visible ? "" : "hidden"}`}>
       <button type="button" className="fr-pic-btn" onClick={() => void OBR.player.select([item.id])} title="Select on the map">
-        <TokenPicture src={isImage(item) ? item.image.url : undefined} name={inst?.name ?? item.name} size={26} />
+        <TokenPicture src={imageOf(item)} name={inst?.name ?? item.name} size={26} />
       </button>
       <span className="enc-member-name">
         {inst?.name ?? item.name}
@@ -255,7 +254,7 @@ function EncounterCard({
       <button type="button" className="enc-summary" onClick={() => setOpen((v) => !v)}>
         <span className="enc-pics">
           {s.members.slice(0, 6).map((m) => (
-            <TokenPicture key={m.id} src={isImage(m) ? m.image.url : undefined} name={m.name} size={26} />
+            <TokenPicture key={m.id} src={imageOf(m)} name={m.name} size={26} />
           ))}
           {s.members.length > 6 ? <span className="muted small">+{s.members.length - 6}</span> : null}
         </span>
@@ -397,7 +396,7 @@ function LooseMonsters({ items, instances }: { items: Item[]; instances: Map<str
           return (
             <li key={item.id} className={`enc-member ${item.visible ? "" : "hidden"}`}>
               <button type="button" className="fr-pic-btn" onClick={() => void OBR.player.select([item.id])} title="Select on the map">
-                <TokenPicture src={isImage(item) ? item.image.url : undefined} name={inst?.name ?? item.name} size={26} />
+                <TokenPicture src={imageOf(item)} name={inst?.name ?? item.name} size={26} />
               </button>
               <span className="enc-member-name">
                 {inst?.name ?? item.name}
@@ -530,8 +529,9 @@ export function Encounters() {
           </form>
         ) : (
           <>
-            Difficulty for {levels.length === 1 ? `one level-${levels[0]} character` : levels.length ? `a party of levels ${levels.join(", ")}` : "a party of unknown levels"}
-            {fromParty && levels.length ? " (from the players' sheets)" : ""}.{" "}
+            {levels.length
+              ? `Difficulty for ${levels.length === 1 ? `one level-${levels[0]} character` : `a party of levels ${levels.join(", ")}`}${fromParty ? " (from the players' sheets)" : ""}.`
+              : "Set your party's levels to see how hard each encounter is."}{" "}
             <button
               type="button"
               className="link-btn small"
@@ -540,7 +540,7 @@ export function Encounters() {
                 setEditLevels(true);
               }}
             >
-              Change
+              {levels.length ? "Change" : "Set levels"}
             </button>
           </>
         )}

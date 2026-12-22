@@ -86,6 +86,30 @@ export function showAc(metadata: Record<string, unknown>, shown: number | undefi
   metadata[BUBBLES_KEY] = { ...(b as Record<string, unknown>), "armor class": shown ?? from };
 }
 
+const HP_KEY = pluginId("hp");
+
+/** On a token whose hit points effects change (not a character's: its sheet does that). */
+export interface HpNote {
+  /** What effects do to its maximum now ("5" for Aid), to undo when they end. */
+  raised?: number;
+  /** When its hit points last went down without it being hurt. */
+  quiet?: number;
+}
+
+export function readHpNote(metadata: Record<string, unknown> | undefined): HpNote {
+  const n = metadata?.[HP_KEY] as HpNote | undefined;
+  return n && typeof n === "object" ? n : {};
+}
+
+/** On an Owlbear draft. */
+export function writeHpNote(metadata: Record<string, unknown>, note: HpNote) {
+  const next: HpNote = {};
+  if (note.raised) next.raised = note.raised;
+  if (note.quiet) next.quiet = note.quiet;
+  if (next.raised || next.quiet) metadata[HP_KEY] = next;
+  else delete metadata[HP_KEY];
+}
+
 /** The ids Stat Bubbles gives the health bar it draws for a token (in each browser's local items). */
 export function statBubblesBarId(tokenId: string): string {
   return `${tokenId}-health-background`;

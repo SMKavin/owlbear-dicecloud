@@ -1,0 +1,49 @@
+/**
+ * Whether somebody still concentrates on a spell they put on others. Each
+ * creature keeps its own effects, so whoever looks after one watches its
+ * caster: on their token, or in what their browser says about them.
+ */
+import type { Item } from "@owlbear-rodeo/sdk";
+import { heldBy, sameEffect } from "../rules";
+import type { OwnEffect } from "../sheet/ownEffects";
+import { readLink, readVitals } from "./ids";
+import type { PartyMember } from "./party";
+
+/** What a character concentrates on, as far as it can be seen from here; undefined: nobody can tell. */
+export function concentrationSeen(character: string, items: readonly Item[], members: readonly PartyMember[]): { on?: string } | undefined {
+  // The newest word on it counts: a token may be from before its player came back
+  const seen: { on?: string; at: number }[] = [];
+  for (const m of members) for (const c of m.info?.characters ?? []) if (c.id === character) seen.push({ on: c.concentration, at: c.updatedAt });
+  for (const i of items) {
+    const v = readLink(i.metadata)?.characterId === character ? readVitals(i.metadata) : undefined;
+    if (v) seen.push({ on: v.conc, at: v.updatedAt });
+  }
+  return seen.sort((a, b) => b.at - a.at)[0];
+}
+
+/** Long enough for a caster's concentration to be told around after they cast it. */
+export const SETTLE_MS = 10_000;
+
+/** What became of an effect that needs somebody else's concentration: "wait": it's too new to tell. */
+export function heldStill(e: Pick<OwnEffect, "name" | "at">, seen: { on?: string } | undefined, now = Date.now()): "held" | "wait" | "over" {
+  if (!seen || (seen.on && sameEffect(seen.on, heldBy(e.name)))) return "held";
+  return now - e.at < SETTLE_MS ? "wait" : "over";
+}
+
+/** Effects whose caster was seen concentrating on them: once they aren't any more, there's nothing to wait for. */
+const seenHeld = new Set<string>();
+
+/** Those of some effects that are over because of that, and whether to look again in a while. */
+export function letGo<T extends OwnEffect>(effects: readonly T[], items: readonly Item[], members: readonly PartyMember[], now = Date.now()): { over: T[]; again: boolean } {
+  const over: T[] = [];
+  let again = false;
+  for (const e of effects) {
+    if (!e.conc || !e.by?.id) continue;
+    const seen = concentrationSeen(e.by.id, items, members);
+    const is = heldStill(e, seen, now);
+    if (is === "held" && seen) seenHeld.add(e.id);
+    if (is === "over" || (is === "wait" && seenHeld.has(e.id))) over.push(e);
+    else if (is === "wait") again = true;
+  }
+  return { over, again };
+}

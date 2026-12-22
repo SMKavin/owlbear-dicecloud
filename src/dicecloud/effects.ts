@@ -22,6 +22,41 @@ function onCharacter(char: CharacterData, prop: DCProp): boolean {
   return !prop.parentId || !char.byId.has(prop.parentId);
 }
 
+const NUMBERS = new Set(["effect", "damageMultiplier", "proficiency", "attribute", "skill"]);
+
+/**
+ * Whether a buff (or a switch) changes numbers on the sheet, rather than only
+ * describing something: libraries have plenty that are just a reminder.
+ */
+export function changesTheSheet(char: CharacterData, prop: DCProp): boolean {
+  const inside = [prop._id];
+  for (let i = 0; i < inside.length && i < 500; i++) {
+    for (const p of char.props) {
+      if (p.parentId !== inside[i] || p.removed) continue;
+      if (NUMBERS.has(p.type) && !(p.type === "effect" && p.operation === "conditional")) return true;
+      inside.push(p._id);
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether something that's there all the time (a cloak that's worn, an aura)
+ * changes numbers now. What only waits inside it to be used doesn't count.
+ */
+export function countsNow(char: CharacterData, prop: DCProp): boolean {
+  if (prop.inactive || prop.removed) return false;
+  const inside = [prop._id];
+  for (let i = 0; i < inside.length && i < 200; i++) {
+    for (const p of char.props) {
+      if (p.parentId !== inside[i] || p.removed || p.inactive) continue;
+      if (p.type === "damageMultiplier" || p.type === "proficiency" || (p.type === "effect" && p.operation !== "conditional")) return true;
+      inside.push(p._id);
+    }
+  }
+  return false;
+}
+
 /** Copies of this effect that are on the character now, oldest first. */
 export function activeCopies(char: CharacterData, effect: DCProp): DCProp[] {
   return char.props.filter(

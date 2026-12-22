@@ -51,13 +51,13 @@ function ApplyButtons({ entry, onApply, onHealSelf }: { entry: RollEntry; onAppl
   if (!onApply) return null;
   return (
     <div className="apply-row">
-      <button type="button" className="apply-btn" title="Deal this damage to the selected tokens" onClick={() => onApply(n, "damage", label, entry.damageType)}>
+      <button type="button" className="apply-btn" title="Deal this damage to the selected tokens. What they resist counts by itself." onClick={() => onApply(n, "damage", label, entry.damageType)}>
         Apply to selected
       </button>
-      <button type="button" className="apply-btn" title="Half damage (resistance or a successful save)" onClick={() => onApply(Math.floor(n / 2), "damage", `${label} (half)`, entry.damageType)}>
+      <button type="button" className="apply-btn" title="Half damage, for a successful save. What they resist counts by itself." onClick={() => onApply(Math.floor(n / 2), "damage", `${label} (half)`, entry.damageType)}>
         ½
       </button>
-      <button type="button" className="apply-btn" title="Double damage (vulnerability)" onClick={() => onApply(n * 2, "damage", `${label} (double)`, entry.damageType)}>
+      <button type="button" className="apply-btn" title="Double damage. What they're vulnerable to counts by itself." onClick={() => onApply(n * 2, "damage", `${label} (double)`, entry.damageType)}>
         ×2
       </button>
     </div>

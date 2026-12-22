@@ -27,6 +27,7 @@ import {
   needsActionScope,
   truthyCalc,
 } from "../../engine/scope";
+import { attackKinds } from "../../engine/attacks";
 import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
@@ -491,7 +492,7 @@ export function ActionRow({
               ) : null}
             </div>
             <div className="action-controls">
-              {attack !== undefined ? <RollHints kind="attack" own={attackOwn(prop)} /> : null}
+              {attack !== undefined ? <RollHints kind="attack" attack={attackKinds(store.char!, prop)} own={attackOwn(prop)} /> : null}
               <UsesPips store={store} prop={prop} />
               <button
                 type="button"

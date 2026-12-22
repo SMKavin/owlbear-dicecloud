@@ -6,8 +6,8 @@ import type { Monster } from "../../dm/monster";
 import { MonsterInstance, readInstance, readLegacyLink } from "../../dm/instances";
 import { DEFAULT_DM_SETTINGS, DmSettings, loadDmSettings } from "../../dm/tokens";
 import { dmSet, notifyDm, onDm } from "../../dm/store";
-import { CombatState, FightEffectChip, FightView, combatantForToken, effectChips, fightView, namesOn } from "../../dm/combat";
-import { withoutThose } from "../../engine/situation";
+import { CombatState, FightEffectChip, FightView, combatantForToken, effectChips, fightView, onToken, ownOn } from "../../dm/combat";
+import { type On, situationKey } from "../../engine/situation";
 import { conditionsByToken } from "../../dm/conditions";
 import { EncounterSummary, readEncounters, summarizeEncounters } from "../../dm/encounterModel";
 import { LocationKey, locationKeys } from "../../obr/locationKeys";
@@ -73,26 +73,30 @@ export function useInstance(tokenId: string | undefined): MonsterInstance | unde
 }
 
 export interface OnToken {
-  /** Names of everything that counts for its rolls and AC. */
-  on: string[];
-  /** Those players don't know of. */
+  /** Everything that counts for its rolls and AC. */
+  on: On[];
+  /** What of that players don't know of (see situationKey). */
   secret: string[];
-  /** The turn order's effects on it. */
+  /** Effects on it: the turn order's, and those it keeps itself. */
   effects: FightEffectChip[];
   /** Conditions on it, but not those that are only an effect's picture. */
   conditions: string[];
 }
 
-/** What's on a monster's token now: effects in the turn order (secret ones too) and conditions. */
+const NO_FIGHT: CombatState = { v: 2, id: "", rev: 0, started: false, round: 0, combatants: [], effects: [], createdAt: 0, updatedAt: 0 };
+
+/** What's on a monster's token now: effects (secret ones too), in the turn order or not, and conditions. */
 export function useOnToken(tokenId: string): OnToken {
   const scene = useScene();
   return useMemo(() => {
+    const token = scene.items.find((i) => i.id === tokenId);
+    if (!token) return { on: [], secret: [], effects: [], conditions: [] };
     const conditions = conditionsByToken(scene.items).get(tokenId) ?? [];
     const c = combatantForToken(scene.fight, tokenId);
-    const open = namesOn(scene.fight, c?.id, conditions, false);
-    const on = namesOn(scene.fight, c?.id, conditions, true);
-    const { effects, pictures } = scene.fight && c ? effectChips(scene.fight, c.id, true) : { effects: [], pictures: new Set<string>() };
-    return { on, secret: withoutThose(on, open), effects: effects.filter((e) => !e.source), conditions: conditions.filter((x) => !pictures.has(x)) };
+    const on = onToken(scene.fight, token, conditions, true);
+    const open = new Set(onToken(scene.fight, token, conditions, false).map(situationKey));
+    const { effects, pictures } = effectChips(scene.fight ?? NO_FIGHT, c?.id ?? "", true, ownOn(token));
+    return { on, secret: on.map(situationKey).filter((k) => !open.has(k)), effects, conditions: conditions.filter((x) => !pictures.has(x)) };
   }, [scene.items, scene.fight, tokenId]);
 }
 

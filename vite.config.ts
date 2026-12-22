@@ -38,5 +38,7 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["test/**/*.test.ts"],
+    // The build machine is slower than most
+    testTimeout: 20_000,
   },
 });

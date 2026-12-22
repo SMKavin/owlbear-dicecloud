@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { setTokensVisible } from "../../obr/conditionMarkers";
 import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear } from "../../obr/env";
-import { CombatState, Effect, FightRow, FightView, effectTimeLeft, findCombatant } from "../../dm/combat";
+import { CombatState, Effect, FightRow, FightView, findCombatant } from "../../dm/combat";
 import {
   ChangeResult,
   addNamed,
@@ -18,8 +18,6 @@ import {
   beginCombat,
   changeHp,
   endCombat,
-  endEffect,
-  extendEffect,
   fightersOnMap,
   moveInOrder,
   removeDown,
@@ -28,21 +26,26 @@ import {
   restoreCombat,
   rollInitiative,
   setCombatantInitiative,
-  setEffectTargets,
   setEntryHidden,
-  startEffect,
   stopConcentrating,
   toggleCondition,
   toggleSkip,
 } from "../../dm/fightStore";
 import { encounterToFight, revealEncounter } from "../../dm/encounters";
 import { useApp } from "../context";
-import { Dialog, Empty, InlineInput, Menu, Spinner } from "../components";
+import { Dialog, Empty, InlineInput, Menu, Spinner, TokenPicture } from "../components";
 import { Icon } from "../Icon";
 import { useDmSettings, useEncounters, useFight, useFightLog, useScene, useSelection } from "./hooks";
-import { EffectDialog, NewEffect } from "./EffectDialog";
 import { InstanceSheet } from "./CombatSheet";
-import { AcText, Chips, HpText, TokenPicture, nextUp } from "../TurnOrder";
+import { AcText, Chips, HpText, RowHints, holderOf, nextUp } from "../TurnOrder";
+import { useCreatures } from "../effects/creatures";
+import { EffectInfo } from "../effects/EffectInfo";
+import { EffectWindow } from "../effects/EffectWindow";
+import { Prompts } from "../effects/Prompts";
+import { Todos } from "../effects/Todos";
+import { shortLeft } from "../effects/words";
+import { DAMAGE_TYPES } from "../../dm/monster";
+import { titleOf } from "../../rules";
 import { LastRollCard } from "./TokenPopovers";
 import { ConditionPicker } from "./ConditionPicker";
 import { HEALTH_LABEL } from "../../dm/instances";
@@ -53,14 +56,31 @@ import { openPanel, openSheet } from "../panels";
 import { readLink } from "../../obr/ids";
 import { readJSON } from "../../storage";
 
-/** "-7", "7" → 7 damage; "+5" → 5 healing. */
-export function parseHpInput(text: string): { amount: number; kind: "damage" | "healing" } | undefined {
-  const t = text.trim().replace(/−/g, "-");
-  const m = /^([+-]?)\s*(\d+)$/.exec(t);
+export interface HpInput {
+  amount: number;
+  kind: "damage" | "healing";
+  /** The kind of damage, when it's said. */
+  type?: string;
+  magical?: boolean;
+}
+
+/**
+ * "-7", "7" → 7 damage; "7 fire", "7 fi" → 7 fire damage; "7 slashing
+ * magic" → from a magical attack; "+5" → 5 healing.
+ */
+export function parseHpInput(text: string): HpInput | undefined {
+  const m = /^([+-]?)\s*(\d+)\s*([a-z]*)\s*([a-z]*)$/i.exec(text.trim().replace(/−/g, "-"));
   if (!m) return undefined;
   const amount = Number(m[2]);
   if (!amount) return undefined;
-  return { amount, kind: m[1] === "+" ? "healing" : "damage" };
+  const words = [m[3], m[4]].map((w) => w.toLowerCase()).filter(Boolean);
+  const isMagic = (w: string) => w.length > 1 && "magical".startsWith(w);
+  const typed = words.filter((w) => !isMagic(w));
+  // "f" is force or fire: say a little more
+  const types = typed.map((w) => DAMAGE_TYPES.filter((t) => t.startsWith(w)));
+  if (typed.length > 1 || types.some((t) => t.length !== 1)) return undefined;
+  if (m[1] === "+") return words.length ? undefined : { amount, kind: "healing" };
+  return { amount, kind: "damage", ...(types.length ? { type: types[0][0] } : {}), ...(words.some(isMagic) ? { magical: true } : {}) };
 }
 
 async function focusToken(tokenId: string | undefined) {
@@ -131,20 +151,23 @@ function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | u
   );
 }
 
-function HpCell({ row, onApply }: { row: FightRow; onApply: (amount: number, kind: "damage" | "healing") => void }) {
+function HpCell({ row, onApply }: { row: FightRow; onApply: (change: HpInput) => void }) {
+  const app = useApp();
   const [edit, setEdit] = useState(false);
   if (row.hp === undefined) return null;
   if (edit) {
     return (
       <InlineInput
         className="fr-hp-input"
-        placeholder="-7 / +5"
+        placeholder="7 fire / +5"
         value=""
         label={`Damage or heal ${row.name}`}
         onDone={(text) => {
           setEdit(false);
-          const p = text ? parseHpInput(text) : undefined;
-          if (p) onApply(p.amount, p.kind);
+          if (!text) return;
+          const p = parseHpInput(text);
+          if (p) onApply(p);
+          else app.showToast(`“${text}” isn't damage or healing. Try 7, 7 fire, 7 slashing magic or +5.`, "error");
         }}
       />
     );
@@ -153,7 +176,7 @@ function HpCell({ row, onApply }: { row: FightRow; onApply: (amount: number, kin
     <button
       type="button"
       className="fr-hp-btn"
-      title="Damage (type 7 or -7) or heal (+5)"
+      title="Damage (7, or 7 fire to count what it resists) or heal (+5)"
       onClick={() => setEdit(true)}
     >
       <HpText row={row} />
@@ -169,7 +192,8 @@ function hpPct(row: FightRow): number | undefined {
 interface RowActions {
   run: <T>(fn: () => Promise<ChangeResult<T> | T | undefined>, ok?: string) => Promise<void>;
   openEffect: (opts: { targets?: string[]; source?: string; name?: string }) => void;
-  openEffectInfo: (id: string) => void;
+  /** What an effect does and what can be done about it; `row`: on this one. */
+  openEffectInfo: (id: string, row?: string) => void;
   openConcentration: (row: FightRow) => void;
   /** Out of the turn order, with a way back. */
   remove: (row: FightRow) => void;
@@ -256,7 +280,7 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
             {row.skip ? <span className="tag">skipped</span> : null}
             {row.out ? <span className="tag health down">down</span> : row.health && row.health !== "unhurt" ? <span className={`tag health ${row.health}`}>{HEALTH_LABEL[row.health]}</span> : null}
             <span className="fr-stats">
-              <HpCell row={row} onApply={(amount, kind) => void act.run(() => changeHp(row.id, amount, kind))} />
+              <HpCell row={row} onApply={(h) => void act.run(() => changeHp(row.id, h.amount, h.kind, { type: h.type, magical: h.magical }))} />
               <AcText row={row} />
             </span>
             <Menu label={<Icon name="more" size={16} />} title={`More for ${row.name}: remove, rename, skip…`} align="right">
@@ -318,10 +342,11 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
             </span>
           ) : null}
           <div className="fr-chips-line">
+            <RowHints row={row} />
             <Chips
               row={row}
               onCondition={(c) => void act.run(() => toggleCondition(row.id, c, false), `${row.name} is no longer ${c}.`)}
-              onEffect={(id) => act.openEffectInfo(id)}
+              onEffect={(id) => act.openEffectInfo(id, row.id)}
               onConcentration={() => act.openConcentration(row)}
             />
             <ConditionPicker have={row.conditions} label="+ Condition" className="fr-add" onPick={(c) => void act.run(() => toggleCondition(row.id, c, true))} />
@@ -345,87 +370,6 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
         </div>
       ) : null}
     </li>
-  );
-}
-
-function EffectInfo({ effect, state, selected, onClose, act }: { effect: Effect; state: CombatState; selected: string[]; onClose: () => void; act: RowActions }) {
-  const nameOf = (id?: string) => (id ? findCombatant(state, id)?.name : undefined);
-  const [targets, setTargets] = useState(effect.targets);
-  return (
-    <Dialog
-      title={`${effect.concentration ? "◎ " : ""}${effect.name}`}
-      className="effect-info"
-      onClose={onClose}
-      actions={
-        <>
-          <button
-            type="button"
-            className="danger"
-            onClick={() => {
-              void act.run(() => endEffect(effect.id), `${effect.name} ended.`);
-              onClose();
-            }}
-          >
-            End it
-          </button>
-          <span className="grow" />
-          {effect.turnsLeft !== undefined && effect.turnsLeft > 1 ? (
-            <button type="button" onClick={() => void act.run(() => extendEffect(effect.id, -1))}>
-              −1 round
-            </button>
-          ) : null}
-          <button type="button" onClick={() => void act.run(() => extendEffect(effect.id, 1))}>
-            +1 round
-          </button>
-          {!targets.length ? (
-            <span className="small warn-text">Choose who it's on, or end it.</span>
-          ) : targets.join() !== effect.targets.join() ? (
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                void act.run(() => setEffectTargets(effect.id, targets));
-                onClose();
-              }}
-            >
-              Save targets
-            </button>
-          ) : null}
-        </>
-      }
-    >
-      <p className="small">
-        {effect.source ? (
-          <>
-            From <b>{nameOf(effect.source)}</b>
-            {effect.concentration ? " (concentration)" : ""}.{" "}
-          </>
-        ) : null}
-        {effectTimeLeft(effect).replace(/^./, (c) => c.toUpperCase())}
-        {effect.turnsLeft !== undefined ? `, counted at the ${effect.when} of ${nameOf(effect.on ?? effect.source ?? effect.targets[0]) ?? "its"}'s turns` : ""}.
-        {effect.secret ? " Only you see it." : ""}
-      </p>
-      {effect.note ? <p className="small muted">{effect.note}</p> : null}
-      {effect.conditions.length ? <p className="small">Gives: {effect.conditions.join(", ")}</p> : null}
-      <div className="ed-targets" role="group" aria-label="Who it's on">
-        {state.combatants.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            className={`chip ${targets.includes(c.id) ? "on" : ""}`}
-            aria-pressed={targets.includes(c.id)}
-            onClick={() => setTargets((t) => (t.includes(c.id) ? t.filter((x) => x !== c.id) : [...t, c.id]))}
-          >
-            {c.name}
-          </button>
-        ))}
-        {selected.length ? (
-          <button type="button" className="link-btn small" onClick={() => setTargets([...new Set([...targets, ...selected])])}>
-            + the selected tokens
-          </button>
-        ) : null}
-      </div>
-    </Dialog>
   );
 }
 
@@ -464,7 +408,7 @@ function ConcentrationInfo({ row, effects, onClose, act }: { row: FightRow; effe
     >
       <p className="small">
         {row.name} is concentrating on {row.concentration}.
-        {effects.length ? ` Stopping ends ${effects.map((e) => e.name).join(", ")} on everyone it's on.` : " No effect in the turn order needs it yet."}
+        {effects.length ? ` Stopping ends ${effects.map((e) => titleOf(e.name, e.pick)).join(", ")} on everyone it's on.` : " No effect in the turn order needs it yet."}
         {row.kind === "character" ? " Their sheet drops it too." : ""}
       </p>
     </Dialog>
@@ -641,7 +585,9 @@ export function DmFight({ compact }: { compact?: boolean }) {
     source?: string;
     name?: string;
   }>();
-  const [effectInfo, setEffectInfo] = useState<string>();
+  const [effectInfo, setEffectInfo] = useState<{ id: string; row?: string }>();
+  const creatures = useCreatures();
+  const names = useMemo(() => new Map(view?.rows.map((r) => [r.id, r.name])), [view]);
   const [concRow, setConcRow] = useState<FightRow>();
   const [notices, setNotices] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -668,16 +614,16 @@ export function DmFight({ compact }: { compact?: boolean }) {
       .finally(() => setBusy(false));
   };
 
-  const selectedCombatants = useMemo(() => (state ? state.combatants.filter((c) => c.tokenId && selection.includes(c.tokenId)).map((c) => c.id) : []), [state, selection]);
+  const selected = useMemo(() => creatures.filter((c) => c.token && selection.includes(c.token)).map((c) => c.key), [creatures, selection]);
   const act: RowActions = {
     run,
     openEffect: (o) =>
       setEffectDialog({
-        targets: o.targets ?? (o.source ? [] : selectedCombatants.length || state?.combatants.length !== 1 ? selectedCombatants : [state.combatants[0].id]),
+        targets: o.targets ?? (o.source ? [] : selected),
         source: o.source,
         name: o.name,
       }),
-    openEffectInfo: (id) => setEffectInfo(id),
+    openEffectInfo: (id, row) => setEffectInfo({ id, row }),
     openConcentration: (row) => setConcRow(row),
     remove: (row) =>
       void run(async () => {
@@ -732,10 +678,14 @@ export function DmFight({ compact }: { compact?: boolean }) {
   const waitingFor = view ? view.rows.filter((r) => r.kind === "character" && r.init === undefined) : [];
   const current = view?.rows.find((r) => r.turn);
   const upNext = view?.started ? nextUp(view) : undefined;
-  const info = effectInfo ? state?.effects.find((e) => e.id === effectInfo) : undefined;
+  // What's open may have ended meanwhile
+  const infoRow = effectInfo?.row ? view?.rows.find((r) => r.id === effectInfo.row) : undefined;
+  const chips = infoRow ? infoRow.effects : (view?.rows.flatMap((r) => r.effects) ?? []);
+  const info = effectInfo && (chips.find((e) => e.id === effectInfo.id && !e.source) ?? chips.find((e) => e.id === effectInfo.id));
 
   return (
     <div className={`dm-fight ${compact ? "compact" : ""}`}>
+      <Prompts />
       {!state || !view ? (
         <div className="fight-empty">
           <p className="lead">No fight on this scene.</p>
@@ -830,6 +780,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
               </button>
             </div>
           ) : null}
+          <Todos state={state} names={names} />
           {notices.length ? (
             <div className="fight-notices">
               {notices.map((n, i) => (
@@ -870,17 +821,17 @@ export function DmFight({ compact }: { compact?: boolean }) {
                   const on = e.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean);
                   return (
                     <li key={e.id}>
-                      <button type="button" className="fe-row" onClick={() => setEffectInfo(e.id)}>
+                      <button type="button" className="fe-row" onClick={() => setEffectInfo({ id: e.id })}>
                         <span className="fe-name">
                           {e.concentration ? "◎ " : ""}
-                          {e.name}
+                          {titleOf(e.name, e.pick)}
                           {e.secret ? <span className="tag">secret</span> : null}
                         </span>
                         <span className="fe-who muted small">
-                          {on.length ? `on ${on.join(", ")}` : <span className="warn-text">on nobody: click to choose</span>}
+                          {e.place ? "on a place" : on.length ? `on ${on.join(", ")}` : <span className="warn-text">on nobody: click to choose</span>}
                           {from ? ` · from ${from}` : ""}
                         </span>
-                        <span className="fe-left small">{e.turnsLeft === undefined ? "∞" : `${e.turnsLeft} rd`}</span>
+                        <span className="fe-left small">{e.turnsLeft === undefined ? "∞" : shortLeft(e.turnsLeft)}</span>
                       </button>
                     </li>
                   );
@@ -893,25 +844,18 @@ export function DmFight({ compact }: { compact?: boolean }) {
       )}
       <RollBox />
       <LastRollCard />
-      {effectDialog && !state?.combatants.length ? (
-        <Dialog title="Add an effect" onClose={() => setEffectDialog(undefined)}>
-          <p>Add someone to the turn order first: an effect is on somebody, and counts down with the turns.</p>
-        </Dialog>
-      ) : effectDialog && state ? (
-        <EffectDialog
-          combatants={state.combatants.map((c) => ({
-            ...c,
-            concentration: view?.rows.find((r) => r.id === c.id)?.concentration,
-          }))}
-          targets={effectDialog.targets ?? []}
+      {effectDialog ? (
+        <EffectWindow
+          creatures={creatures}
+          targets={effectDialog.targets}
           source={effectDialog.source}
-          name={effectDialog.name}
-          selectedTargets={selectedCombatants}
-          onAdd={(e: NewEffect) => run(() => startEffect(e), `${e.name} added.`)}
+          start={effectDialog.name ? { name: effectDialog.name } : undefined}
+          section={effectDialog.source ? "spell" : undefined}
+          title={effectDialog.source && !effectDialog.name ? `What does ${names.get(effectDialog.source) ?? "it"} cast?` : undefined}
           onClose={() => setEffectDialog(undefined)}
         />
       ) : null}
-      {info && state ? <EffectInfo effect={info} state={state} selected={selectedCombatants} onClose={() => setEffectInfo(undefined)} act={act} /> : null}
+      {info && state && view ? <EffectInfo chip={info} holder={infoRow ? holderOf(infoRow, state) : {}} fight={state} view={view} onClose={() => setEffectInfo(undefined)} /> : null}
       {concRow && state ? <ConcentrationInfo row={concRow} effects={state.effects.filter((e) => e.concentration && e.source === concRow.id)} onClose={() => setConcRow(undefined)} act={act} /> : null}
     </div>
   );

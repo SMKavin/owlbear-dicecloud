@@ -29,7 +29,7 @@ function fight(...tokens: string[]): CombatState {
   return s;
 }
 const give = (s: CombatState, name: string, on: string, more: Partial<Effect> = {}) =>
-  addEffect(s, { id: name, name, targets: [`c-${on}`], concentration: false, conditions: [], when: "start", round: 1, ...more }, () => undefined);
+  addEffect(s, { id: name, name, targets: [`c-${on}`], concentration: false, conditions: [], when: "start", round: 1, ...more });
 const nothing = () => [];
 
 describe("AC on the map", () => {

@@ -11,6 +11,7 @@
 import OBR from "@owlbear-rodeo/sdk";
 import type { DiceRequest, DiceRoller, RollMeta } from "../engine/dice";
 import type { Advantage, RollCard, Visibility } from "../engine/rollCard";
+import type { Situation } from "../engine/situation";
 import type { RollJob } from "../sheet/rollJobs";
 import type { LocalState } from "../sheet/state";
 import { DICE_ERROR_CHANNEL, DICE_RESULT_CHANNEL, type Faces, dealFaces, readDiceError, readDiceResult } from "./dicePlus";
@@ -23,8 +24,8 @@ export interface RollTicket {
   /** Advantage the player asked for, or 0. */
   chosen: Advantage;
   visibility: Visibility;
-  /** What was on the character in the fight. */
-  situation: string[];
+  /** What was on the character. */
+  situation: Situation;
   /** The character is the player's own: its sheet changes with the roll. */
   editable: boolean;
   /** Someone else's character: its state as the page had it. */

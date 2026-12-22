@@ -6,10 +6,11 @@
  */
 import { propTitle } from "../dicecloud/normalize";
 import type { ActionExecutor, SpellCastOptions } from "../engine/executor";
-import { abilityOf } from "../engine/executor";
+import { abilityOf, skillWords } from "../engine/executor";
 import { rollAbilityCheck, rollDeathSave, rollFormula, rollHitDie, rollInitiative, rollSkill } from "../engine/checks";
 import { ordinal } from "../engine/format";
 import type { Advantage } from "../engine/rollCard";
+import type { AttackKind } from "../rules";
 import { ACTION_TYPE_LABELS, propFromVariable, spellSlotLevel } from "./model";
 import type { CharacterStore } from "./store";
 
@@ -26,15 +27,37 @@ export type RollJob =
   | { kind: "deathSave" }
   /** The Constitution save damage asks for while concentrating. */
   | { kind: "concentration"; dc: number; name: string }
+  /** A save (or a check) against an effect on the character. */
+  | { kind: "against"; ability: string; check?: boolean; dc?: number; name: string; adv?: 1 | -1 }
   | { kind: "formula"; formula: string }
+  /** Added to a roll made a moment ago (Guidance's 1d4, Hex's damage), or a spell's dice the sheet doesn't have. */
+  | { kind: "extra"; title: string; subtitle?: string; parts: ExtraPart[] }
   | { kind: "rest"; rest: "shortRest" | "longRest" };
+
+export interface ExtraPart {
+  /** "1d6", "-1d4", "8d6 + 3". */
+  dice?: string;
+  label?: string;
+  as: "damage" | "healing" | "roll";
+  /** The kind of damage. */
+  type?: string;
+  crit?: boolean;
+  /** The d20 roll it's added to. */
+  to?: { total: number; natural?: number; kind: "attack" | "check" | "save"; dc?: number };
+  /** Another d20 for that roll, keeping the better (1) or the worse (-1). */
+  adv?: 1 | -1;
+  /** The save against the damage. */
+  save?: { dc?: number; ability: string; half?: boolean };
+  /** A spell attack before its dice: a critical hit doubles them. */
+  attack?: { bonus: number; by: AttackKind[] };
+}
 
 /** A roll worked out for a character, ready to be made. */
 export interface PlannedRoll {
   title: string;
   subtitle?: string;
   /** A plain check or save, which the GM's browser can roll in secret instead. */
-  blind?: { kind: "check" | "save"; bonus: number; own: Advantage; ability?: string; autoFail?: boolean };
+  blind?: { kind: "check" | "save"; bonus: number; own: Advantage; ability?: string; skill?: string; autoFail?: boolean };
   /** `chosen`: the advantage the player asked for, or 0. */
   run(exec: ActionExecutor, chosen: Advantage): Promise<void>;
   /** What it changes on the sheet besides the changes the roll itself worked out. */
@@ -66,7 +89,7 @@ export function planRoll(store: CharacterStore, job: RollJob): PlannedRoll | und
       const save = skill.skillType === "save";
       return {
         title: save ? propTitle(skill) : `${propTitle(skill)} check`,
-        blind: { kind: save ? "save" : "check", bonus: Number(skill.value) || 0, own: sign(skill.advantage), ability: abilityOf(skill), autoFail: Number(skill.fail) > 0 },
+        blind: { kind: save ? "save" : "check", bonus: Number(skill.value) || 0, own: sign(skill.advantage), ability: abilityOf(skill), skill: save ? undefined : skillWords(skill.variableName), autoFail: Number(skill.fail) > 0 },
         run: async (exec, chosen) => void (await rollSkill(exec, skill, chosen)),
       };
     }
@@ -107,8 +130,12 @@ export function planRoll(store: CharacterStore, job: RollJob): PlannedRoll | und
       return planDeathSave(store);
     case "concentration":
       return planConcentration(store, job.dc, job.name);
+    case "against":
+      return planAgainst(store, job);
     case "formula":
       return { title: job.formula, subtitle: "Custom roll", run: async (exec) => void (await rollFormula(exec, job.formula)) };
+    case "extra":
+      return { title: job.title, subtitle: job.subtitle, run: (exec) => runExtra(exec, job.title, job.parts) };
     case "rest": {
       const long = job.rest === "longRest";
       return {
@@ -189,7 +216,7 @@ function planConcentration(store: CharacterStore, dc: number, name: string): Pla
     title: `Concentration (${name})`,
     subtitle: `DC ${dc} Constitution save`,
     run: async (exec, chosen) => {
-      if (save) await rollSkill(exec, save, chosen);
+      if (save) await rollSkill(exec, save, chosen, "concentration");
       else if (con) await rollAbilityCheck(exec, con, chosen);
       else await rollFormula(exec, "1d20", "Constitution save");
       const entry = exec.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
@@ -203,4 +230,91 @@ function planConcentration(store: CharacterStore, dc: number, name: string): Pla
       if (kept !== undefined) store.resolveConcentrationCheck(kept);
     },
   };
+}
+
+/** Twice the dice, once what's added: a critical hit's. */
+export const doubled = (dice: string) => dice.replace(/(\d+)d/g, (_m, n: string) => `${Number(n) * 2}d`);
+
+async function runExtra(exec: ActionExecutor, title: string, parts: readonly ExtraPart[]) {
+  const words = { attack: "To hit", check: "Check", save: "Save" } as const;
+  /** The attack whose damage is being rolled: what's on the character adds to it (Hex's 1d6). */
+  let hit: { by: AttackKind[]; from: number; crit: boolean } | undefined;
+  const more = async () => {
+    if (hit) await exec.addToDamage(title, hit.by, hit.from, hit.crit);
+    hit = undefined;
+  };
+  for (const given of parts) {
+    let part = given;
+    if (part.attack) {
+      await more();
+      const r = await exec.rollD20({ label: "Spell attack", bonus: part.attack.bonus, kind: "attack", attack: part.attack.by });
+      exec.attacked = true;
+      const [crit, fumble] = [r.natural === 20, r.natural === 1];
+      exec.entries.push({ kind: "attack", label: crit ? "Critical Hit!" : fumble ? "Critical Miss!" : "To Hit", breakdown: r.breakdown, total: r.total, natural: r.natural, advantage: r.advantage, crit, fumble });
+      exec.explainD20(r);
+      if (crit) part = { ...part, crit, dice: part.dice && doubled(part.dice) };
+      hit = { by: part.attack!.by, from: exec.entries.length, crit };
+    } else if (hit?.crit && part.as === "damage") part = { ...part, crit: true, dice: part.dice && doubled(part.dice) };
+    const at = exec.entries.length;
+    const { to } = part;
+    await rollFormula(exec, part.adv ? "1d20" : to ? `${to.total} ${part.dice?.startsWith("-") ? `- ${part.dice.slice(1)}` : `+ ${part.dice}`}` : (part.dice ?? "0"), part.label);
+    const entry = exec.entries.slice(at).find((e) => e.kind === "roll");
+    if (!entry || typeof entry.total !== "number") continue;
+    if (part.adv && to?.natural !== undefined) {
+      const d20 = entry.total;
+      const kept = part.adv > 0 ? Math.max(to.natural, d20) : Math.min(to.natural, d20);
+      entry.breakdown = `1d20 [${d20}]${kept === to.natural ? `: the ${to.natural} stays` : ` instead of the ${to.natural}`}`;
+      entry.total = to.total - to.natural + kept;
+      entry.natural = kept;
+      entry.crit = kept === 20;
+      entry.fumble = kept === 1;
+    }
+    if (to) {
+      entry.kind = to.kind;
+      entry.label = `${words[to.kind]} now`;
+      if (to.dc !== undefined) {
+        entry.dc = to.dc;
+        entry.success = entry.total >= to.dc;
+      }
+      continue;
+    }
+    entry.kind = part.as;
+    entry.label = part.label;
+    entry.damageType = part.type;
+    entry.crit = part.crit;
+    if (part.save) {
+      entry.dc = part.save.dc;
+      entry.stat = part.save.ability.replace(/^./, (c) => c.toUpperCase());
+      entry.saveNote = part.save.half ? "half on a success" : "none on a success";
+    }
+  }
+  await more();
+}
+
+function planAgainst(store: CharacterStore, job: Extract<RollJob, { kind: "against" }>): PlannedRoll {
+  const sheet = store.sheet!;
+  const word = job.ability.replace(/^./, (c) => c.toUpperCase());
+  const save = job.check ? undefined : sheet.saves.find((p) => p.variableName === `${job.ability}Save` || p.ability === job.ability);
+  const ability = sheet.abilities.find((p) => p.variableName === job.ability);
+  return {
+    title: job.name,
+    subtitle: `${job.dc !== undefined ? `DC ${job.dc} ` : ""}${word} ${job.check ? "check" : "save"}`,
+    run: async (exec, chosen) => {
+      const adv = chosen || job.adv || 0;
+      if (save) await rollSkill(exec, save, adv);
+      else if (ability) await rollAbilityCheck(exec, ability, adv);
+      else await rollFormula(exec, "1d20", `${word} ${job.check ? "check" : "save"}`);
+      const entry = exec.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
+      if (!entry || typeof entry.total !== "number" || job.dc === undefined) return;
+      entry.dc = job.dc;
+      entry.success = entry.total >= job.dc && !exec.entries.some((x) => x.kind === "error" && /\bfails?\b/.test(x.text ?? ""));
+      exec.entries.push({ kind: entry.success ? "info" : "error", text: entry.success ? `Shakes off ${job.name}` : `${job.name} goes on` });
+    },
+  };
+}
+
+/** What a save or a check came to; `ok` is undefined when nobody knows the DC. */
+export function resultOf(card: { entries: readonly { kind: string; total?: number | string; success?: boolean }[] } | undefined): { total: number; ok?: boolean } | undefined {
+  const entry = card?.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
+  return entry && typeof entry.total === "number" ? { total: entry.total, ok: entry.success } : undefined;
 }

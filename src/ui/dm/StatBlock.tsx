@@ -2,7 +2,9 @@
  * A monster's stat block. With roll handlers (the combat sheet) every bonus,
  * attack and damage figure is a button that rolls it.
  */
-import type { MouseEvent } from "react";
+import { type MouseEvent, useMemo } from "react";
+import { type ActionUse, usesOf } from "../../dm/actionEffects";
+import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import {
   ABILITIES,
@@ -35,6 +37,8 @@ export interface StatBlockRolls {
   attack: (action: MonsterAction, attack: Attack, e: MouseEvent) => void;
   damage: (action: MonsterAction, damage: Damage[], e: MouseEvent) => void;
   saveAction: (action: MonsterAction, e: MouseEvent) => void;
+  /** Use it on somebody: their saves, its damage, and what it leaves on them. */
+  use?: (action: MonsterAction, use: ActionUse) => void;
 }
 
 export interface StatBlockUses {
@@ -62,8 +66,10 @@ function firstSentence(text: string): string {
   return m ? m[1] : text.length > 220 ? text.slice(0, 220) + "…" : text;
 }
 
-export function ActionEntry({ action, rolls, uses, brief }: { action: MonsterAction; rolls?: StatBlockRolls; uses?: StatBlockUses; brief?: boolean }) {
+export function ActionEntry({ action, by, rolls, uses, brief }: { action: MonsterAction; by: string; rolls?: StatBlockRolls; uses?: StatBlockUses; brief?: boolean }) {
   const found = !action.attacks?.length ? textRolls(action.desc) : undefined;
+  const canUse = !!rolls?.use;
+  const onThem = useMemo(() => (canUse ? usesOf(action, by) : []), [action, by, canUse]);
   const label = usesLabel(action);
   const limit = action.uses?.perDay ?? (action.uses?.recharge || action.uses?.rest ? 1 : 0);
   const spent = uses?.spent[action.name] ?? 0;
@@ -88,10 +94,11 @@ export function ActionEntry({ action, rolls, uses, brief }: { action: MonsterAct
           </span>
         ) : null}
       </div>
-      {rolls && (action.attacks?.length || found?.dc || found?.damage.length) ? (
+      {rolls && (action.attacks?.length || found?.dc || found?.damage.length || onThem.length) ? (
         <div className="sb-rolls">
           {action.attacks?.map((atk, i) => (
             <span key={i} className="sb-roll-group">
+              {atk.label ? <span className="sb-how muted small">{atk.label}</span> : null}
               {atk.toHit !== undefined ? (
                 <button type="button" className="roll-chip" title="Attack and damage (shift: advantage, ctrl: disadvantage)" onClick={(e) => rolls.attack(action, atk, e)}>
                   <span className="roll-chip-value">{signed(atk.toHit)}</span>
@@ -116,6 +123,17 @@ export function ActionEntry({ action, rolls, uses, brief }: { action: MonsterAct
               {damageText(found.damage)}
             </button>
           ) : null}
+          {onThem.map((u, i) => (
+            <button
+              key={i}
+              type="button"
+              className="roll-chip use"
+              title={u.damageOnly ? "Choose who it's on, roll their saves, and take it off their hit points" : "Choose who it's on: their saves are rolled, and whoever fails has it"}
+              onClick={() => rolls.use!(action, u)}
+            >
+              <Icon name="sparkle" size={12} /> {u.label}…
+            </button>
+          ))}
         </div>
       ) : null}
       {action.desc ? (
@@ -259,7 +277,7 @@ export function StatBlock({
               {key === "legendaryActions" && m.legendaryCount ? <span className="muted small"> ({m.legendaryCount} a round)</span> : null}
             </h3>
             {list.map((a, i) => (
-              <ActionEntry key={`${a.name}-${i}`} action={a} rolls={rolls} uses={uses} brief={brief} />
+              <ActionEntry key={`${a.name}-${i}`} action={a} by={m.name} rolls={rolls} uses={uses} brief={brief} />
             ))}
           </section>
         );

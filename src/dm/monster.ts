@@ -3,6 +3,8 @@
  * numbers worked out from them, and checking a monster that comes from JSON.
  */
 
+import { type Defenses, type Situation, type Taken, damageTaken } from "../engine/situation";
+
 export type Ability = "str" | "dex" | "con" | "int" | "wis" | "cha";
 export const ABILITIES: Ability[] = ["str", "dex", "con", "int", "wis", "cha"];
 export const ABILITY_NAMES: Record<Ability, string> = {
@@ -106,6 +108,8 @@ export interface Attack {
   range?: number;
   longRange?: number;
   spell?: boolean;
+  /** When there are several ways to do it: "melee", "two hands", "half its hit points or fewer". */
+  label?: string;
   damage: Damage[];
 }
 
@@ -344,29 +348,22 @@ export function defenseText(list: string[] | undefined, note: string | undefined
   return (list ?? []).join(", ");
 }
 
+type OwnDefenses = Pick<Monster, "resistances" | "immunities" | "vulnerabilities" | "resistanceNote" | "immunityNote">;
+
+/** What a monster resists by itself, as the effects engine takes it: "slashing*" is only from nonmagical attacks. */
+export function monsterDefenses(m: OwnDefenses | undefined): Defenses {
+  const listed = (types: readonly string[] | undefined, note: string | undefined) =>
+    (types ?? []).map((t) => (/^(bludgeoning|piercing|slashing)$/.test(t) && /nonmagical|non-magical/i.test(note ?? "") ? `${t}*` : t));
+  return { resist: listed(m?.resistances, m?.resistanceNote), immune: listed(m?.immunities, m?.immunityNote), weak: m?.vulnerabilities ?? [] };
+}
+
 /**
- * Damage dealt after resistance, vulnerability and immunity. Resistance to
- * bludgeoning, piercing and slashing "from nonmagical attacks" only applies
- * when the attack isn't magical.
+ * Damage after a monster's resistances, immunities and vulnerabilities, its
+ * own and what's on it (Stoneskin). `magical`: the attack counts as magical,
+ * which gets past "from nonmagical attacks".
  */
-export function adjustDamage(
-  m: Pick<Monster, "resistances" | "immunities" | "vulnerabilities" | "resistanceNote" | "immunityNote">,
-  amount: number,
-  type: string | undefined,
-  magical = false,
-): { amount: number; reason?: "immune" | "resistant" | "vulnerable" } {
-  if (!type || amount <= 0) return { amount: Math.max(0, amount) };
-  const t = type.toLowerCase();
-  const physical = t === "bludgeoning" || t === "piercing" || t === "slashing";
-  const applies = (list: string[] | undefined, note: string | undefined) =>
-    !!list?.includes(t) && !(physical && magical && /nonmagical|non-magical/i.test(note ?? ""));
-  if (applies(m.immunities, m.immunityNote)) return { amount: 0, reason: "immune" };
-  const resistant = applies(m.resistances, m.resistanceNote);
-  const vulnerable = !!m.vulnerabilities?.includes(t);
-  if (resistant && vulnerable) return { amount };
-  if (resistant) return { amount: Math.floor(amount / 2), reason: "resistant" };
-  if (vulnerable) return { amount: amount * 2, reason: "vulnerable" };
-  return { amount };
+export function adjustDamage(m: OwnDefenses | undefined, amount: number, type: string | undefined, magical = false, on: Situation = []): Taken {
+  return damageTaken(amount, type, on, monsterDefenses(m), magical);
 }
 
 /** Whether a "from nonmagical attacks" note makes it worth asking if the attack was magical. */
@@ -618,6 +615,7 @@ export function checkMonster(raw: unknown, label = "The monster"): MonsterCheck 
             if (n !== undefined) attack[k] = n;
           }
           if (y.spell === true) attack.spell = true;
+          if (typeof y.label === "string" && y.label.trim()) attack.label = y.label.trim().slice(0, 60);
           if (attack.toHit !== undefined || damage.length) attacks.push(attack);
         });
         if (attacks.length) entry.attacks = attacks;

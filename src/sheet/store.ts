@@ -4,14 +4,17 @@
  * locally and, when logged in with edit rights, back to DiceCloud.
  */
 import { DiceCloudError, fetchCreature } from "../dicecloud/api";
-import { activeCopies } from "../dicecloud/effects";
+import { activeCopies, changesTheSheet, countsNow } from "../dicecloud/effects";
 import { type DocRef, getLive } from "../dicecloud/live";
 import type { LibrarySearch } from "../dicecloud/library";
 import { descendants, normalizeCharacter, propTitle } from "../dicecloud/normalize";
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
 import type { StateChange } from "../engine/executor";
 import type { PropView } from "../engine/scope";
-import { changesNumbers, situationKey } from "../engine/situation";
+import { type Defenses, type On, type Situation, cannot, maxHpWith, situationKey } from "../engine/situation";
+import { type Ending, type Fx, type TurnMod, condsOf, endsWith, findDef, fxOf, heldBy, leavesMore, onlyOffers, paramsOf, sameEffect, titleOf } from "../rules";
+import type { SheetNote } from "../obr/inbox";
+import type { TokenEdit } from "../obr/vitals";
 import { background } from "../obr/tab";
 import {
   Account,
@@ -25,6 +28,8 @@ import {
   writeJSON,
 } from "../storage";
 import { Sheet, buildSheet } from "./model";
+import { abilityModifiers, acParts, classLevels, defensesOf, saveBonuses, spellNumbers } from "./numbers";
+import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, putOn, rollGift, turnsByItself } from "./ownEffects";
 import {
   LocalState,
   concentrationDC,
@@ -38,6 +43,9 @@ import {
   serverQuantity,
   serverUsesUsed,
 } from "./state";
+
+/** How many changes made on tokens a sheet remembers (see editFromToken). */
+const TOKEN_EDITS = 24;
 
 export type LiveStatus = "off" | "connecting" | "live" | "unavailable";
 
@@ -57,16 +65,72 @@ export interface StoreStatus {
 
 export interface Vitals {
   hp?: number;
+  /** With what's on the character counted in (Aid), and without. */
   maxHp?: number;
+  ownMax?: number;
   tempHp?: number;
+  /** When hit points last went down without it being hurt. */
+  quiet?: number;
+  /** What it concentrates on, and when that last changed. */
+  conc?: string;
+  concAt?: number;
   ac?: number;
+  /** What the AC starts from, and whether that's armor (for Mage Armor). */
+  acFrom?: number;
+  armored?: boolean;
   init?: number;
   initAdv?: number;
   dex?: number;
   has?: string[];
+  /** Effects the sheet keeps itself, for the turn order and the GM. */
+  fx?: OwnEffect[];
+  /** What the character resists by itself. */
+  def?: Defenses;
+  /** The six saving throws and ability modifiers, so the GM can roll for it. */
+  saves?: number[];
+  mods?: number[];
+  /** Its spells' save DC and modifier, and its level, for spells the GM puts on others for it. */
+  dc?: number;
+  cast?: number;
+  lvl?: number;
+  /** Levels by class ("cleric"). */
+  cls?: Record<string, number>;
+}
+
+/** An effect of the turn order on the character, as far as its hit points go. */
+export interface FightGift {
+  id: string;
+  title: string;
+  fx: Fx;
+  /** Temporary hit points it gives, rolled. */
+  temp?: number;
+  /** The GM's browser gave them already: this player wasn't here. */
+  done?: boolean;
+}
+
+/** What an effect gave as it started. */
+export interface Gift {
+  effect: string;
+  /** Temporary hit points: rolled, and whether they were more than it had. */
+  temp?: { total: number; text: string; kept: boolean };
+  heals?: number;
 }
 
 type Listener = () => void;
+
+const ignoredKey = (characterId: string) => `ignored.${characterId}`;
+
+/** Effects and conditions the player doesn't want counted for this character. */
+export function ignoredFor(characterId: string): string[] {
+  return readJSON<string[]>(ignoredKey(characterId), []);
+}
+
+export function setIgnored(characterId: string, on: On, ignored: boolean) {
+  const key = situationKey(on);
+  const list = ignoredFor(characterId).filter((k) => k !== key);
+  if (ignored) list.push(key);
+  writeJSON(ignoredKey(characterId), list.length ? list.slice(-20) : undefined);
+}
 
 /** How long an applied effect counts as active while DiceCloud sends it back. */
 const APPLY_WAIT_MS = 15_000;
@@ -88,12 +152,14 @@ export class CharacterStore {
   /** Properties DiceCloud just saved, and when, until its live update brings them */
   private settling = new Map<string, number>();
   private version = 0;
-  private cached?: { version: number; view: PropView; sheet?: Sheet };
+  private cached?: { version: number; view: PropView; sheet?: Sheet; has?: string[] };
   private pending = new Map<string, number>();
   private stopLive?: () => void;
   private stopStorage?: () => void;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
+  /** What the fight and the token have on the character, as whoever shows the sheet found it. */
+  private outside: Situation = [];
 
   constructor(
     public readonly id: string,
@@ -307,9 +373,22 @@ export class CharacterStore {
   // Local state
   // -------------------------------------------------------------------------
 
+  /**
+   * The sheet and the background page each have a store for the character. A
+   * change starts from what's saved: the other's may be a moment old, and
+   * its message about it still on the way.
+   */
+  private fresh() {
+    if (!this.editable) return;
+    const stored = readJSON<Partial<LocalState>>(`state.${this.id}`, {});
+    if (stored.updatedAt === undefined || stored.updatedAt === this.state.updatedAt) return;
+    this.state = { ...emptyState(), ...stored };
+    this.cached = undefined;
+  }
+
   private saveState() {
     this.cached = undefined;
-    this.state = { ...this.state, updatedAt: Date.now() };
+    this.state = { ...this.state, updatedAt: Math.max(Date.now(), (this.state.updatedAt || 0) + 1) };
     if (this.editable) writeJSON(`state.${this.id}`, this.state);
     this.bump();
   }
@@ -369,6 +448,7 @@ export class CharacterStore {
    * like DiceCloud's own form, raise its base value to the new amount.
    */
   setTempHitPoints(value: number, save = true) {
+    if (save) this.fresh();
     const temp = this.sheet?.tempHp;
     if (!temp || !this.char || !this.editable) return;
     const prop = this.prop(temp._id);
@@ -574,6 +654,7 @@ export class CharacterStore {
   apply(changes: StateChange[]): string[] {
     const needsDiceCloud: string[] = [];
     if (!this.char || !this.editable || !changes.length) return needsDiceCloud;
+    this.fresh();
     for (const change of changes) {
       switch (change.kind) {
         case "attribute":
@@ -610,13 +691,14 @@ export class CharacterStore {
         case "event":
           this.rest(change.eventName, false);
           break;
-        case "concentration":
-          this.state = {
-            ...this.state,
-            concentration: { name: change.name, propId: change.propId, since: Date.now() },
-            concentrationChecks: [],
-          };
+        case "concentration": {
+          this.concentrateOn(change.name, change.propId);
+          // The same spell cast again starts over
+          const again = this.effects.filter((e) => e.conc && !e.by && sameEffect(heldBy(e.name), change.name));
+          if (again.length) this.settle({ list: this.effects.filter((e) => !again.includes(e)), ended: again }, false);
+          this.setConcentration(change.name, change.propId);
           break;
+        }
       }
     }
     this.saveState();
@@ -626,6 +708,7 @@ export class CharacterStore {
   /** Damage (positive), restore (negative) or set an attribute. */
   changeAttribute(propId: string, operation: "increment" | "set", value: number, title?: string, save = true) {
     if (!this.char || !this.editable) return;
+    if (save) this.fresh();
     const prop = this.prop(propId);
     if (!prop) return;
     const result = computeAttributeDamage(prop, operation, value);
@@ -645,46 +728,457 @@ export class CharacterStore {
   /** Damage (positive) or heal (negative) through the health bars, temp HP first. */
   changeHealth(amount: number, save = true) {
     if (!this.char || !this.editable || !amount) return;
-    const parts = distributeHealth(this.char, this.view, amount);
+    if (save) this.fresh();
+    this.capHp();
+    const total = amount;
+    amount = this.throughExtra(amount);
+    const parts = amount ? distributeHealth(this.char, this.view, amount) : [];
     for (const part of parts) {
       this.changeAttribute(part.propId, "increment", part.increment, amount > 0 ? "Damage" : "Healing", false);
       // later parts must see this part's result
       this.cached = undefined;
     }
-    if (amount < 0 && this.state.deathSaves.successes + this.state.deathSaves.failures > 0) {
+    if (total < 0 && this.state.deathSaves.successes + this.state.deathSaves.failures > 0) {
       this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
     }
-    if (amount > 0) this.tookDamage(amount);
+    if (total > 0) this.tookDamage(total);
     if (save) this.saveState();
+  }
+
+  // -------------------------------------------------------------------------
+  // Hit points with what's on the character
+  // -------------------------------------------------------------------------
+
+  /**
+   * Hit points with Aid's 5 more or Harm's fewer counted in. The sheet's own
+   * maximum stays as it is in DiceCloud: what's above it is kept here, and is
+   * the first to go.
+   */
+  hitPoints(): { value: number; max: number; ownMax: number; extra: number; because: string[] } | undefined {
+    const hp = this.sheet?.hp;
+    if (!hp) return undefined;
+    const ownMax = Number(hp.total) || 0;
+    const { value: max, because } = maxHpWith(this.counted(), ownMax);
+    const extra = Math.max(0, Math.min(this.state.extraHp ?? 0, max - ownMax));
+    return { value: Math.min(Number(hp.value) || 0, max) + extra, max, ownMax, extra, because };
+  }
+
+  /** What's above a lowered maximum is lost (Harm, exhaustion), and what was above it once Aid ends. That isn't being hurt. */
+  private capHp(): boolean {
+    const now = this.hitPoints();
+    const hp = this.sheet?.hp;
+    if (!now || !hp) return false;
+    const room = Math.max(0, now.max - now.ownMax);
+    const spare = (this.state.extraHp ?? 0) > room;
+    const over = (Number(hp.value) || 0) > now.max;
+    if (spare) this.setExtraHp(room);
+    if (over) this.changeAttribute(hp._id, "set", now.max, "Hit points", false);
+    if (spare || over) this.lostQuietly();
+    return spare || over;
+  }
+
+  /** Hit points went down, and nobody was hurt. */
+  private lostQuietly() {
+    this.state = { ...this.state, quiet: Math.max(Date.now(), (this.state.quiet ?? 0) + 1) };
+  }
+
+  private setExtraHp(extra: number) {
+    this.state = { ...this.state, extraHp: extra > 0 ? extra : undefined };
+    this.cached = undefined;
+  }
+
+  /**
+   * Of damage (positive) or healing (negative), the part for the sheet's own
+   * health bars; the rest comes from, or goes to, what's above its maximum.
+   */
+  private throughExtra(amount: number): number {
+    const now = this.hitPoints();
+    if (!now) return amount;
+    if (amount > 0) {
+      if (!now.extra) return amount;
+      const temp = Number(this.sheet?.tempHp?.value) || 0;
+      const fromExtra = Math.min(now.extra, Math.max(0, amount - temp));
+      this.setExtraHp(now.extra - fromExtra);
+      return amount - fromExtra;
+    }
+    const heal = Math.min(-amount, Math.max(0, now.max - now.value));
+    const own = Math.max(0, Math.min(now.ownMax, now.max) - (now.value - now.extra));
+    const toOwn = Math.min(heal, own);
+    if (heal > toOwn) this.setExtraHp(now.extra + heal - toOwn);
+    return toOwn ? -toOwn : 0;
+  }
+
+  // -------------------------------------------------------------------------
+  // Effects
+  // -------------------------------------------------------------------------
+
+  get effects(): readonly OwnEffect[] {
+    return this.state.effects ?? [];
+  }
+
+  /** What the fight and the token have on it now (only for hit points: the sheet's numbers and rolls are told by whoever makes them). */
+  setOutside(on: Situation) {
+    if (JSON.stringify(on) === JSON.stringify(this.outside)) return;
+    this.outside = on;
+    this.bump();
+  }
+
+  /** Everything that counts for the character: its own effects that aren't in DiceCloud's numbers or switched off, and what's outside. */
+  counted(): On[] {
+    return [...countingOf(this.effects, [...this.ownEffects(), ...ignoredFor(this.id)]), ...this.outside];
+  }
+
+  /** Whether a DiceCloud buff changes numbers when it's applied, rather than only saying something. */
+  countsAsEffect(propId: string): boolean {
+    const prop = this.char?.byId.get(propId);
+    return !!prop && changesTheSheet(this.char!, prop);
+  }
+
+  /**
+   * Put effects on the character. One that needs its concentration takes the
+   * place of what it was concentrating on. Temporary hit points and what
+   * raises the maximum come with them.
+   */
+  addEffects(effects: Omit<OwnEffect, "id" | "at">[] | OwnEffect[]): { added: OwnEffect[]; gifts: Gift[] } {
+    if (!this.editable || !effects.length) return { added: [], gifts: [] };
+    this.fresh();
+    const added: OwnEffect[] = [];
+    const gifts: Gift[] = [];
+    const now = Date.now();
+    for (const e of effects) {
+      let effect: OwnEffect = { ...e, id: ("id" in e && e.id) || newEffectId(), at: ("at" in e && e.at) || now };
+      if (effect.conc && !effect.by) this.concentrateOn(heldBy(effect.name));
+      this.state = { ...this.state, effects: putOn(this.effects, effect) };
+      this.cached = undefined;
+      const { gift, temp } = this.takeGift(effect);
+      if (gift) gifts.push(gift);
+      if (temp) {
+        effect = { ...effect, temp };
+        this.state = { ...this.state, effects: this.effects.map((x) => (x.id === effect.id ? effect : x)) };
+      }
+      added.push(effect);
+    }
+    this.capHp();
+    this.loseFocus();
+    this.saveState();
+    return { added, gifts };
+  }
+
+  /** What an effect gives as it starts: temporary hit points, and hit points for a raised maximum. */
+  private takeGift(effect: OwnEffect): { gift?: Gift; temp?: number } {
+    if (effect.mine || effect.place) return {};
+    const def = findDef(effect.name)?.def;
+    const fx = effect.own ?? (def ? fxOf(def, paramsOf(def, effect)) : undefined);
+    if (!fx) return {};
+    // Handed over by the turn order, which gave it already
+    const taken = this.state.taken?.effects[effect.id];
+    if (taken !== undefined) return { temp: taken || undefined };
+    const gift: Gift = { effect: titleOf(effect.name, effect.pick) };
+    if (fx.temp !== undefined) {
+      const { total, text } = rollGift(fx.temp);
+      const had = Number(this.sheet?.tempHp?.value) || 0;
+      const kept = total > had;
+      if (kept) this.setTempHitPoints(total, false);
+      gift.temp = { total, text, kept };
+    }
+    if (fx.heals) {
+      this.healBy(fx.heals);
+      gift.heals = fx.heals;
+    }
+    this.cached = undefined;
+    return { gift: gift.temp || gift.heals ? gift : undefined, temp: gift.temp?.kept ? gift.temp.total : undefined };
+  }
+
+  /** Healing that isn't rolled on the sheet, with no more said about it. */
+  private healBy(amount: number) {
+    const own = this.throughExtra(-amount);
+    if (own) for (const part of distributeHealth(this.char!, this.view, own)) this.changeAttribute(part.propId, "increment", part.increment, "Healing", false);
+    this.cached = undefined;
+  }
+
+  /**
+   * Take effects off, and what came with them. What follows on one (Haste's
+   * lethargy) comes, unless it was a mistake (`undone`). `used`: a smite
+   * that hit; the burning it leaves still needs the concentration.
+   */
+  endEffects(ids: readonly string[], why?: "undone" | "used"): OwnEffect[] {
+    if (!this.editable) return [];
+    this.fresh();
+    const ended = this.effects.filter((e) => ids.includes(e.id));
+    if (!ended.length) return [];
+    const holding = why === "used" && ended.some((e) => leavesMore(e.name));
+    const { concentration, concentrationChecks } = this.state;
+    this.settle({ list: this.effects.filter((e) => !ids.includes(e.id)), ended }, why !== "undone");
+    if (holding) this.state = { ...this.state, concentration, concentrationChecks };
+    this.saveState();
+    return ended;
+  }
+
+  /** Effects of its own that end because of what the character did: it attacked, it cast a spell. */
+  endedBy(what: readonly Ending[]): OwnEffect[] {
+    return this.effects.filter((e) => !e.mine && what.some((w) => endsWith(e, w)));
+  }
+
+  /** Change one: its rounds, its choice. */
+  changeEffect(id: string, change: Partial<OwnEffect>) {
+    this.fresh();
+    if (!this.editable || !this.effects.some((e) => e.id === id)) return;
+    this.state = { ...this.state, effects: this.effects.map((e) => (e.id === id ? { ...e, ...change, id } : e)) };
+    this.cached = undefined;
+    this.capHp();
+    this.saveState();
+  }
+
+  /**
+   * The character's turn started or ended: what it gets by itself then
+   * (Heroism's temporary hit points, regeneration), and its own effects that
+   * count on it have a round less. `turn` is the same for the same turn, so
+   * nothing happens twice; `fight`: what the turn order's effects give.
+   */
+  takeTurn(when: "start" | "end", turn: string, fight: readonly { id: string; title: string; turn: TurnMod }[] = []): { ended: OwnEffect[]; gifts: Gift[] } {
+    this.fresh();
+    const key = `${turn}:${when}`;
+    if (!this.editable || !this.sheet || this.state.turnsTaken?.includes(key)) return { ended: [], gifts: [] };
+    const gifts: Gift[] = [];
+    for (const g of fight) {
+      const gift = this.turnGift(g.title, g.turn);
+      if (!gift) continue;
+      gifts.push(gift);
+      if (gift.temp?.kept && this.state.taken) this.state = { ...this.state, taken: { ...this.state.taken, effects: { ...this.state.taken.effects, [g.id]: gift.temp.total } } };
+    }
+    for (const e of this.effects) {
+      if (e.mine || e.place) continue;
+      for (const t of turnsByItself(e, when)) {
+        const gift = this.turnGift(titleOf(e.name, e.pick), t);
+        if (!gift) continue;
+        gifts.push(gift);
+        if (gift.temp?.kept) this.state = { ...this.state, effects: this.effects.map((x) => (x.id === e.id ? { ...x, temp: gift.temp!.total } : x)) };
+      }
+    }
+    const changed = countDown(this.effects, when, turn);
+    const counted = JSON.stringify(changed.list) !== JSON.stringify(this.effects);
+    if (!gifts.length && !counted) return { ended: [], gifts };
+    if (counted) this.settle(changed);
+    this.state = { ...this.state, turnsTaken: [...(this.state.turnsTaken ?? []), key].slice(-8) };
+    this.saveState();
+    return { ended: changed.ended, gifts };
+  }
+
+  private turnGift(effect: string, turn: TurnMod): Gift | undefined {
+    const gift: Gift = { effect };
+    this.cached = undefined;
+    if (turn.heal !== undefined && !cannot(this.counted(), "heal").length) {
+      const hp = this.hitPoints();
+      const heals = hp ? Math.min(rollGift(turn.heal).total, hp.max - hp.value) : 0;
+      if (heals > 0) {
+        this.healBy(heals);
+        gift.heals = heals;
+      }
+    }
+    if (turn.temp !== undefined) {
+      const { total, text } = rollGift(turn.temp);
+      const kept = total > (Number(this.sheet?.tempHp?.value) || 0);
+      if (kept) {
+        this.setTempHitPoints(total, false);
+        gift.temp = { total, text, kept };
+      }
+    }
+    return gift.temp || gift.heals ? gift : undefined;
+  }
+
+  /**
+   * What the turn order and the token have on the character now, as the
+   * background page of its player's browser sees it. Hit points that come
+   * with an effect are taken once, and go when it ends. `fight`: its id;
+   * undefined when there's none here (the character may be in one on another
+   * scene). `over`: that fight has ended.
+   */
+  follow(on: Situation, given: readonly FightGift[], fight?: string, over = false): Gift[] {
+    if (!this.editable || !this.sheet) return [];
+    this.fresh();
+    this.outside = on;
+    this.cached = undefined;
+    if (!fight) {
+      this.bump();
+      return [];
+    }
+    const before = this.state;
+    const gifts: Gift[] = [];
+    const known = before.taken?.fight === fight ? before.taken.effects : {};
+    const now = new Set(given.map((g) => g.id));
+    const taken: Record<string, number> = {};
+    for (const [id, temp] of Object.entries(known)) {
+      if (now.has(id)) taken[id] = temp;
+      // Handed over to the sheet as the fight ended: it goes on here
+      else if (this.effects.some((e) => e.id === id)) {
+        if (temp) this.state = { ...this.state, effects: this.effects.map((e) => (e.id === id ? { ...e, temp } : e)) };
+      } else if (temp) this.loseTemp(temp);
+    }
+    for (const g of given) {
+      if (taken[g.id] !== undefined) continue;
+      taken[g.id] = 0;
+      if (g.done) continue;
+      const gift: Gift = { effect: g.title };
+      if (g.fx.heals) {
+        this.healBy(g.fx.heals);
+        gift.heals = g.fx.heals;
+      }
+      if (g.temp && g.temp > (Number(this.sheet?.tempHp?.value) || 0)) {
+        this.setTempHitPoints(g.temp, false);
+        taken[g.id] = g.temp;
+        gift.temp = { total: g.temp, text: String(g.temp), kept: true };
+        this.cached = undefined;
+      }
+      if (gift.heals || gift.temp) gifts.push(gift);
+    }
+    const next = !over && Object.keys(taken).length ? { fight, effects: taken } : undefined;
+    if (JSON.stringify(next) !== JSON.stringify(before.taken)) this.state = { ...this.state, taken: next };
+    this.capHp();
+    this.loseFocus();
+    if (this.state !== before) this.saveState();
+    else this.bump();
+    return gifts;
+  }
+
+  /** Do what the GM's browser asked of the sheet (obr/inbox.ts), each thing once. Returns what to tell the player. */
+  takeNotes(notes: readonly SheetNote[]): string[] {
+    if (!this.editable || !this.sheet) return [];
+    this.fresh();
+    const said: string[] = [];
+    for (const n of notes) {
+      if (this.state.notes?.includes(n.id)) continue;
+      if (n.add?.length) {
+        const { added, gifts } = this.addEffects(n.add);
+        // What the turn order hands over was known already
+        for (const e of added) if (this.state.taken?.effects[e.id] === undefined && !n.say) said.push(`${this.sheet.name}: ${titleOf(e.name, e.pick)}${e.by ? ` from ${e.by.name}` : ""}.`);
+        for (const g of gifts) if (g.temp?.kept) said.push(`${g.temp.total} temporary hit points (${g.effect}).`);
+      }
+      if (n.end?.length) this.endEffects(n.end);
+      if (n.set) {
+        const { id, ...change } = n.set;
+        this.changeEffect(id, Object.fromEntries(Object.entries(change).map(([k, v]) => [k, v ?? undefined])));
+      }
+      let say = n.say;
+      if (n.conc) {
+        const { name, was } = n.conc;
+        const conc = this.state.concentration;
+        if (name) this.concentrateOn(name);
+        else if (conc && (!was || sameEffect(conc.name, was))) this.dropConcentration();
+        // It had moved on to something else by then
+        else say = undefined;
+      }
+      if (say) said.push(say);
+      this.state = { ...this.state, notes: [...(this.state.notes ?? []), n.id].slice(-40) };
+      this.saveState();
+    }
+    return said;
+  }
+
+  /** Effects ended: their temporary hit points go, a spell that ran out isn't concentrated on, and what follows comes. */
+  private settle({ list, ended }: Changed, followUps = true) {
+    this.state = { ...this.state, effects: list.length ? list : undefined };
+    this.cached = undefined;
+    for (const e of ended) {
+      if (e.temp) this.loseTemp(e.temp);
+      const conc = this.state.concentration;
+      if (e.conc && !e.by && conc && sameEffect(conc.name, heldBy(e.name)) && !this.effects.some((x) => x.conc && !x.by && sameEffect(heldBy(x.name), conc.name))) {
+        this.setConcentration(undefined);
+      }
+      const def = findDef(e.name)?.def;
+      const next = followUps && def?.after && !e.mine ? findDef(def.after)?.def : undefined;
+      if (next) {
+        const p = paramsOf(next);
+        const rounds = typeof next.rounds === "function" ? next.rounds(p) : next.rounds;
+        const more = next.name === "Exhaustion" ? this.effects.find((x) => sameEffect(x.name, "Exhaustion")) : undefined;
+        const pick = next.name === "Exhaustion" ? String(Math.min(6, (Number(more?.pick) || 0) + 1)) : undefined;
+        this.state = { ...this.state, effects: putOn(this.effects, { id: newEffectId(), name: next.name, pick, left: rounds, when: next.when, at: Date.now() }) };
+      }
+    }
+    this.cached = undefined;
+    // A maximum that's lower again
+    this.capHp();
+  }
+
+  /** What gave temporary hit points ended: they go, if no more than it gave are left. */
+  private loseTemp(gave: number) {
+    this.cached = undefined;
+    const temp = Number(this.sheet?.tempHp?.value) || 0;
+    if (!temp || temp > gave) return;
+    this.setTempHitPoints(0, false);
+    this.lostQuietly();
+  }
+
+  private setConcentration(name: string | undefined, propId?: string) {
+    const now = Math.max(Date.now(), (this.state.concAt ?? 0) + 1);
+    this.state = { ...this.state, concentration: name ? { name, propId, since: now } : undefined, concentrationChecks: [], concAt: now };
+  }
+
+  /** Concentrate on this from now on: effects that needed the concentration it had end. */
+  private concentrateOn(name: string, propId?: string) {
+    const was = this.state.concentration;
+    const stale = this.effects.filter((e) => e.conc && !e.by && !sameEffect(heldBy(e.name), name));
+    if (!was || !sameEffect(was.name, name)) this.setConcentration(name, propId);
+    if (stale.length) this.settle({ list: this.effects.filter((e) => !stale.includes(e)), ended: stale });
+  }
+
+  /** Nobody concentrates while they're incapacitated. */
+  private loseFocus() {
+    if (this.state.concentration && cannot(this.counted(), "concentrate").length) this.dropConcentration();
+  }
+
+  /** Damage ends some effects (Sleep), and the ones whose temporary hit points are gone (Armor of Agathys). */
+  private woundEffects() {
+    this.cached = undefined;
+    const bare = !(Number(this.sheet?.tempHp?.value) || 0);
+    const ended = this.effects.filter((e) => !e.mine && (endsWith(e, "hurt") || (bare && !!e.temp && endsWith(e, "temp"))));
+    if (ended.length) this.settle({ list: this.effects.filter((e) => !ended.includes(e)), ended });
+    // A sleeping poison: awake, and still poisoned
+    const awake = this.effects.map((e) => {
+      const def = findDef(e.name)?.def;
+      const conds = e.conds ?? (def ? condsOf(def, paramsOf(def, e)) : []);
+      return def?.wakes && conds.includes("unconscious") ? { ...e, conds: conds.filter((c) => c !== "unconscious") } : e;
+    });
+    if (awake.some((e, i) => e !== this.effects[i])) this.state = { ...this.state, effects: awake };
   }
 
   /** Damage while concentrating calls for a Constitution save; dropping to 0 HP ends it. */
   private tookDamage(damage: number) {
-    if (!this.state.concentration || damage <= 0) return;
+    if (damage <= 0) return;
+    this.woundEffects();
+    if (!this.state.concentration) return;
     this.cached = undefined;
-    const hp = this.sheet?.hp;
-    if (hp && (Number(hp.value) || 0) <= 0) {
-      this.state = { ...this.state, concentration: undefined, concentrationChecks: [] };
+    const hp = this.hitPoints();
+    if (hp && hp.value <= 0) {
+      this.dropConcentration();
       return;
     }
     const checks = [...(this.state.concentrationChecks ?? []), { dc: concentrationDC(damage), damage, at: Date.now() }];
     this.state = { ...this.state, concentrationChecks: checks.slice(-5) };
   }
 
-  /** Stop concentrating (the spell ends, or the save failed). */
-  endConcentration() {
-    if (!this.editable || !this.state.concentration) return;
-    this.state = { ...this.state, concentration: undefined, concentrationChecks: [] };
+  /** Stop concentrating (the spell ends, or the save failed), and what needed it. Returns the effects that ended. */
+  endConcentration(): OwnEffect[] {
+    this.fresh();
+    if (!this.editable || !this.state.concentration) return [];
+    const ended = this.dropConcentration();
     this.saveState();
+    return ended;
+  }
+
+  private dropConcentration(): OwnEffect[] {
+    this.setConcentration(undefined);
+    const ended = this.effects.filter((e) => e.conc && !e.by);
+    if (ended.length) this.settle({ list: this.effects.filter((e) => !ended.includes(e)), ended });
+    return ended;
   }
 
   /** Record the result of the oldest pending concentration save. */
   resolveConcentrationCheck(kept: boolean) {
     if (!this.editable) return;
+    this.fresh();
     const [, ...rest] = this.state.concentrationChecks ?? [];
-    this.state = kept
-      ? { ...this.state, concentrationChecks: rest }
-      : { ...this.state, concentration: undefined, concentrationChecks: [] };
+    if (kept) this.state = { ...this.state, concentrationChecks: rest };
+    else this.dropConcentration();
     this.saveState();
   }
 
@@ -746,6 +1240,7 @@ export class CharacterStore {
   /** Short rest, long rest, or a custom event: reset everything tied to it. */
   rest(eventName: string, save = true) {
     if (!this.char || !this.editable) return;
+    if (save) this.fresh();
     const char = this.char;
     const matches = (reset: string | undefined) =>
       eventName === "longRest" ? reset === "longRest" || reset === "shortRest" : reset === eventName;
@@ -771,6 +1266,16 @@ export class CharacterStore {
       this.setAttrDamage(prop, total - value);
     }
     if (eventName === "longRest") this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
+    if (eventName === "shortRest" || eventName === "longRest") {
+      const changed = afterRest(this.effects, eventName);
+      if (this.effects.length) this.settle(changed, false);
+      if (eventName === "longRest") {
+        if (this.state.concentration) this.setConcentration(undefined);
+        const hp = this.hitPoints();
+        if (hp) this.setExtraHp(Math.max(0, hp.max - hp.ownMax));
+        this.capHp();
+      }
+    }
 
     if (this.canWrite) {
       if (eventName === "shortRest" || eventName === "longRest") {
@@ -939,44 +1444,120 @@ export class CharacterStore {
 
   /** Throw away everything tracked in Owlbear and show DiceCloud's values. */
   clearLocalChanges() {
-    this.state = { ...emptyState(), deathSaves: this.state.deathSaves };
+    this.fresh();
+    // What DiceCloud doesn't have isn't one of its values
+    this.state = { ...this.state, attrDamage: {}, attrTotal: {}, usesUsed: {}, itemQty: {} };
     this.status = { ...this.status, syncError: undefined };
     this.saveState();
   }
 
-  /** Effects on the character in DiceCloud itself: its buffs, and its switches that are on ("Raging"). */
+  /**
+   * Effects DiceCloud itself has on the character and in its numbers: its
+   * buffs, its switches that are on ("Raging"), and what's always there (a
+   * Cloak of Protection that's worn, a paladin's own aura). Those that only
+   * describe something don't count as there.
+   */
   ownEffects(): string[] {
     const sheet = this.sheet;
-    if (!sheet) return [];
+    if (!sheet || !this.char) return [];
+    if (this.cached?.version === this.version && this.cached.has) return this.cached.has;
     const on = sheet.toggles.filter((t) => t.enabled || (!t.disabled && t.condition?.value));
-    return [...sheet.buffs, ...on].map((p) => propTitle(p));
+    const always = this.char.props.filter((p) => {
+      if (p.type !== "feature" && !(p.type === "item" && p.equipped)) return false;
+      // (A shield in hand isn't the spell, and the Rage feature isn't a rage)
+      const def = findDef(propTitle(p))?.def;
+      return !!def && def.kind === p.type && (p.type === "item" || def.rounds === undefined) && !onlyOffers(def) && countsNow(this.char!, p);
+    });
+    const has = [...[...sheet.buffs, ...on].filter((p) => changesTheSheet(this.char!, p)), ...always].map((p) => propTitle(p));
+    if (this.cached?.version === this.version) this.cached.has = has;
+    return has;
   }
 
   vitals(): Vitals {
     const sheet = this.sheet;
     if (!sheet) return {};
-    const dex = Number(sheet.abilities.find((a) => a.variableName === "dexterity")?.modifier);
-    const has = [...new Set(this.ownEffects().filter(changesNumbers).map(situationKey))].sort();
+    const { dex, base, armored } = acParts(this.char, sheet);
+    const has = [...new Set(this.ownEffects().map(situationKey))].sort();
+    const hp = this.hitPoints();
+    const def = defensesOf(this.char);
+    // Switched off by the player: the GM's browser doesn't count them either
+    const off = new Set(ignoredFor(this.id));
+    const fx = this.effects.filter((e) => !off.has(situationKey(e)));
+    const spells = spellNumbers(sheet);
     return {
-      hp: sheet.hp ? Number(sheet.hp.value) || 0 : undefined,
-      maxHp: sheet.hp ? Number(sheet.hp.total) || 0 : undefined,
+      hp: hp?.value,
+      maxHp: hp?.max,
+      ownMax: hp && hp.ownMax !== hp.max ? hp.ownMax : undefined,
       tempHp: sheet.tempHp ? Number(sheet.tempHp.value) || 0 : undefined,
+      quiet: this.state.quiet,
+      conc: this.state.concentration?.name,
+      concAt: this.state.concAt ?? this.state.concentration?.since,
       ac: sheet.ac,
+      acFrom: base !== sheet.ac ? base : undefined,
+      armored: armored || undefined,
       init: sheet.initiative?.bonus,
       initAdv: sheet.initiative?.advantage || undefined,
-      dex: Number.isFinite(dex) ? dex : undefined,
+      dex,
       has: has.length ? has : undefined,
+      fx: fx.length ? fx.map(({ turn: _turn, temp: _temp, ...e }) => e) : undefined,
+      def: def.resist?.length || def.immune?.length || def.weak?.length ? def : undefined,
+      saves: saveBonuses(sheet),
+      mods: abilityModifiers(sheet),
+      dc: spells.dc,
+      cast: spells.cast,
+      lvl: Number(sheet.level) || undefined,
+      cls: classLevels(sheet),
     };
   }
 
-  /** Set HP and temp HP to absolute values (used when a token's HP is edited). */
-  setVitals(v: { hp?: number; tempHp?: number }) {
+  /**
+   * Somebody changed hit points on the character's token (obr/vitals.ts). By
+   * how much is what counts, as the sheet may have changed too since. Each
+   * tab of this browser sees the same changes in the same order; `after`: how
+   * many of them since the sheet's note this one has dealt with. Returns how
+   * many that makes, and whether this one was new to the sheet.
+   */
+  editFromToken(edit: TokenEdit, after = 0): { n: number; did: boolean } {
+    this.fresh();
+    const sheet = this.sheet;
+    if (!sheet || !this.editable) return { n: after, did: false };
+    const { token, at, now } = edit;
+    const all = this.state.tokenEdits ?? [];
+    const since = all.filter((e) => e.token === token && e.at === at);
+    const known = since.find((e) => e.n > after && e.hp === now.hp && e.temp === now.tempHp);
+    if (known) return { n: known.n, did: false };
+    const last = since[since.length - 1];
+    const was = last ? { hp: last.hp, tempHp: last.temp } : edit.was;
+    const by = (is: number | undefined, then: number | undefined) => (is === undefined || then === undefined ? 0 : is - then);
+    const hp = by(now.hp, was.hp);
+    const temp = by(now.tempHp, was.tempHp);
+    const n = last?.n ?? 0;
+    if (!hp && !temp) return { n: Math.max(n, after), did: false };
+    this.state = { ...this.state, tokenEdits: [...all.slice(-(TOKEN_EDITS - 1)), { token, at, n: n + 1, hp: now.hp, temp: now.tempHp }] };
+    this.saveState();
+    // The GM's browser took it down with its maximum, while this one was away: that isn't being hurt
+    const lowered = !last && now.maxHp !== undefined && edit.was.maxHp !== undefined && now.maxHp < edit.was.maxHp && now.hp === now.maxHp;
+    this.setVitals({ hp: hp ? Math.max(0, (this.hitPoints()?.value ?? 0) + hp) : undefined, tempHp: temp ? Math.max(0, (Number(sheet.tempHp?.value) || 0) + temp) : undefined, maxHp: now.maxHp }, lowered);
+    return { n: n + 1, did: true };
+  }
+
+  /**
+   * Set HP and temp HP to absolute values (used when a token's HP is edited).
+   * `maxHp`: the maximum the token shows, which may be ahead of the effects
+   * known here. `lowered`: it went down with the maximum, which isn't damage.
+   */
+  setVitals(v: { hp?: number; tempHp?: number; maxHp?: number }, lowered = false) {
+    this.fresh();
     const sheet = this.sheet;
     if (!sheet || !this.editable) return;
     let damage = 0;
-    if (v.hp !== undefined && sheet.hp && v.hp !== Number(sheet.hp.value)) {
-      damage += Math.max(0, (Number(sheet.hp.value) || 0) - v.hp);
-      this.changeAttribute(sheet.hp._id, "set", v.hp, "Hit points", false);
+    const now = this.hitPoints();
+    if (v.hp !== undefined && sheet.hp && now && v.hp !== now.value) {
+      const own = Math.min(v.hp, now.ownMax);
+      if (!lowered) damage += Math.max(0, now.value - v.hp);
+      if (own !== Number(sheet.hp.value)) this.changeAttribute(sheet.hp._id, "set", own, "Hit points", false);
+      const room = Math.max(now.max, v.maxHp ?? 0) - now.ownMax;
+      this.setExtraHp(Math.max(0, Math.min(v.hp - own, room)));
     }
     if (v.tempHp !== undefined && sheet.tempHp && v.tempHp !== Number(sheet.tempHp.value)) {
       damage += Math.max(0, (Number(sheet.tempHp.value) || 0) - v.tempHp);

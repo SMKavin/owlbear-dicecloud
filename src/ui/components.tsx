@@ -244,6 +244,16 @@ export function Avatar({ src, name, color, size = 40 }: { src?: string; name: st
   );
 }
 
+/** A token's picture in a list; without one, the first letter of its name. */
+export function TokenPicture({ src, name, size = 34 }: { src?: string; name: string; size?: number }) {
+  if (src) return <img className="fr-pic" src={src} alt="" width={size} height={size} draggable={false} />;
+  return (
+    <span className="fr-pic fr-pic-empty" style={{ width: size, height: size }} aria-hidden>
+      {name.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
 export function ProficiencyDot({ value }: { value?: number }) {
   const v = Number(value) || 0;
   const cls = v >= 2 ? "expert" : v >= 1 ? "prof" : v > 0 ? "half" : "none";

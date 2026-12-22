@@ -1,4 +1,7 @@
 /** Reverse-domain style IDs used for broadcast channels and metadata. */
+import type { Defenses } from "../engine/situation";
+import type { OwnEffect } from "../sheet/ownEffects";
+
 export const PLUGIN_ID = "com.dicecloud-sheets";
 
 export const pluginId = (path: string) => `${PLUGIN_ID}/${path}`;
@@ -32,6 +35,10 @@ export const ENCOUNTERS_KEY = pluginId("encounters");
 export const ENCOUNTER_KEY = pluginId("encounter");
 /** On a token: conditions this extension keeps (Condition Markers keeps its own as markers). */
 export const CONDITIONS_KEY = pluginId("conditions");
+/** On a character's token: what its player's browser should do on the sheet (see inbox.ts). */
+export const INBOX_KEY = pluginId("inbox");
+/** Broadcast: one browser asking another for something about effects (see ask.ts). */
+export const ASK_CHANNEL = pluginId("ask");
 /** Broadcast: the GM asking for a player's session state, and the player's answers. */
 export const STATE_CHANNEL = pluginId("state");
 /** Broadcast: frames of this extension in other players' browsers (e.g. "a fight started"). */
@@ -50,19 +57,40 @@ export interface TokenLink {
 
 export interface TokenVitals {
   hp?: number;
+  /** With what's on the character (Aid's 5 more); `ownMax`: without. */
   maxHp?: number;
+  ownMax?: number;
   tempHp?: number;
+  /** When hit points last went down without the character being hurt: an effect that gave them ended. */
+  quiet?: number;
   ac?: number;
-  /** The spell the character is concentrating on, from their sheet, and since when. */
+  /** The spell the character is concentrating on, from their sheet, and when that last changed. */
   conc?: string;
   concAt?: number;
   /** Initiative bonus and advantage (1, -1), so the GM can roll it for them. */
   init?: number;
   initAdv?: number;
-  /** Dexterity modifier, for Mage Armor. */
+  /** Dexterity modifier, for Mage Armor; what the AC starts from (armor, or 10 and Dexterity), and whether it's armor. */
   dex?: number;
+  acFrom?: number;
+  armored?: boolean;
   /** Effects the sheet's numbers include already (DiceCloud's own Haste), so the turn order doesn't add them again. */
   has?: string[];
+  /** Effects the character's sheet keeps itself. */
+  fx?: OwnEffect[];
+  /** What the character resists by itself. */
+  def?: Defenses;
+  /** Its six saving throws and ability modifiers, so the GM can roll for it. */
+  saves?: number[];
+  mods?: number[];
+  /** Its spells' save DC and modifier, and its level, for spells the GM puts on others for it. */
+  dc?: number;
+  cast?: number;
+  lvl?: number;
+  /** Levels by class ("cleric"). */
+  cls?: Record<string, number>;
+  /** False: Stat Bubbles' numbers weren't written along with it (see obr/vitals.ts). */
+  synced?: false;
   updatedAt: number;
 }
 

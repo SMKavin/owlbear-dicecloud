@@ -3,33 +3,29 @@
  * turn it is, pictures, conditions and effects. Monsters show how hurt they
  * look, never their numbers; ones the GM hasn't revealed aren't listed.
  */
-import type { MouseEvent, ReactNode } from "react";
+import { type MouseEvent, type ReactNode, useMemo, useState } from "react";
 import { useApp } from "./context";
 import { useFight } from "./dm/hooks";
 import { useScene } from "./sceneStore";
 import { readLink } from "../obr/ids";
 import { HEALTH_LABEL } from "../dm/instances";
-import type { FightEffectChip, FightRow, FightView } from "../dm/combat";
+import type { CombatState, FightRow, FightView } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
-import { Empty } from "./components";
-
-export function TokenPicture({ src, name, size = 34 }: { src?: string; name: string; size?: number }) {
-  if (src) return <img className="fr-pic" src={src} alt="" width={size} height={size} draggable={false} />;
-  return (
-    <span className="fr-pic fr-pic-empty" style={{ width: size, height: size }} aria-hidden>
-      {name.slice(0, 1).toUpperCase()}
-    </span>
-  );
-}
-
-/** An effect in a sentence: "Bless (from Ann): 3 rounds left. Adds 1d4…" */
-export function effectTitle(e: FightEffectChip): string {
-  return `${e.name}${e.from ? ` (from ${e.from})` : ""}${e.left !== undefined ? `: ${e.left} round${e.left === 1 ? "" : "s"} left` : ""}.${e.note ? ` ${e.note}` : ""}${e.secret ? " Only you see it." : ""}`;
-}
+import { heldBy, sameEffect } from "../rules";
+import { Empty, TokenPicture } from "./components";
+import { EffectChip } from "./effects/Chip";
+import type { Holder } from "./effects/change";
+import { useCreatures } from "./effects/creatures";
+import { EffectInfo } from "./effects/EffectInfo";
+import { EffectWindow } from "./effects/EffectWindow";
+import { Todos } from "./effects/Todos";
 
 export function Chips({ row, onCondition, onEffect, onConcentration }: { row: FightRow; onCondition?: (c: string) => void; onEffect?: (id: string) => void; onConcentration?: () => void }) {
-  const effects = row.effects.filter((e) => !e.source);
-  if (!row.conditions.length && !effects.length && !row.concentration) return null;
+  const { effects } = row;
+  // What it concentrates on is said once: with its effect, if there is one
+  const listed = !!row.concentration && effects.some((e) => e.mine && e.concentration && sameEffect(heldBy(e.on.name), row.concentration!));
+  const concentration = listed ? undefined : row.concentration;
+  if (!row.conditions.length && !effects.length && !concentration) return null;
   return (
     <span className="fr-chips">
       {row.conditions.map((c) =>
@@ -43,36 +39,40 @@ export function Chips({ row, onCondition, onEffect, onConcentration }: { row: Fi
           </span>
         ),
       )}
-      {effects.map((e) => {
-        const label = (
-          <>
-            {e.name}
-            {e.left !== undefined ? <span className="fr-left"> {e.left}</span> : null}
-          </>
-        );
-        const title = effectTitle(e);
-        return onEffect ? (
-          <button key={e.id} type="button" className={`chip effect small ${e.secret ? "secret" : ""}`} title={title} onClick={() => onEffect(e.id)}>
-            {label}
-          </button>
-        ) : (
-          <span key={e.id} className="chip effect small" title={title}>
-            {label}
-          </span>
-        );
-      })}
-      {row.concentration ? (
+      {effects.map((e) => (
+        <EffectChip key={e.id} chip={e} onClick={onEffect && (() => onEffect(e.id))} />
+      ))}
+      {concentration ? (
         onConcentration ? (
-          <button type="button" className="chip concentration small" title={`Concentrating on ${row.concentration}. Click for options.`} onClick={onConcentration}>
-            ◎ {row.concentration}
+          <button type="button" className="chip concentration small" title={`Concentrating on ${concentration}. Click for options.`} onClick={onConcentration}>
+            ◎ {concentration}
           </button>
         ) : (
-          <span className="chip concentration small" title={`Concentrating on ${row.concentration}`}>
-            ◎ {row.concentration}
+          <span className="chip concentration small" title={`Concentrating on ${concentration}`}>
+            ◎ {concentration}
           </span>
         )
       ) : null}
     </span>
+  );
+}
+
+/** What everyone at the table should know about someone, before its chips: it can't act, attacks against it have advantage. */
+export function RowHints({ row }: { row: FightRow }) {
+  const { against, cantAct } = row;
+  return (
+    <>
+      {cantAct ? (
+        <span className="chip small cant" title={`${cantAct}: can't take actions`}>
+          can't act
+        </span>
+      ) : null}
+      {against ? (
+        <span className={`chip small against ${against.adv < 0 ? "dis" : against.adv ? "adv" : ""}`} title={against.why}>
+          {against.label} against it
+        </span>
+      ) : null}
+    </>
   );
 }
 
@@ -101,7 +101,7 @@ export function AcText({ row }: { row: FightRow }) {
   );
 }
 
-function PlayerRow({ row, me }: { row: FightRow; me?: string }) {
+function PlayerRow({ row, me, onEffect, onAdd, children }: { row: FightRow; me?: string; onEffect: (id: string) => void; onAdd?: () => void; children?: ReactNode }) {
   const mine = !!me && row.owner === me;
   return (
     <li className={`fr ${row.turn ? "turn" : ""} ${row.health === "down" ? "out" : ""} ${mine ? "mine" : ""}`} aria-current={row.turn ? "step" : undefined}>
@@ -119,10 +119,24 @@ function PlayerRow({ row, me }: { row: FightRow; me?: string }) {
             <AcText row={row} />
           </span>
         </span>
-        <Chips row={row} />
+        <span className="fr-chips-line">
+          <RowHints row={row} />
+          <Chips row={row} onEffect={onEffect} />
+          {onAdd ? (
+            <button type="button" className="fr-add" onClick={onAdd} title={`Put an effect on ${row.name}: a spell, a potion, a condition…`}>
+              + Effect
+            </button>
+          ) : null}
+        </span>
+        {children}
       </span>
     </li>
   );
+}
+
+/** Someone in the turn order, for what's done about an effect on them. */
+export function holderOf(row: FightRow, state: CombatState | undefined): Holder {
+  return { combatant: row.id, token: row.tokenId, character: state?.combatants.find((c) => c.id === row.id)?.characterId, name: row.name, monster: row.kind === "monster", owner: row.owner };
 }
 
 /** Who acts after the current turn, among those this viewer sees. */
@@ -161,11 +175,17 @@ export function FightHeadline({ view, me, mineTokens }: { view: FightView; me?: 
 /** Players' turn order. */
 export function PlayerFight() {
   const { player } = useApp();
-  const { view, ready, loaded } = useFight();
+  const { state, view, ready, loaded } = useFight();
+  const creatures = useCreatures();
+  const [info, setInfo] = useState<{ row: string; effect: string }>();
+  const [adding, setAdding] = useState<string>();
+  const names = useMemo(() => new Map(view?.rows.map((r) => [r.id, r.name])), [view]);
   if (loaded && !ready) return <Empty>Open a scene to see its fight.</Empty>;
-  if (!view) return <Empty>No fight right now. When the GM starts one, the turn order shows up here, for everyone.</Empty>;
+  if (!view || !state) return <Empty>No fight right now. When the GM starts one, the turn order shows up here, for everyone.</Empty>;
   const next = view.started ? nextUp(view) : undefined;
   const mineNext = !!next && next.owner === player.id && !next.turn;
+  const row = info && view.rows.find((r) => r.id === info.row);
+  const effect = row?.effects.find((e) => e.id === info!.effect);
   return (
     <div className="player-fight">
       <div className="pf-head">
@@ -176,13 +196,20 @@ export function PlayerFight() {
       </div>
       {view.rows.length ? (
         <ol className="fr-list">
-          {view.rows.map((r) => (
-            <PlayerRow key={r.id} row={r} me={player.id} />
-          ))}
+          {view.rows.map((r) => {
+            const mine = !!player.id && r.owner === player.id;
+            return (
+              <PlayerRow key={r.id} row={r} me={player.id} onEffect={(id) => setInfo({ row: r.id, effect: id })} onAdd={mine ? () => setAdding(r.id) : undefined}>
+                {mine ? <Todos state={state} only={r.id} names={names} /> : null}
+              </PlayerRow>
+            );
+          })}
         </ol>
       ) : (
         <Empty>Nobody's in the turn order yet.</Empty>
       )}
+      {row && effect ? <EffectInfo chip={effect} holder={holderOf(row, state)} fight={state} view={view} onClose={() => setInfo(undefined)} /> : null}
+      {adding ? <EffectWindow creatures={creatures} targets={[adding]} onClose={() => setAdding(undefined)} /> : null}
     </div>
   );
 }

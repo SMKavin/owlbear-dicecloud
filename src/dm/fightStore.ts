@@ -12,39 +12,59 @@
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, inOwlbear, whenReady } from "../obr/env";
 import { FIGHT_CHANNEL, FIGHT_KEY, INIT_ROLL_KEY, IN_FIGHT_KEY, pluginId, readLink, readVitals } from "../obr/ids";
+import { type SheetNote, leaveNote, newNoteId } from "../obr/inbox";
 import { publishCard } from "../obr/rollLog";
 import { RandomDice } from "../engine/dice";
 import { d20Result } from "../engine/executor";
-import { type D20Mods, combineAdvantage, d20Mods, describeMods, noMods, withoutThose } from "../engine/situation";
+import { type D20Mods, type Situation, acWith, attacksAgainst, cannot, combineAdvantage, d20Mods, damageTaken, describeMods, noMods, situationKey } from "../engine/situation";
 import { jsonBytes, newCardId, type Advantage, type RollCard, type RollEntry } from "../engine/rollCard";
+import { ABILITIES, type Ability, type Ending, type Fx, againFor, endsWith, findDef, fxOf, heldBy, leavesMore, paramsOf, sameEffect, titleOf } from "../rules";
+import { list as each } from "../rules/build";
+import { type OwnEffect, countDown, putOn, rollGift } from "../sheet/ownEffects";
 import {
   Combatant,
   CombatState,
   ConditionChange,
   Effect,
+  type NewEffect,
+  Todo,
   TurnEvents,
+  acPartsOf,
   addCombatants,
   addEffect,
   characterConcentration,
   combatantForToken,
   concentrationEffects,
+  doneWith,
+  dueFrom,
+  effectFrom,
   emptyCombat,
   endEffects,
+  endedBy,
   findCombatant,
   giveTurn,
   isCombat,
   moveCombatant,
-  namesOn,
   nextTurn,
+  onToken,
+  onlyCondition,
+  ownOn,
+  picturesOf,
   placeCombatant,
   previousTurn,
   readCombat,
   removeCombatant,
   retargetEffect,
+  saveAgainst,
   setInitiative,
   startCombat,
+  staysDown,
+  withTheirs,
 } from "./combat";
+import { type Pool, give, onTurn as turnGift, takeBack } from "./fightHp";
 import { MonsterInstance, damage as damageMonster, heal as healMonster, initiativeOf, readInstance } from "./instances";
+import { ABILITY_NAMES, type Ability as ShortAbility, type Monster, abilityMod, saveBonus } from "./monster";
+import { cardOf, d20Entries, rollDice, usedBy } from "./rolls";
 import { getMonster } from "./library";
 import { newId, notifyDm } from "./store";
 import { cardSharing, loadDmSettings, renameMonster } from "./tokens";
@@ -53,14 +73,12 @@ import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
 import { conditionsByToken, markersByToken, setTokenCondition, setTokenConditions } from "./conditions";
 import { appendFightLog } from "./fightLog";
 import { applyDifference, changeInstanceOn, updateInstance } from "./instanceStore";
-import { updateMarks } from "./tokenMarks";
+import { outdatedHp, poolOf, updateMarks } from "./tokenMarks";
 
 export { readCombat };
 
 /** Old versions kept the players' view here. */
 const OLD_COMBAT_KEY = pluginId("combat");
-/** On a character's token: the DM ended their concentration ({ name, t }). */
-export const CONC_END_KEY = pluginId("conc-end");
 
 /** A player's roll counts for a new fight if it's this recent. */
 const FRESH_ROLL_MS = 30 * 60 * 1000;
@@ -152,15 +170,26 @@ export class Ctx {
   /** The same, as they were read. */
   private read = new Map<string, MonsterInstance>();
   private dirty = new Set<string>();
+  /** Hit points effects gave or took, for those without a sheet here. */
+  private pools = new Map<string, Pool>();
   private condOps: { tokenId: string; add: string[]; remove: string[]; markerOnly?: boolean }[] = [];
-  private concEnded: { tokenId: string; name: string }[] = [];
+  /** For characters' sheets. */
+  private notes: { tokenId: string; note: SheetNote }[] = [];
+  /** Owlbear ids of everyone in the room now. */
+  private here = new Set<string>();
   notices: string[] = [];
   cards: RollCard[] = [];
   log: string[] = [];
 
   async load() {
     if (!(await sceneReady())) return;
-    this.items = await OBR.scene.items.getItems();
+    const [items, me, others] = await Promise.all([OBR.scene.items.getItems(), getPlayer(), OBR.party.getPlayers().catch(() => [])]);
+    this.take(items, [me.id, ...others.map((p) => p.id)]);
+  }
+  /** The scene as it is, and who's here. */
+  take(items: Item[], here: readonly string[]) {
+    this.items = items;
+    this.here = new Set(here);
     this.tokens = new Map(this.items.map((i) => [i.id, i]));
     this.conds = conditionsByToken(this.items);
     for (const item of this.items) {
@@ -186,6 +215,17 @@ export class Ctx {
     const c = state ? findCombatant(state, combatantId) : undefined;
     return !!c && this.conditions(c).includes(cond);
   };
+  /** Effects a combatant keeps itself: on its sheet, or a monster's own. */
+  own = (c: Combatant): readonly OwnEffect[] => {
+    const inst = this.instance(c);
+    return inst ? (inst.fx ?? []) : ownOn(this.token(c));
+  };
+  /** Everything that counts for a combatant's rolls and numbers (`secret`: also what only the DM knows of). */
+  on(state: CombatState, c: Combatant, secret: boolean): Situation {
+    const token = this.token(c);
+    if (token) return onToken(state, token, this.conditions(c), secret);
+    return [...state.effects.filter((e) => e.targets.includes(c.id) && (secret || !e.secret)).map((e) => ({ name: e.name, pick: e.pick, level: e.level, num: e.num, own: e.own, conds: [] })), ...c.conditions];
+  }
   /** `markerOnly`: pictures from Condition Markers ("Blessed"), not kept when it isn't installed. */
   changeConditions(c: Combatant, add: string[], remove: string[], markerOnly = false) {
     if (!add.length && !remove.length) return;
@@ -203,30 +243,80 @@ export class Ctx {
     const token = this.token(c);
     return characterConcentration(c, token ? readVitals(token.metadata) : undefined);
   }
-  setConcentration(c: Combatant, name: string | undefined) {
+  /** `fromSheet`: when it's the sheet that says so (at its own time), it needn't be told. */
+  setConcentration(c: Combatant, name: string | undefined, fromSheet?: number) {
     if (c.kind === "monster") {
       const inst = this.instance(c);
       if (!inst) return;
       inst.concentration = name;
       this.touch(inst);
-    } else {
-      const token = this.token(c);
-      const fromSheet = token ? readVitals(token.metadata)?.conc : undefined;
-      // A character's concentration is on their sheet: tell it, too
-      if (!name && fromSheet && c.tokenId) this.concEnded.push({ tokenId: c.tokenId, name: fromSheet });
-      c.concentration = name;
-      c.concAt = Date.now();
+      return;
     }
+    const token = this.token(c);
+    const onSheet = token ? readVitals(token.metadata)?.conc : undefined;
+    // A character's concentration is on their sheet: tell it, too
+    if (fromSheet === undefined && token && readLink(token.metadata)) {
+      if (name && !(onSheet && sameEffect(onSheet, name))) this.tell(c, { conc: { name } });
+      if (!name && onSheet) this.tell(c, { conc: { name: null, was: onSheet }, say: `The GM ended ${c.name}'s concentration on ${onSheet}.` });
+    }
+    c.concentration = name;
+    // (After what the sheet says, though its clock may be ahead of this one)
+    c.concAt = fromSheet ?? Math.max(Date.now(), (token ? (readVitals(token.metadata)?.concAt ?? 0) : 0) + 1);
+  }
+  /** Leave a note for a character's sheet. */
+  tell(c: Combatant, note: Omit<SheetNote, "id" | "t">) {
+    if (c.tokenId && this.tokens.has(c.tokenId)) this.notes.push({ tokenId: c.tokenId, note: { ...note, id: newNoteId(), t: Date.now() } });
   }
   /** Down monsters miss their turns. */
   out = (c: Combatant): boolean => {
+    const token = this.token(c);
     const inst = this.instance(c);
-    return !!inst && inst.hp <= 0;
+    return !!inst && inst.hp <= 0 && !!token && staysDown(this.state, token, this.conditions(c));
   };
-  /** Write what changed on tokens: monsters, conditions, and who's in the fight now (none: it's over). */
+  /** The fight this is a change of, for what's on everyone. */
+  state?: CombatState;
+
+  /** A character whose player is here: that browser looks after its hit points. */
+  sheetHere(c: Combatant): boolean {
+    const link = readLink(this.token(c)?.metadata);
+    return !!link && this.here.has(link.ownerId);
+  }
+  /** Hit points of a monster, or on a token; undefined: it has none, or its token is gone. */
+  pool(c: Combatant): Pool | undefined {
+    const token = this.token(c);
+    const inst = this.instance(c);
+    if (inst) return { hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp };
+    return (token && this.pools.get(token.id)) ?? (token && poolOf(token));
+  }
+  /** Hit points an effect gave or took: written with the rest. */
+  setPool(c: Combatant, pool: Pool) {
+    if (!c.tokenId) return;
+    this.pools.set(c.tokenId, pool);
+    const inst = this.instance(c);
+    if (inst) Object.assign(inst, { hp: pool.hp, tempHp: pool.tempHp });
+  }
+  /** A token changed meanwhile, by our own hand. */
+  replace(item: Item) {
+    this.tokens.set(item.id, item);
+    this.items = this.items.map((i) => (i.id === item.id ? item : i));
+  }
+
+  /** Write what changed on tokens: monsters, conditions, hit points, and who's in the fight now (none: it's over). */
   async apply(state: CombatState | undefined) {
     const fighters = this.items.filter((i) => i.layer === "CHARACTER" || i.layer === "MOUNT" || i.metadata[IN_FIGHT_KEY] !== undefined);
-    await updateMarks(fighters, state, (id) => this.conds.get(id) ?? []).catch((err) => console.warn("Couldn't mark the tokens in the fight", err));
+    const conditionsOf = (id: string) => this.conds.get(id) ?? [];
+    const given = new Map(this.pools);
+    for (const id of this.dirty) {
+      const inst = this.instances.get(id);
+      if (inst && !given.has(id)) given.set(id, { hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp });
+    }
+    const hp = outdatedHp(fighters, state, conditionsOf, (owner) => this.here.has(owner), given);
+    for (const [id, mark] of hp) {
+      const inst = this.instances.get(id);
+      if (inst) Object.assign(inst, { hp: mark.pool.hp, tempHp: mark.pool.tempHp, maxHp: mark.pool.maxHp ?? inst.maxHp });
+    }
+    this.pools.clear();
+    await updateMarks(fighters, state, conditionsOf, hp).catch((err) => console.warn("Couldn't mark the tokens in the fight", err));
     if (this.dirty.size) {
       const ids = [...this.dirty];
       await OBR.scene.items.updateItems(ids, (drafts) => {
@@ -239,19 +329,7 @@ export class Ctx {
       this.dirty.clear();
       for (const id of ids) this.read.set(id, JSON.parse(JSON.stringify(this.instances.get(id))) as MonsterInstance);
     }
-    if (this.concEnded.length) {
-      const ended = this.concEnded;
-      this.concEnded = [];
-      await OBR.scene.items.updateItems(
-        ended.map((e) => e.tokenId),
-        (drafts) => {
-          for (const d of drafts) {
-            const e = ended.find((x) => x.tokenId === d.id);
-            if (e) d.metadata[CONC_END_KEY] = { name: e.name, t: Date.now() };
-          }
-        },
-      );
-    }
+    await this.deliver();
     const ops = this.condOps;
     this.condOps = [];
     for (const op of ops) {
@@ -259,47 +337,159 @@ export class Ctx {
       for (const k of op.add) await setTokenCondition(op.tokenId, k, true, { markerOnly: op.markerOnly }).catch((err) => console.warn("Couldn't add a condition", err));
     }
   }
+
+  /** Put the notes for characters' sheets on their tokens. */
+  async deliver() {
+    const notes = this.notes;
+    this.notes = [];
+    if (!notes.length) return;
+    await OBR.scene.items.updateItems([...new Set(notes.map((n) => n.tokenId))], (drafts) => {
+      for (const d of drafts) for (const n of notes) if (n.tokenId === d.id) leaveNote(d.metadata, n.note);
+    });
+  }
 }
 
 export function applyConditions(state: CombatState, changes: ConditionChange[], ctx: Ctx) {
   for (const ch of changes) {
     const c = findCombatant(state, ch.combatant);
-    if (c) ctx.changeConditions(c, ch.add ?? [], ch.remove ?? []);
+    if (!c) continue;
+    ctx.changeConditions(c, ch.add ?? [], ch.remove ?? []);
+    const pool = ch.back && !ctx.sheetHere(c) ? ctx.pool(c) : undefined;
+    if (pool) ctx.setPool(c, takeBack(pool, ch.back!));
   }
 }
 
-/** Effects ended: their conditions go, and a spell that ran out ends its concentration. */
-function finishEffects(state: CombatState, ended: Effect[], changes: ConditionChange[], ctx: Ctx, why: string, keepConcentration = false) {
+/** Whether what someone concentrates on is what an effect needs. */
+const holds = (concentration: string | undefined, e: Pick<Effect, "name">) => !!concentration && sameEffect(concentration, heldBy(e.name));
+
+interface Finishing {
+  /** The source's concentration stays, whatever became of the effect: the fight is over, or the area is still there. */
+  keepConcentration?: boolean;
+  /** Nothing follows on it (Haste's lethargy): it was a mistake, or the fight is over. */
+  noAfter?: boolean;
+}
+
+/** Effects ended: their conditions go, a spell that ran out ends its concentration, and what follows on them comes. */
+function finishEffects(state: CombatState, ended: Effect[], changes: ConditionChange[], ctx: Ctx, why: string, how: Finishing = {}) {
   applyConditions(state, changes, ctx);
   for (const e of ended) {
-    ctx.log.push(`${e.name} ended${why ? ` (${why})` : ""}.`);
+    ctx.log.push(`${titleOf(e.name, e.pick)} ended${why ? ` (${why})` : ""}.`);
     removeEffectMarkers(state, e, ctx);
-    if (keepConcentration) continue;
     const source = findCombatant(state, e.source);
-    if (e.concentration && source && ctx.concentration(source) === e.name && !concentrationEffects(state, source.id).length) {
+    if (!how.keepConcentration && e.concentration && source && holds(ctx.concentration(source), e) && !concentrationEffects(state, source.id).length) {
       ctx.setConcentration(source, undefined);
+    }
+  }
+  if (!how.noAfter) for (const e of ended) followUp(state, e, ctx);
+}
+
+/** What comes after an effect, on those it was on: Haste's lethargy, a frenzy's exhaustion. */
+function followUp(state: CombatState, e: Effect, ctx: Ctx) {
+  const after = findDef(e.name)?.def.after;
+  const next = after ? findDef(after)?.def : undefined;
+  if (!next) return;
+  for (const t of e.targets) {
+    const c = findCombatant(state, t);
+    if (!c || ctx.out(c)) continue;
+    if (next.name === "Exhaustion") {
+      tire(state, c, ctx, e.secret);
+      continue;
+    }
+    for (const effect of effectFrom(next, {}, { targets: [t] })) {
+      // "Until after its next turn": the one it's in now doesn't count
+      if (effect.on === state.turn && effect.when === "end" && effect.turnsLeft) effect.turnsLeft += 1;
+      begin(state, ctx, { ...effect, secret: e.secret });
     }
   }
 }
 
+/** One more level of exhaustion. */
+function tire(state: CombatState, c: Combatant, ctx: Ctx, secret?: boolean) {
+  const levels = ctx.on(state, c, true).flatMap((on) => {
+    const name = typeof on === "string" ? on : on.name;
+    const found = findDef(name);
+    return found?.def.name === "Exhaustion" ? [Number((typeof on === "string" ? undefined : on.pick) ?? found.pick ?? 1) || 1] : [];
+  });
+  const level = Math.min(6, Math.max(0, ...levels) + 1);
+  for (const effect of effectFrom(findDef("Exhaustion")!.def, { pick: String(level) }, { targets: [c.id] })) begin(state, ctx, { ...effect, secret });
+}
+
+/** What an effect does, as the library has it or as somebody made it up. */
+function fxOfEffect(e: Pick<Effect, "name" | "pick" | "level" | "num" | "own">): Fx {
+  const found = findDef(e.name);
+  return e.own ?? (found ? fxOf(found.def, paramsOf(found.def, { ...e, pick: e.pick ?? found.pick })) : {});
+}
+
+/** Hit points an effect gives as it starts, to those whose sheet doesn't take them itself. */
+function giveHp(state: CombatState, e: Effect, targets: readonly string[], ctx: Ctx) {
+  const fx = fxOfEffect(e);
+  if (e.place || (!fx.heals && !e.temp)) return;
+  for (const t of targets) {
+    const c = findCombatant(state, t);
+    const pool = c && !ctx.sheetHere(c) && e.gave?.[t] === undefined ? ctx.pool(c) : undefined;
+    if (!c || !pool) continue;
+    const r = give(pool, fx, e.temp);
+    ctx.setPool(c, r.pool);
+    e.gave = { ...(e.gave ?? {}), [t]: r.gave };
+  }
+}
+
+/** Start an effect: what it gives, and what it takes the place of. Undefined: nobody it would be on is in the fight (any more). */
+function begin(state: CombatState, ctx: Ctx, effect: NewEffect, fromSheet?: number): Effect | undefined {
+  const dice = effect.temp === undefined && !effect.place ? fxOfEffect(effect).temp : undefined;
+  const temp = effect.temp ?? (dice === undefined ? undefined : rollGift(dice).total);
+  const { effect: full, ended, conditions } = addEffect(state, { ...effect, temp, id: newId("e"), round: state.round }, (id, cond) => ctx.has(id, cond, state));
+  if (!full) return undefined;
+  const source = findCombatant(state, full.source);
+  // (Concentrating on the new one already, so the end of the old one doesn't end that)
+  if (full.concentration && source && !holds(ctx.concentration(source), full)) ctx.setConcentration(source, heldBy(full.name), fromSheet);
+  finishEffects(state, ended, conditions.filter((c) => !c.add), ctx, "concentration moved on");
+  applyConditions(state, conditions.filter((c) => c.add), ctx);
+  addEffectMarkers(state, full, ctx);
+  giveHp(state, full, full.targets, ctx);
+  const names = full.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean);
+  ctx.log.push(`${titleOf(full.name, full.pick)} on ${names.join(", ")}${source && !(full.targets.length === 1 && full.targets[0] === source.id) ? ` (from ${source.name})` : ""}${temp ? `: ${temp} temporary hit points` : ""}.`);
+  return full;
+}
+
+/** One of those an effect is on is rid of it. When nobody is left it ends, and with it the concentration, unless its area is still there. */
+function free(state: CombatState, ctx: Ctx, e: Effect, target: string, why: string): boolean {
+  const c = findCombatant(state, target);
+  if (!c || !e.targets.includes(target) || !state.effects.includes(e)) return false;
+  if (e.targets.length === 1) {
+    const def = findDef(e.name)?.def;
+    const area = !!def && def.most === undefined && e.source !== target;
+    finishEffects(state, [e], endEffects(state, [e]), ctx, why, { keepConcentration: area });
+    return true;
+  }
+  const { conditions } = retargetEffect(state, e.id, e.targets.filter((t) => t !== target));
+  applyConditions(state, conditions, ctx);
+  removeEffectMarkers(state, { ...e, targets: [target] }, ctx);
+  ctx.log.push(`${c.name} is rid of ${titleOf(e.name, e.pick)}${why ? ` (${why})` : ""}.`);
+  followUp(state, { ...e, targets: [target] }, ctx);
+  return true;
+}
+
 /** Condition Markers pictures of an effect, on those it's on. Not for a secret one: players would see them. */
 function addEffectMarkers(state: CombatState, e: Effect, ctx: Ctx) {
-  if (!e.markers?.length || e.secret) return;
+  const pictures = picturesOf(e);
+  if (!pictures.length || e.secret) return;
   for (const t of e.targets) {
     const c = findCombatant(state, t);
-    if (c) ctx.changeConditions(c, e.markers.map((m) => m.toLowerCase()).filter((m) => !ctx.conditions(c).includes(m)), [], true);
+    if (c) ctx.changeConditions(c, pictures.filter((m) => !ctx.conditions(c).includes(m)), [], true);
   }
 }
 
 /** Condition Markers pictures an effect put on its targets. */
 function removeEffectMarkers(state: CombatState, e: Effect, ctx: Ctx) {
-  if (!e.markers?.length) return;
+  const pictures = picturesOf(e);
+  if (!pictures.length || e.secret) return;
   for (const t of e.targets) {
     const c = findCombatant(state, t);
     if (!c) continue;
     // Another effect still shows the same marker
-    const keep = e.markers.filter((m) => state.effects.some((o) => o.id !== e.id && !o.secret && o.targets.includes(t) && o.markers?.includes(m)));
-    ctx.changeConditions(c, [], e.markers.filter((m) => !keep.includes(m)).map((m) => m.toLowerCase()), true);
+    const keep = pictures.filter((m) => state.effects.some((o) => o.id !== e.id && !o.secret && o.targets.includes(t) && picturesOf(o).includes(m)));
+    ctx.changeConditions(c, [], pictures.filter((m) => !keep.includes(m)), true);
   }
 }
 
@@ -330,6 +520,7 @@ export async function changeCombat<T>(
       state = emptyCombat(newId("f"));
     }
     const ctx = new Ctx();
+    ctx.state = state;
     await ctx.load();
     rememberRolls(state, ctx.items);
     const result = await fn(state, ctx);
@@ -482,11 +673,11 @@ async function removeAll(pick: (state: CombatState, ctx: Ctx) => string[]) {
         const c = findCombatant(state, id);
         if (!c) continue;
         const had = state.effects.filter((e) => e.targets.includes(id));
-        const { ended, conditions, events } = removeCombatant(state, id, ctx.out);
+        const { ended, conditions, events } = removeCombatant(state, id, ctx.out, ctx.own);
         // Still listed here, so what the fight put on them comes off
         const listed = { ...state, combatants: [...state.combatants, c] };
-        finishEffects(listed, ended, conditions, ctx, `${c.name} left the fight`, true);
-        for (const e of had) ctx.changeConditions(c, [], (e.markers ?? []).map((m) => m.toLowerCase()), true);
+        finishEffects(listed, ended, conditions, ctx, `${c.name} left the fight`, { keepConcentration: true, noAfter: true });
+        for (const e of had) if (!e.secret) ctx.changeConditions(c, [], picturesOf(e), true);
         ctx.log.push(`${c.name} left the fight.`);
         removed.push(c.name);
         if (events) turn = events;
@@ -571,8 +762,9 @@ function rollWith(mods: D20Mods, own: Advantage, bonus: number, dice = new Rando
     bonus,
     mods.dice.map((d) => ({ ...d, value: dice.roll(1, d.size)[0] })),
     mods.bonus.map((b) => b.value),
+    mods.least?.value,
   );
-  return { total: r.total, breakdown: r.breakdown, natural: r.natural, advantage, note: describeMods(mods, own, advantage) };
+  return { total: r.total, breakdown: r.breakdown, natural: r.natural, advantage, note: describeMods(mods, own, advantage, r.natural) };
 }
 
 async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: boolean, share: Parameters<typeof cardSharing>[0]): Promise<number> {
@@ -583,7 +775,7 @@ async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: bo
     let r = groupKey ? groups.get(groupKey) : undefined;
     if (!r) {
       // Poisoned, say: disadvantage (a group's one roll is for them all)
-      const mods = groupKey ? noMods() : d20Mods(namesOn(state, c.id, ctx.conditions(c), share === "self"), { kind: "check", ability: "dexterity" });
+      const mods = groupKey ? noMods() : d20Mods(ctx.on(state, c, share === "self"), { kind: "check", ability: "dexterity", skill: "initiative" });
       const { note, ...rolled } = rollWith(mods, 0, c.initBonus);
       r = rolled;
       if (groupKey) groups.set(groupKey, r);
@@ -613,8 +805,7 @@ async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: bo
 async function rollForCharacter(state: CombatState, ctx: Ctx, c: Combatant): Promise<void> {
   const token = ctx.token(c);
   const vitals = token ? readVitals(token.metadata) : undefined;
-  const on = namesOn(state, c.id, ctx.conditions(c), false);
-  const mods = d20Mods(withoutThose(on, vitals?.has ?? []), { kind: "check", ability: "dexterity" });
+  const mods = d20Mods(ctx.on(state, c, false), { kind: "check", ability: "dexterity", skill: "initiative" });
   if (vitals?.init !== undefined) c.initBonus = Number(vitals.init) || 0;
   const { note, advantage, ...r } = rollWith(mods, vitals?.initAdv ? (vitals.initAdv > 0 ? 1 : -1) : 0, c.initBonus);
   setInitiative(state, c.id, r.total);
@@ -657,15 +848,44 @@ export async function rollInitiative(opts: { ids?: string[]; reroll?: boolean } 
 // Turns
 // ---------------------------------------------------------------------------
 
+/** Hit points someone gets by itself on their turn (Heroism, regeneration), if it isn't their sheet that sees to it. */
+function takeTurnGift(state: CombatState, g: TurnEvents["gifts"][number], ctx: Ctx) {
+  const c = findCombatant(state, g.who);
+  const pool = c && !ctx.sheetHere(c) ? ctx.pool(c) : undefined;
+  if (!c || !pool) return;
+  const barred = g.turn.heal === undefined ? [] : cannot(ctx.on(state, c, true), "heal");
+  const r = turnGift(pool, g.turn, !barred.length);
+  if (!r.text) return;
+  ctx.setPool(c, r.pool);
+  const e = state.effects.find((x) => x.id === g.effect);
+  if (r.gave && e) e.gave = { ...(e.gave ?? {}), [c.id]: r.gave };
+  ctx.log.push(`${c.name} ${r.text} (${g.title}).`);
+  ctx.notices.push(`${c.name} ${r.text} (${g.title}).`);
+}
+
+/** Effects a monster keeps itself count down on its turns. (A character's do on its sheet.) */
+function countOwn(state: CombatState, ctx: Ctx, id: string | undefined, when: "start" | "end", round: number) {
+  const c = findCombatant(state, id);
+  const inst = ctx.instance(c);
+  if (!c || !inst?.fx?.length) return;
+  const { list, ended } = countDown(inst.fx, when, `${state.id}:${round}:${c.id}`);
+  if (JSON.stringify(list) === JSON.stringify(inst.fx)) return;
+  inst.fx = list.length ? list : undefined;
+  ctx.touch(inst);
+  for (const e of ended) {
+    ctx.log.push(`${titleOf(e.name, e.pick)} ended on ${c.name}.`);
+    ctx.notices.push(`${titleOf(e.name, e.pick)} ended on ${c.name}.`);
+  }
+}
+
 /** What the turn events call for after the turn is out: conditions, recharges, legendary actions, notices. */
 async function onTurn(state: CombatState, events: TurnEvents, ctx: Ctx): Promise<void> {
+  for (const g of events.gifts) takeTurnGift(state, g, ctx);
   finishEffects(state, events.ended, events.conditions, ctx, "");
+  countOwn(state, ctx, events.finished, "end", events.finishedIn ?? state.round);
+  countOwn(state, ctx, events.started, "start", state.round);
   if (events.newRound) ctx.log.push(`Round ${events.newRound}.`);
-  for (const r of events.reminders) {
-    const who = findCombatant(state, r.who);
-    ctx.notices.push(`${r.when === "start" ? "Start" : "End"} of ${who?.name ?? "the"}'s turn: ${r.effect.name}${r.effect.note ? ` — ${r.effect.note}` : ""}`);
-  }
-  for (const e of events.ended) ctx.notices.push(`${e.name} ended.`);
+  for (const e of events.ended) ctx.notices.push(`${titleOf(e.name, e.pick)} ended${e.targets.length ? ` on ${e.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean).join(", ")}` : ""}.`);
   const c = findCombatant(state, events.started);
   if (!c) return;
   ctx.log.push(`${c.name}'s turn.`);
@@ -707,11 +927,11 @@ async function onTurn(state: CombatState, events: TurnEvents, ctx: Ctx): Promise
 }
 
 export async function beginCombat() {
-  return changeCombat((state, ctx) => startCombat(state, ctx.out), { after: (state, ctx, events) => onTurn(state, events, ctx) });
+  return changeCombat((state, ctx) => startCombat(state, ctx.out, ctx.own), { after: (state, ctx, events) => onTurn(state, events, ctx) });
 }
 
 export async function advanceTurn() {
-  return changeCombat((state, ctx) => nextTurn(state, ctx.out), { after: (state, ctx, events) => onTurn(state, events, ctx) });
+  return changeCombat((state, ctx) => nextTurn(state, ctx.out, ctx.own), { after: (state, ctx, events) => onTurn(state, events, ctx) });
 }
 
 export async function backTurn() {
@@ -722,11 +942,60 @@ export async function backTurn() {
   });
 }
 
+/** An effect that goes on after the fight, as those it's on keep it: undefined if it ends with it. */
+export function keptAfter(state: CombatState, e: Effect, target: Combatant): OwnEffect | undefined {
+  const def = findDef(e.name)?.def;
+  // Cover, flanking, Dodge: only in a fight. And a minute is over by the time everyone has caught their breath
+  if (e.secret || (def?.kind === "situation" && (def.from === "Position" || def.from === "Actions"))) return undefined;
+  if (e.turnsLeft !== undefined && e.turnsLeft <= 10) return undefined;
+  const source = findCombatant(state, e.source);
+  const self = !source || source.id === target.id;
+  // Somebody has to go on concentrating on it
+  if (e.concentration && !self && !source?.characterId) return undefined;
+  const own: OwnEffect = {
+    id: e.id,
+    name: e.name,
+    pick: e.pick,
+    level: e.level,
+    num: e.num,
+    own: e.own,
+    again: e.again,
+    left: e.turnsLeft,
+    when: e.when === "end" ? "end" : undefined,
+    conc: e.concentration || undefined,
+    dc: e.dc,
+    by: self ? undefined : { id: source!.characterId, name: source!.name },
+    note: e.note,
+    saves: e.saves?.[target.id],
+    place: e.place,
+    conds: findDef(e.name) ? undefined : e.conditions,
+    at: Date.now(),
+  };
+  return JSON.parse(JSON.stringify(own)) as OwnEffect;
+}
+
+/** Leave effects that go on after the fight with those they're on. `back`: take them away again (the fight goes on after all). */
+function handOver(state: CombatState, ctx: Ctx, back = false) {
+  for (const c of state.combatants) {
+    const kept = state.effects.flatMap((e) => (e.targets.includes(c.id) ? (keptAfter(state, e, c) ?? []) : []));
+    if (!kept.length) continue;
+    const inst = ctx.instance(c);
+    if (inst) {
+      if (inst.hp <= 0 && !back) continue;
+      const rest = (inst.fx ?? []).filter((x) => !kept.some((k) => k.id === x.id));
+      const next = back ? rest : kept.reduce<OwnEffect[]>((all, e) => putOn(all, e), rest);
+      inst.fx = next.length ? next : undefined;
+      ctx.touch(inst);
+    } else if (readLink(ctx.token(c)?.metadata)) ctx.tell(c, back ? { end: kept.map((e) => e.id) } : { add: kept });
+  }
+}
+
 /**
  * End the fight: its effects end with it, and the conditions and pictures
- * they gave. What anyone is concentrating on stays (Hex lasts an hour,
- * fight or no fight). Initiative rolls are used up: the next fight needs
- * new ones. Returns the state, for undo.
+ * they gave; those that last longer stay with whoever they're on (Mage
+ * Armor goes to the character's sheet). What anyone is concentrating on
+ * stays (Hex lasts an hour, fight or no fight). Initiative rolls are used
+ * up: the next fight needs new ones. Returns the state, for undo.
  */
 export async function endCombat(): Promise<CombatState | undefined> {
   return withLock(async () => {
@@ -740,8 +1009,12 @@ export async function endCombat(): Promise<CombatState | undefined> {
       return undefined;
     }
     const before = structuredClone(state);
+    handOver(state, ctx);
+    // The sheets have them before the fight's own are gone
+    await ctx.deliver().catch((err) => console.warn("Couldn't leave effects with the characters", err));
     const ended = [...state.effects];
-    finishEffects(state, ended, endEffects(state, ended), ctx, "the fight ended", true);
+    // (Temporary hit points stay: whoever has some keeps them for now)
+    finishEffects(state, ended, endEffects(state, ended).map((x) => ({ ...x, back: undefined })), ctx, "the fight ended", { keepConcentration: true, noAfter: true });
     await writeFight(undefined, { id: state.id, rev: state.rev + 1 });
     notifyDm("combat");
     await ctx.apply(undefined);
@@ -771,6 +1044,8 @@ export async function restoreCombat(state: CombatState) {
     const ctx = new Ctx();
     await ctx.load();
     state = structuredClone(state);
+    // Back from its end, not from someone's removal: what was left with everyone is the fight's again
+    if (!now || now.id !== state.id) handOver(state, ctx, true);
     for (const e of state.effects) {
       applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add: add.filter((x) => !ctx.has(t, x, state)) })), ctx);
       addEffectMarkers(state, e, ctx);
@@ -790,34 +1065,53 @@ export async function restoreCombat(state: CombatState) {
 // Effects and concentration
 // ---------------------------------------------------------------------------
 
-export type NewEffect = Omit<Effect, "id" | "round" | "applied">;
+export type { NewEffect };
 
-export async function startEffect(effect: NewEffect) {
+/**
+ * Put effects on combatants. `fromSheet`: a player cast it, and their sheet
+ * says since when it's concentrated on (by its own clock).
+ */
+export async function startEffects(effects: readonly NewEffect[], fromSheet?: number) {
   return changeCombat((state, ctx) => {
-    const { effect: full, ended, conditions } = addEffect(
-      state,
-      { ...effect, id: newId("e"), round: state.round },
-      (c) => ctx.concentration(c),
-      (id, cond) => ctx.has(id, cond, state),
-    );
+    const started = effects.flatMap((e) => begin(state, ctx, e, fromSheet) ?? []);
     // Taken out of the fight while the DM was filling it in
-    if (!full) throw new Error(`Nobody ${effect.name} would be on is in the turn order any more.`);
-    finishEffects(state, ended, conditions.filter((c) => c.remove), ctx, "concentration moved on");
-    applyConditions(state, conditions.filter((c) => c.add), ctx);
-    addEffectMarkers(state, full, ctx);
-    const source = findCombatant(state, full.source);
-    if (full.concentration && source && ctx.concentration(source) !== full.name) ctx.setConcentration(source, full.name);
-    const names = full.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean);
-    ctx.log.push(`${full.name} on ${names.join(", ") || "nobody"}${source ? ` (from ${source.name})` : ""}.`);
-    return full;
+    if (!started.length && effects.length) throw new Error(`Nobody ${titleOf(effects[0].name, effects[0].pick)} would be on is in the turn order any more.`);
+    return started;
   });
 }
 
-export async function endEffect(id: string) {
+/** `undone`: it was a mistake, so nothing follows on it. */
+export async function endEffect(id: string, undone = false) {
   return changeCombat((state, ctx) => {
     const e = state.effects.find((x) => x.id === id);
     if (!e) return;
-    finishEffects(state, [e], endEffects(state, [e]), ctx, "removed");
+    const ended = withTheirs(state, [e]);
+    finishEffects(state, ended, endEffects(state, ended), ctx, "removed", { noAfter: undone });
+  });
+}
+
+/** Take one of its targets off an effect (it ends with the last). */
+export async function freeFrom(id: string, combatant: string, why = "") {
+  return changeCombat((state, ctx) => {
+    const e = state.effects.find((x) => x.id === id);
+    if (e) free(state, ctx, e, combatant, why);
+  });
+}
+
+/**
+ * These conditions were taken off their tokens, in Condition Markers say:
+ * the effects that were nothing else are over there, too.
+ */
+export async function conditionsOff(off: readonly { token: string; condition: string }[]) {
+  const over = (state: CombatState) =>
+    off.flatMap(({ token, condition }) => {
+      const c = state.combatants.find((x) => x.tokenId === token);
+      return c ? state.effects.filter((e) => e.targets.includes(c.id) && !e.secret && onlyCondition(e) === condition).map((e) => ({ e, c })) : [];
+    });
+  const state = await loadCombat();
+  if (!state || !over(state).length) return;
+  await changeCombat((s, ctx) => {
+    for (const { e, c } of over(s)) free(s, ctx, e, c.id, "removed");
   });
 }
 
@@ -827,18 +1121,31 @@ export async function extendEffect(id: string, rounds: number) {
     const e = state.effects.find((x) => x.id === id);
     if (!e) return;
     e.turnsLeft = Math.max(1, (e.turnsLeft ?? 0) + rounds);
-    ctx.log.push(`${e.name}: ${e.turnsLeft} round${e.turnsLeft === 1 ? "" : "s"} left.`);
+    ctx.log.push(`${titleOf(e.name, e.pick)}: ${e.turnsLeft} round${e.turnsLeft === 1 ? "" : "s"} left.`);
+  });
+}
+
+/** Change what an effect was told: its choice, its DC, how long it still lasts (null: until removed). */
+export async function changeEffect(id: string, change: { pick?: string; dc?: number | null; turnsLeft?: number | null; note?: string }) {
+  return changeCombat((state) => {
+    const e = state.effects.find((x) => x.id === id);
+    if (!e) return;
+    if (change.pick !== undefined) e.pick = change.pick || undefined;
+    if (change.dc !== undefined) e.dc = change.dc ?? undefined;
+    if (change.turnsLeft !== undefined) e.turnsLeft = change.turnsLeft === null ? undefined : Math.max(1, Math.round(change.turnsLeft));
+    if (change.note !== undefined) e.note = change.note || undefined;
   });
 }
 
 /** Change who an effect is on. */
 export async function setEffectTargets(id: string, targets: string[]) {
   return changeCombat((state, ctx) => {
-    const { effect: e, gone, conditions } = retargetEffect(state, id, targets, (who, cond) => ctx.has(who, cond, state));
+    const { effect: e, gone, added, conditions } = retargetEffect(state, id, targets, (who, cond) => ctx.has(who, cond, state));
     if (!e) return;
     applyConditions(state, conditions, ctx);
     if (gone.length) removeEffectMarkers(state, { ...e, targets: gone }, ctx);
     addEffectMarkers(state, e, ctx);
+    giveHp(state, e, added, ctx);
   });
 }
 
@@ -869,37 +1176,59 @@ function dropConcentration(state: CombatState, c: Combatant, ctx: Ctx, why: stri
   }
 }
 
-/** What's out of step: concentration effects whose source moved on, and down monsters still concentrating. */
+/** Why someone can't go on concentrating: down, or incapacitated ("Stunned"). */
+function lostFocus(state: CombatState, c: Combatant, token: Item | undefined, conditions: readonly string[]): string | undefined {
+  const inst = token && c.kind === "monster" ? readInstance(token) : undefined;
+  if (inst && inst.hp <= 0) return `${c.name} is down`;
+  const cant = token ? cannot(onToken(state, token, conditions, true), "concentrate") : [];
+  return cant.length ? `${c.name} is incapacitated: ${cant.join(", ")}` : undefined;
+}
+
+/** What the turn order noted about a character's concentration, once its sheet says the same: from then on it's the sheet's to say. */
+function sheetFollowed(c: Combatant, token: Item | undefined): boolean {
+  if (c.concAt === undefined || !token || !readLink(token.metadata)) return false;
+  const conc = readVitals(token.metadata)?.conc;
+  return c.concentration ? !!conc && sameEffect(conc, c.concentration) : !conc;
+}
+
+/** What's out of step: effects whose source moved on to something else, and those who can't concentrate but still do. */
 export function staleConcentration(state: CombatState, items: Item[]): boolean {
   const tokens = new Map(items.map((i) => [i.id, i]));
+  const conditions = conditionsByToken(items);
   return state.combatants.some((c) => {
     const token = c.tokenId ? tokens.get(c.tokenId) : undefined;
     const inst = token && c.kind === "monster" ? readInstance(token) : undefined;
     const conc = inst ? inst.concentration : characterConcentration(c, token ? readVitals(token.metadata) : undefined);
-    if (inst && inst.hp <= 0 && inst.concentration) return true;
-    return state.effects.some((e) => e.concentration && e.source === c.id && conc !== e.name);
+    if (sheetFollowed(c, token)) return true;
+    if (conc && lostFocus(state, c, token, conditions.get(token?.id ?? "") ?? [])) return true;
+    return state.effects.some((e) => e.concentration && e.source === c.id && !holds(conc, e));
   });
 }
 
 /**
  * Tokens change outside the turn order too (a monster's sheet, Stat
  * Bubbles, a player's own sheet): a monster that's down, or anyone who
- * stopped concentrating, ends the effects that needed it.
+ * stopped concentrating, or can't any more, ends the effects that needed it.
  */
 export async function reconcileConcentration() {
   const state = await loadCombat();
-  if (!state || (!state.effects.some((e) => e.concentration) && !state.combatants.some((c) => c.kind === "monster"))) return;
+  if (!state || (!state.effects.some((e) => e.concentration) && !state.combatants.some((c) => c.kind === "monster" || c.concAt !== undefined))) return;
   const items = await OBR.scene.items.getItems();
   if (!staleConcentration(state, items)) return;
   await changeCombat((s, cx) => {
     for (const c of s.combatants) {
-      const inst = cx.instance(c);
-      if (inst && inst.hp <= 0 && inst.concentration) {
-        dropConcentration(s, c, cx, `${c.name} is down`);
-        continue;
+      const token = cx.token(c);
+      if (sheetFollowed(c, token)) {
+        delete c.concentration;
+        delete c.concAt;
       }
       const conc = cx.concentration(c);
-      const stale = s.effects.filter((e) => e.concentration && e.source === c.id && conc !== e.name);
+      const why = conc ? lostFocus(s, c, token, cx.conditions(c)) : undefined;
+      if (why) {
+        dropConcentration(s, c, cx, why);
+        continue;
+      }
+      const stale = s.effects.filter((e) => e.concentration && e.source === c.id && !holds(conc, e));
       finishEffects(s, stale, endEffects(s, stale), cx, `${c.name} stopped concentrating`);
     }
   });
@@ -956,63 +1285,617 @@ export interface HpChange {
   name: string;
   before: number;
   after: number;
+  /** "resistant: Rage", or why it can't be healed. */
   note?: string;
   /** A concentration save is due. */
   dc?: number;
 }
 
-/**
- * Damage or heal a combatant: monsters with their resistances, characters
- * and others through their token's Stat Bubbles HP (a linked character's
- * sheet picks it up).
- */
-export async function changeHp(id: string, amount: number, kind: "damage" | "healing", damageType?: string): Promise<ChangeResult<HpChange | undefined> | undefined> {
-  const pre = await loadCombat();
-  const pc = pre && findCombatant(pre, id);
-  const preToken = pc?.tokenId ? (await OBR.scene.items.getItems([pc.tokenId]))[0] : undefined;
-  const preInst = preToken ? readInstance(preToken) : undefined;
-  const monster = preInst ? await getMonster(preInst.monsterId).catch(() => undefined) : undefined;
-  return changeCombat(async (state, ctx) => {
-    const c = findCombatant(state, id);
-    if (!c) return undefined;
-    const inst = ctx.instance(c);
-    if (c.kind === "monster") {
-      if (!inst) throw new Error(`${c.name}'s token isn't a monster on this map any more.`);
-      const before = inst.hp;
-      let note: string | undefined;
-      let dc: number | undefined;
-      if (kind === "damage") {
-        const d = damageMonster(inst, monster, amount, damageType);
-        note = d.reason;
-        dc = d.concentrationDc;
-      } else healMonster(inst, amount);
-      ctx.touch(inst);
-      ctx.log.push(`${c.name} ${kind === "damage" ? `took ${before - inst.hp} damage` : `healed ${inst.hp - before}`}: ${inst.hp}/${inst.maxHp} HP${note ? ` (${note})` : ""}.`);
-      if (inst.hp <= 0 && before > 0) {
-        ctx.log.push(`${c.name} is down.`);
-        dropConcentration(state, c, ctx, `${c.name} is down`);
-        dc = undefined;
-      }
-      if (dc) ctx.notices.push(`${c.name} is concentrating on ${inst.concentration}: Constitution save, DC ${dc}.`);
-      return { name: c.name, before, after: inst.hp, note, dc };
-    }
-    const token = ctx.token(c);
-    if (!c.tokenId || !token) throw new Error(`${c.name} has no token on this map to track HP on.`);
-    const b = tokenHp(token);
-    if (b.hp === undefined) throw new Error(`${c.name} has no HP on its token.`);
-    const next = applyHpChange(b, amount, kind);
-    await OBR.scene.items.updateItems([token.id], (drafts) => {
-      for (const item of drafts) writeBubbleStats(item.metadata, { hp: next.hp, tempHp: b.tempHp !== undefined ? next.tempHp : undefined });
-    });
-    const lost = kind === "damage" ? b.hp + (b.tempHp ?? 0) - next.hp - next.tempHp : 0;
-    let dc = kind === "damage" && lost > 0 && ctx.concentration(c) ? Math.min(30, Math.max(10, Math.floor(lost / 2))) : undefined;
-    ctx.log.push(`${c.name} ${kind === "damage" ? `took ${lost} damage` : `healed ${next.hp - b.hp}`}: ${next.hp}${b.maxHp ? `/${b.maxHp}` : ""} HP.`);
-    if (next.hp <= 0 && b.hp > 0 && c.kind !== "character") {
+export interface Harm {
+  type?: string;
+  /** From a magical attack: gets past "nonmagical" resistance. */
+  magical?: boolean;
+}
+
+/** Damage or healing for a combatant, with what it resists by itself and because of what's on it. */
+async function applyHp(state: CombatState, ctx: Ctx, c: Combatant, amount: number, kind: "damage" | "healing", harm: Harm, monster: Monster | undefined): Promise<HpChange> {
+  const on = ctx.on(state, c, true);
+  const barred = kind === "healing" ? cannot(on, "heal") : [];
+  const inst = ctx.instance(c);
+  if (barred.length) {
+    const note = `can't regain hit points: ${barred.join(", ")}`;
+    ctx.notices.push(`${c.name} ${note}.`);
+    const hp = ctx.pool(c)?.hp ?? 0;
+    return { name: c.name, before: hp, after: hp, note };
+  }
+  if (c.kind === "monster") {
+    if (!inst) throw new Error(`${c.name}'s token isn't a monster on this map any more.`);
+    const before = inst.hp;
+    let note: string | undefined;
+    let dc: number | undefined;
+    if (kind === "damage") {
+      const d = damageMonster(inst, monster, amount, harm.type, harm.magical, on);
+      note = d.because ?? d.reason;
+      dc = d.concentrationDc;
+    } else healMonster(inst, amount);
+    ctx.touch(inst);
+    ctx.log.push(`${c.name} ${kind === "damage" ? `took ${before - inst.hp} damage` : `healed ${inst.hp - before}`}: ${inst.hp}/${inst.maxHp} HP${note ? ` (${note})` : ""}.`);
+    if (inst.hp <= 0 && before > 0) {
+      ctx.log.push(`${c.name} is down.`);
       dropConcentration(state, c, ctx, `${c.name} is down`);
       dc = undefined;
     }
-    if (dc) ctx.notices.push(`${c.name} is concentrating on ${ctx.concentration(c)}: Constitution save, DC ${dc}.`);
-    return { name: c.name, before: b.hp, after: next.hp, dc };
+    if (dc) ctx.notices.push(`${c.name} is concentrating on ${inst.concentration}: Constitution save, DC ${dc}.`);
+    return { name: c.name, before, after: inst.hp, note, dc };
+  }
+  const token = ctx.token(c);
+  if (!c.tokenId || !token) throw new Error(`${c.name} has no token on this map to track HP on.`);
+  const b = tokenHp(token);
+  if (b.hp === undefined) throw new Error(`${c.name} has no HP on its token.`);
+  const taken = kind === "damage" ? damageTaken(amount, harm.type, on, readVitals(token.metadata)?.def, harm.magical) : { amount };
+  const next = applyHpChange(b, taken.amount, kind);
+  const write = (metadata: Record<string, unknown>) => writeBubbleStats(metadata, { hp: next.hp, tempHp: b.tempHp !== undefined ? next.tempHp : undefined });
+  await OBR.scene.items.updateItems([token.id], (drafts) => {
+    for (const item of drafts) write(item.metadata);
+  });
+  const now = { ...token, metadata: { ...token.metadata } };
+  write(now.metadata);
+  ctx.replace(now);
+  const lost = kind === "damage" ? b.hp + (b.tempHp ?? 0) - next.hp - next.tempHp : 0;
+  let dc = kind === "damage" && lost > 0 && ctx.concentration(c) ? Math.min(30, Math.max(10, Math.floor(taken.amount / 2))) : undefined;
+  const note = "because" in taken ? taken.because : undefined;
+  ctx.log.push(`${c.name} ${kind === "damage" ? `took ${lost} damage` : `healed ${next.hp - b.hp}`}: ${next.hp}${b.maxHp ? `/${b.maxHp}` : ""} HP${note ? ` (${note})` : ""}.`);
+  if (next.hp <= 0 && b.hp > 0 && c.kind !== "character") {
+    dropConcentration(state, c, ctx, `${c.name} is down`);
+    dc = undefined;
+  }
+  if (dc) ctx.notices.push(`${c.name} is concentrating on ${ctx.concentration(c)}: Constitution save, DC ${dc}.`);
+  return { name: c.name, before: b.hp, after: next.hp, note, dc };
+}
+
+/** Temporary hit points somebody takes by a click: the more of what they have and these, as they don't add up. */
+async function giveTemp(ctx: Ctx, c: Combatant, gift: { total: number; text: string }, title: string) {
+  const pool = ctx.pool(c);
+  if (!pool) throw new Error(`${c.name} has no token on this map to track HP on.`);
+  const more = gift.total > pool.tempHp;
+  const said = `${c.name} ${more ? `has ${gift.total} temporary hit points` : `keeps ${pool.tempHp} temporary hit points: ${gift.total} aren't more`} (${title}: ${gift.text}).`;
+  ctx.log.push(said);
+  ctx.notices.push(said);
+  if (!more) return;
+  const inst = ctx.instance(c);
+  if (inst) {
+    inst.tempHp = gift.total;
+    ctx.touch(inst);
+    return;
+  }
+  // On the token, where a character's sheet takes it over like any other change
+  const token = ctx.token(c)!;
+  const write = (metadata: Record<string, unknown>) => writeBubbleStats(metadata, { tempHp: gift.total });
+  await OBR.scene.items.updateItems([token.id], (drafts) => {
+    for (const item of drafts) write(item.metadata);
+  });
+  const now = { ...token, metadata: { ...token.metadata } };
+  write(now.metadata);
+  ctx.replace(now);
+}
+
+/** The stat block of a monster in the fight, read before the change (it can take a moment). */
+async function monsterOf(state: CombatState | undefined, id: string): Promise<Monster | undefined> {
+  const c = state && findCombatant(state, id);
+  if (c?.kind !== "monster" || !c.monsterId) return undefined;
+  return getMonster(c.monsterId).catch(() => undefined);
+}
+
+/**
+ * Damage or heal a combatant, with its resistances: monsters on their
+ * record, characters and others through their token's Stat Bubbles HP (a
+ * linked character's sheet picks it up).
+ */
+export async function changeHp(id: string, amount: number, kind: "damage" | "healing", harm: Harm = {}): Promise<ChangeResult<HpChange | undefined> | undefined> {
+  const monster = await monsterOf(await loadCombat(), id);
+  return changeCombat(async (state, ctx) => {
+    const c = findCombatant(state, id);
+    return c && applyHp(state, ctx, c, amount, kind, harm, monster);
+  });
+}
+
+/** Hit points for several at once: a fireball. In the order given; those that aren't in the fight are left out. */
+export async function changeHpOf(list: readonly { id: string; amount: number; kind: "damage" | "healing"; harm?: Harm }[]): Promise<Map<string, HpChange | Error>> {
+  const state = await loadCombat();
+  const monsters = new Map<string, Monster | undefined>();
+  for (const { id } of list) if (!monsters.has(id)) monsters.set(id, await monsterOf(state, id));
+  const out = new Map<string, HpChange | Error>();
+  await changeCombat(async (s, ctx) => {
+    for (const { id, amount, kind, harm } of list) {
+      const c = findCombatant(s, id);
+      if (!c) continue;
+      const r = await applyHp(s, ctx, c, amount, kind, harm ?? {}, monsters.get(id)).catch((err: Error) => err);
+      const before = out.get(id);
+      // Fire and radiant at once: one line for both
+      if (!(r instanceof Error) && before && !(before instanceof Error)) out.set(id, { ...r, before: before.before, note: [...new Set([...(before.note?.split("; ") ?? []), ...(r.note ? [r.note] : [])])].join("; ") || undefined, dc: Math.max(before.dc ?? 0, r.dc ?? 0) || undefined });
+      else out.set(id, r);
+    }
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Saves against effects, and what's due on a turn
+// ---------------------------------------------------------------------------
+
+export interface SaveOutcome {
+  /** Which of those it was rolled for, by its place in the list. */
+  at: number;
+  /** Its id in the turn order. */
+  id: string;
+  name: string;
+  total: number;
+  /** Undefined: nobody knows the DC, so the DM says. */
+  ok?: boolean;
+}
+
+export interface SaveAsked {
+  /** Or a check against the same DC. */
+  kind: "save" | "check";
+  ability: Ability;
+  adv?: Advantage;
+}
+
+const SHORT = Object.fromEntries(Object.entries(ABILITY_NAMES).map(([k, name]) => [name.toLowerCase(), k])) as Record<Ability, ShortAbility>;
+const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * Someone to roll for: a combatant, or a creature on the map that isn't in
+ * the turn order (made up as one, only for this).
+ */
+export async function creatureFor(state: CombatState | undefined, ctx: Ctx, who: Who): Promise<Combatant | undefined> {
+  const c = state && whoIs(state, who);
+  if (c) return c;
+  const token = who.token ? ctx.tokens.get(who.token) : who.character ? ctx.items.find((i) => readLink(i.metadata)?.characterId === who.character) : undefined;
+  return token && combatantFor(token);
+}
+
+/**
+ * Roll saves for these creatures against something, on one card: monsters
+ * with their stat block's bonus, characters with the one their sheet put on
+ * their token. What's on each counts.
+ */
+export async function rollSaves(who: readonly Who[], asked: SaveAsked, dc: number | undefined, against: string, secret = false): Promise<SaveOutcome[]> {
+  const state = (await loadCombat()) ?? emptyCombat("");
+  const ctx = new Ctx();
+  await ctx.load();
+  const settings = await loadDmSettings();
+  const player = await getPlayer();
+  const share = secret ? { visibility: "self" as const } : cardSharing(settings.rollVisibility);
+  const out: SaveOutcome[] = [];
+  const entries: RollEntry[] = [];
+  const at = ABILITIES.indexOf(asked.ability);
+  const spent: [Who, string[]][] = [];
+  for (const [i, w] of who.entries()) {
+    const c = await creatureFor(state, ctx, w);
+    if (!c) continue;
+    const id = c.id;
+    const inst = ctx.instance(c);
+    const monster = inst ? await getMonster(inst.monsterId).catch(() => undefined) : undefined;
+    const vitals = readVitals(ctx.token(c)?.metadata);
+    const short = SHORT[asked.ability];
+    const own = monster ? (asked.kind === "save" ? saveBonus(monster, short) : abilityMod(monster.abilities[short] ?? 10)) : (asked.kind === "save" ? vitals?.saves : vitals?.mods)?.[at];
+    const all = ctx.on(state, c, true);
+    const open = new Set(ctx.on(state, c, false).map(situationKey));
+    const [roll, ...info] = d20Entries(
+      { inst: { id, name: c.name }, player, ...share, situation: all, secret: all.map(situationKey).filter((k) => !open.has(k)) },
+      { kind: asked.kind, ability: short },
+      asked.adv ?? 0,
+      own ?? 0,
+    );
+    const total = Number(roll.total) || 0;
+    const ok = roll.success === false ? false : dc === undefined ? undefined : total >= dc;
+    entries.push({ ...roll, label: `${inst?.name ?? c.name}${roll.advantage === 1 ? " (advantage)" : roll.advantage === -1 ? " (disadvantage)" : ""}`, dc, success: ok }, ...info);
+    out.push({ at: i, id, name: inst?.name ?? c.name, total, ok });
+    const uses = usedBy(all, { kind: asked.kind, ability: short });
+    if (uses.length) spent.push([w, uses]);
+  }
+  if (!out.length) return out;
+  await postCard({
+    v: 1,
+    id: newCardId(),
+    time: Date.now(),
+    title: `${capital(asked.ability)} ${asked.kind}${out.length > 1 ? "s" : ""}`,
+    subtitle: `against ${against}`,
+    character: { id: "dm", name: out.length === 1 ? out[0].name : "Monsters", color: "#c0504d" },
+    player: { id: player.id, name: player.name, color: player.color },
+    ...share,
+    entries,
+  });
+  for (const [w, uses] of spent) await did(w, [], uses);
+  return out;
+}
+
+export interface AttackOutcome {
+  /** Which of those it was rolled against, by its place in the list. */
+  at: number;
+  name: string;
+  total: number;
+  crit: boolean;
+  /** Undefined: nobody knows the AC, so the DM says. */
+  ok?: boolean;
+}
+
+/** Someone's Armor Class, with what's on them. */
+function acOf(state: CombatState, ctx: Ctx, c: Combatant): number | undefined {
+  const token = ctx.token(c);
+  const inst = ctx.instance(c);
+  const vitals = token ? readVitals(token.metadata) : undefined;
+  const own = inst?.ac ?? vitals?.ac ?? (token ? tokenHp(token).ac : undefined);
+  return own === undefined ? undefined : acWith(ctx.on(state, c, true), own, inst ? { dex: c.initBonus } : acPartsOf(vitals)).value;
+}
+
+/** Spell attacks by one creature, a roll for each of the targets given, on one card. */
+export async function rollSpellAttacks(by: Who | undefined, targets: readonly Who[], bonus: number, how: "melee" | "ranged", title: string, secret = false): Promise<AttackOutcome[]> {
+  const state = (await loadCombat()) ?? emptyCombat("");
+  const ctx = new Ctx();
+  await ctx.load();
+  const settings = await loadDmSettings();
+  const player = await getPlayer();
+  const share = secret ? { visibility: "self" as const } : cardSharing(settings.rollVisibility);
+  const source = by && (await creatureFor(state, ctx, by));
+  const all = source ? ctx.on(state, source, true) : [];
+  const open = new Set(source ? ctx.on(state, source, false).map(situationKey) : []);
+  const roller = { inst: { id: source?.id ?? "dm", name: (source && ctx.instance(source)?.name) ?? source?.name ?? "DM" }, player, ...share, situation: all, secret: all.map(situationKey).filter((k) => !open.has(k)) };
+  const out: AttackOutcome[] = [];
+  const entries: RollEntry[] = [];
+  const kinds = { kind: "attack" as const, attack: [how, "spell"] as const };
+  /** Good for one attack: the first ray has it, the others don't. */
+  const own = new Set<string>();
+  const theirs = new Map<Who, Set<string>>();
+  const unspent = (x: Situation[number]) => typeof x === "string" || !x.id || !own.has(x.id);
+  for (const [at, w] of targets.entries()) {
+    const c = await creatureFor(state, ctx, w);
+    if (!c) continue;
+    const name = ctx.instance(c)?.name ?? c.name;
+    const done = [...theirs].find(([x]) => x === w || (!!x.token && x.token === w.token) || (!!x.combatant && x.combatant === w.combatant))?.[1] ?? new Set<string>();
+    theirs.set(w, done);
+    const hits = attacksAgainst(ctx.on(state, c, true)).filter((h) => !h.id || !done.has(h.id));
+    const situation = all.filter(unspent);
+    const [roll, ...info] = d20Entries({ ...roller, situation }, { ...kinds, against: hits.filter((h) => !h.when) }, 0, bonus);
+    for (const id of usedBy(situation, kinds)) own.add(id);
+    for (const h of hits) if (h.once && h.id && !h.when) done.add(h.id);
+    const total = Number(roll.total) || 0;
+    const ac = acOf(state, ctx, c);
+    const ok = roll.fumble ? false : roll.crit ? true : ac === undefined ? undefined : total >= ac;
+    entries.push({ ...roll, label: `To hit ${name}${roll.advantage === 1 ? " (advantage)" : roll.advantage === -1 ? " (disadvantage)" : ""}`, success: ok }, ...info);
+    const depends = hits.filter((h) => h.when).map((h) => `${h.title}: ${h.adv > 0 ? "advantage" : "disadvantage"} ${h.when}`);
+    if (depends.length) entries.push({ kind: "info", text: `${depends.join(". ")}.`, why: true });
+    out.push({ at, name, total, crit: !!roll.crit, ok });
+  }
+  if (out.length) await postCard(cardOf(roller, title, entries, `${how} spell attack${out.length > 1 ? "s" : ""}`));
+  if (by && out.length) await did(by, ["attack", "cast", "harm"], [...own]);
+  for (const [w, ids] of theirs) if (ids.size) await did(w, [], [...ids]);
+  return out;
+}
+
+/** What a thing to do is about: the library's words on it, as it was told. */
+export function aboutTodo(t: Pick<Todo, "what" | "kind" | "n" | "dc" | "when">, own?: Fx) {
+  const found = findDef(t.what.name);
+  const p = found && paramsOf(found.def, { ...t.what, pick: t.what.pick ?? found.pick });
+  const turn = t.kind === "turn" ? each((own ?? (found && p ? fxOf(found.def, p) : {})).turn)[t.n ?? 0] : undefined;
+  const again = t.kind === "again" ? againFor(t.what) : undefined;
+  const dc = t.dc ?? found?.def.dc;
+  const asked: SaveAsked | undefined = again?.save
+    ? { kind: "save", ability: again.save, adv: t.when === "hurt" && again.hurt ? 1 : undefined }
+    : again?.check
+      ? { kind: "check", ability: again.check }
+      : turn?.save
+        ? { kind: "save", ability: turn.save }
+        : undefined;
+  return { title: titleOf(t.what.name, t.what.pick), turn, again, dc, asked };
+}
+
+/** Someone's effect that isn't the fight's: change it, or end it (undefined). */
+function changeOwn(ctx: Ctx, c: Combatant, id: string, change: Partial<Pick<OwnEffect, "saves" | "conds">> | undefined) {
+  const inst = ctx.instance(c);
+  if (!inst) return ctx.tell(c, change ? { set: { id, ...change } } : { end: [id] });
+  const next = (inst.fx ?? []).flatMap((e) => (e.id !== id ? e : change ? { ...e, ...change } : []));
+  inst.fx = next.length ? next : undefined;
+  ctx.touch(inst);
+}
+
+/** The save against an effect was made, or not. */
+function afterSave(state: CombatState, ctx: Ctx, t: Todo, c: Combatant, ok: boolean) {
+  const e = state.effects.find((x) => x.id === t.effect);
+  const kept = e ? undefined : ctx.own(c).find((x) => x.id === t.effect);
+  const it = e ?? (kept && { ...kept, saves: kept.saves && { [c.id]: kept.saves } });
+  if (!it) return;
+  const title = titleOf(it.name, it.pick);
+  const { result, saves, condition } = saveAgainst(it, c.id, ok);
+  const why = ok ? "it saved" : "";
+  if (result === "over") {
+    if (e) free(state, ctx, e, c.id, why);
+    else changeOwn(ctx, c, t.effect, undefined);
+    ctx.notices.push(`${c.name} is rid of ${title}.`);
+    return;
+  }
+  if (e) {
+    if (saves) e.saves = saves;
+  } else if (saves) changeOwn(ctx, c, t.effect, { saves: saves[c.id], ...(result === "worse" && condition ? { conds: [condition] } : {}) });
+  if (result === "worse") {
+    ctx.notices.push(`${c.name}: ${title} has taken hold for good${condition ? ` (${condition})` : ""}.`);
+    if (e && condition && !e.secret) {
+      const gave = e.applied?.[c.id] ?? [];
+      const add = ctx.conditions(c).includes(condition) ? [] : [condition];
+      ctx.changeConditions(c, add, gave);
+      e.applied = { ...(e.applied ?? {}), [c.id]: add };
+    }
+  }
+}
+
+/**
+ * Something due is dealt with: the save was made or not (`ok`), its damage
+ * is rolled and dealt, or it's only been seen to (`skip`: nothing happens).
+ */
+export async function settleTodo(id: string, outcome: { ok?: boolean; skip?: boolean } = {}): Promise<ChangeResult<void> | undefined> {
+  const pre = await loadCombat();
+  const who = pre?.todo?.find((t) => t.id === id)?.who;
+  if (!who) return undefined;
+  const monster = await monsterOf(pre, who);
+  const settings = await loadDmSettings();
+  const player = await getPlayer();
+  return changeCombat(async (state, ctx) => {
+    const t = state.todo?.find((x) => x.id === id);
+    const c = t && findCombatant(state, t.who);
+    if (!t || !c) return;
+    const e = state.effects.find((x) => x.id === t.effect);
+    const { title, turn } = aboutTodo(t, e?.own ?? ctx.own(c).find((x) => x.id === t.effect)?.own);
+    doneWith(state, id);
+    if (outcome.skip) return;
+    if (t.kind === "again" && outcome.ok !== undefined) return afterSave(state, ctx, t, c, outcome.ok);
+    if (t.kind !== "turn" || !turn) return;
+    const entries: RollEntry[] = [];
+    const rolled = turn.damage ? rollDice(turn.damage) : undefined;
+    if (rolled) {
+      const dealt = !turn.save || !outcome.ok ? rolled.total : turn.half ? Math.floor(rolled.total / 2) : 0;
+      entries.push({ kind: "damage", label: c.name, breakdown: rolled.breakdown, total: rolled.total, damageType: turn.type });
+      const r = dealt || !outcome.ok ? await applyHp(state, ctx, c, dealt, "damage", { type: turn.type, magical: true }, monster).catch((err: Error) => err) : undefined;
+      if (turn.save && outcome.ok) entries.push({ kind: "info", text: turn.half ? `Saved: ${dealt} damage.` : "Saved: no damage." });
+      if (r instanceof Error) entries.push({ kind: "info", text: r.message });
+      else if (r?.note) entries.push({ kind: "info", text: `${c.name}: ${r.note}.`, why: true });
+    }
+    if (turn.heal !== undefined) await applyHp(state, ctx, c, rollGift(turn.heal).total, "healing", {}, monster).catch(() => undefined);
+    if (turn.temp !== undefined) await giveTemp(ctx, c, rollGift(turn.temp), title);
+    if (outcome.ok && turn.ends) {
+      if (e) free(state, ctx, e, c.id, "it saved");
+      else changeOwn(ctx, c, t.effect, undefined);
+      entries.push({ kind: "info", text: `${title} ends.` });
+    }
+    if (!entries.length) return;
+    ctx.cards.push({
+      v: 1,
+      id: newCardId(),
+      time: Date.now(),
+      title,
+      subtitle: `at the ${t.when} of ${c.name}'s turn`,
+      character: { id: "dm", name: c.name, color: "#c0504d" },
+      player: { id: player.id, name: player.name, color: player.color },
+      ...(t.secret ? { visibility: "self" as const } : c.kind === "character" ? { visibility: "public" as const } : cardSharing(settings.rollVisibility)),
+      entries,
+    });
+  });
+}
+
+/**
+ * Someone tries to end an effect on them: an action to break free of a web,
+ * or a save the DM grants. `ok`: how it went, if it's rolled elsewhere;
+ * otherwise it's rolled here against the DC (`dc`, if the effect has none).
+ */
+export async function tryToEnd(effect: string, combatant: string, how: { ok?: boolean; dc?: number } = {}): Promise<{ outcome?: SaveOutcome; notices: string[] } | undefined> {
+  const state = await loadCombat();
+  const c = state && findCombatant(state, combatant);
+  if (!state || !c) return undefined;
+  const token = c.tokenId ? (await OBR.scene.items.getItems([c.tokenId]))[0] : undefined;
+  const e = state.effects.find((x) => x.id === effect) ?? ownOn(token).find((x) => x.id === effect);
+  if (!e) return undefined;
+  const t: Todo = { id: `try:${effect}`, who: combatant, effect, what: { name: e.name, pick: e.pick, level: e.level, num: e.num, again: e.again }, dc: how.dc ?? e.dc, when: "start", kind: "again" };
+  const { title, asked, dc } = aboutTodo(t);
+  let ok = how.ok;
+  let outcome: SaveOutcome | undefined;
+  if (ok === undefined && asked) {
+    [outcome] = await rollSaves([{ combatant }], asked, dc, title, "secret" in e && e.secret);
+    ok = outcome?.ok;
+  }
+  if (ok === undefined) return { outcome, notices: [] };
+  const r = await changeCombat((s, ctx) => {
+    const now = findCombatant(s, combatant);
+    if (now) afterSave(s, ctx, t, now, ok!);
+  });
+  return { outcome, notices: r?.notices ?? [] };
+}
+
+/** A player rolled the save, against a DC nobody told: the DM says how it went. */
+export async function noteRoll(id: string, total: number) {
+  return changeCombat((state) => {
+    const t = state.todo?.find((x) => x.id === id);
+    if (t) t.rolled = total;
+  });
+}
+
+/** Roll what something due asks for, and settle it. `ok` stays undefined when nobody knows the DC: the DM says. */
+export async function rollTodo(id: string): Promise<{ outcome?: SaveOutcome; notices: string[] } | undefined> {
+  const state = await loadCombat();
+  const t = state?.todo?.find((x) => x.id === id);
+  if (!state || !t) return undefined;
+  const { title, asked, dc } = aboutTodo(t, state.effects.find((x) => x.id === t.effect)?.own);
+  const [outcome] = asked ? await rollSaves([{ combatant: t.who }], asked, dc, title, t.secret) : [];
+  if (asked && outcome?.ok === undefined) return { outcome, notices: [] };
+  const r = await settleTodo(id, { ok: outcome?.ok });
+  return { outcome, notices: r?.notices ?? [] };
+}
+
+// ---------------------------------------------------------------------------
+// What ends an effect before its time
+// ---------------------------------------------------------------------------
+
+/** Who in the fight: by its place in the order, its token, or its character. */
+export interface Who {
+  combatant?: string;
+  token?: string;
+  character?: string;
+}
+
+export function whoIs(state: CombatState, who: Who): Combatant | undefined {
+  return state.combatants.find((c) => (who.combatant ? c.id === who.combatant : who.token ? c.tokenId === who.token : !!who.character && c.characterId === who.character));
+}
+
+/**
+ * Someone attacked, or cast a spell, or a roll used up what it had: the
+ * effects on them that end with that. Returns what ended.
+ */
+export async function did(who: Who, what: readonly Ending[], used: readonly string[] = []): Promise<string[]> {
+  const state = await loadCombat();
+  const c = state && whoIs(state, who);
+  const over = (s: CombatState, id: string) => [...new Set([...what.flatMap((w) => endedBy(s, id, w)), ...s.effects.filter((e) => used.includes(e.id) && e.targets.includes(id))])];
+  const own = (e: OwnEffect) => !e.mine && (used.includes(e.id) || what.some((w) => endsWith(e, w)));
+  if (!state || !c) {
+    // A monster that isn't in the fight has its own
+    return who.token ? endOwnOf(who.token, own) : [];
+  }
+  const ended: string[] = [];
+  const token = c.tokenId ? (await OBR.scene.items.getItems([c.tokenId]))[0] : undefined;
+  // A roll the DM made for a character used up something its sheet keeps
+  const kept = token && !readInstance(token) ? ownOn(token).filter((e) => used.includes(e.id)) : [];
+  if (!over(state, c.id).length && !kept.length && !(token && readInstance(token)?.fx?.some(own))) return [];
+  await changeCombat((s, ctx) => {
+    const now = findCombatant(s, c.id);
+    if (now && kept.length) {
+      ctx.tell(now, { end: kept.map((e) => e.id) });
+      ended.push(...kept.map((e) => titleOf(e.name, e.pick)));
+    }
+    for (const e of over(s, c.id)) {
+      const spent = used.includes(e.id);
+      if (spent && leavesMore(e.name)) finishEffects(s, [e], endEffects(s, [e]), ctx, "used", { keepConcentration: true });
+      else free(s, ctx, e, c.id, spent ? "used" : "it acted");
+      ended.push(titleOf(e.name, e.pick));
+    }
+    const inst = ctx.instance(findCombatant(s, c.id));
+    const gone = inst?.fx?.filter(own) ?? [];
+    if (inst && gone.length) {
+      const rest = inst.fx!.filter((e) => !gone.includes(e));
+      inst.fx = rest.length ? rest : undefined;
+      ctx.touch(inst);
+      ended.push(...gone.map((e) => titleOf(e.name, e.pick)));
+    }
+  });
+  return ended;
+}
+
+export interface Hurt {
+  token: string;
+  /** It had temporary hit points, and now has none. */
+  bare: boolean;
+}
+
+/** What damage means for the effects on someone: Sleep ends, a poisoned sleeper wakes, Tasha's laughter gets another save. */
+function hurtMatters(e: Pick<Effect, "name" | "pick" | "level" | "num" | "again" | "conditions">, bare: boolean): boolean {
+  const again = againFor(e);
+  return endsWith(e, "hurt") || (bare && endsWith(e, "temp")) || (!!findDef(e.name)?.def.wakes && e.conditions.includes("unconscious")) || !!again?.hurt || again?.at === "hurt";
+}
+
+/** These were hurt (or their hit points fell for good): what ends with it, who wakes, and the saves that are due. */
+export async function wereHurt(hurt: readonly Hurt[]) {
+  const state = await loadCombat();
+  const about = (s: CombatState, h: Hurt) => {
+    const c = combatantForToken(s, h.token);
+    return c ? s.effects.filter((e) => e.targets.includes(c.id) && hurtMatters(e, h.bare)) : [];
+  };
+  for (const h of hurt) await endOwnOf(h.token, (e) => !e.mine && (endsWith(e, "hurt") || (h.bare && endsWith(e, "temp"))));
+  if (!state || !hurt.some((h) => about(state, h).length)) return;
+  await changeCombat((s, ctx) => {
+    for (const h of hurt) {
+      const c = combatantForToken(s, h.token);
+      if (!c) continue;
+      for (const e of about(s, h)) {
+        if (endsWith(e, "hurt") || (h.bare && endsWith(e, "temp"))) {
+          free(s, ctx, e, c.id, h.bare && !endsWith(e, "hurt") ? "its temporary hit points are gone" : "it was hurt");
+          continue;
+        }
+        if (findDef(e.name)?.def.wakes && e.conditions.includes("unconscious")) wake(s, ctx, e, c);
+        const { due } = dueFrom(e, c.id, "hurt");
+        const ids = new Set(due.map((t) => t.id));
+        if (due.length) s.todo = [...(s.todo ?? []).filter((t) => !ids.has(t.id)), ...due];
+      }
+    }
+  });
+}
+
+/** Awake, though the rest of the effect stays (a sleeping poison). */
+function wake(state: CombatState, ctx: Ctx, e: Effect, c: Combatant) {
+  let mine = e;
+  if (e.targets.length > 1) {
+    // The others sleep on
+    const { conditions } = retargetEffect(state, e.id, e.targets.filter((t) => t !== c.id));
+    applyConditions(state, conditions, ctx);
+    mine = { ...structuredClone(e), id: newId("e"), targets: [c.id], applied: {}, conditions: e.conditions.filter((k) => k !== "unconscious") };
+    state.effects.push(mine);
+    const add = mine.secret ? [] : mine.conditions.filter((k) => !ctx.conditions(c).includes(k));
+    mine.applied = { [c.id]: add };
+    ctx.changeConditions(c, add, []);
+  } else {
+    if (e.applied?.[c.id]?.includes("unconscious")) ctx.changeConditions(c, [], ["unconscious"]);
+    if (e.applied?.[c.id]) e.applied[c.id] = e.applied[c.id].filter((k) => k !== "unconscious");
+    e.conditions = e.conditions.filter((k) => k !== "unconscious");
+  }
+  ctx.log.push(`${c.name} wakes.`);
+  ctx.notices.push(`${c.name} wakes.`);
+}
+
+// ---------------------------------------------------------------------------
+// Effects a monster keeps itself, in the fight or not
+// ---------------------------------------------------------------------------
+
+/** End some of the effects a monster keeps itself. */
+async function endOwnOf(tokenId: string, which: (e: OwnEffect) => boolean): Promise<string[]> {
+  const [item] = (await sceneReady()) ? await OBR.scene.items.getItems([tokenId]) : [];
+  const gone = (item && readInstance(item)?.fx?.filter(which)) ?? [];
+  if (!gone.length) return [];
+  const ids = new Set(gone.map((e) => e.id));
+  await updateInstance(tokenId, (inst) => {
+    const rest = (inst.fx ?? []).filter((e) => !ids.has(e.id));
+    inst.fx = rest.length ? rest : undefined;
+    const temp = Math.max(0, ...gone.map((e) => e.temp ?? 0));
+    if (temp) inst.tempHp = takeBack({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, temp).tempHp;
+  });
+  return gone.map((e) => titleOf(e.name, e.pick));
+}
+
+export async function endMonsterEffects(tokenId: string, ids: readonly string[]) {
+  return endOwnOf(tokenId, (e) => ids.includes(e.id));
+}
+
+/** Change one of the effects a monster keeps itself. */
+export async function setMonsterEffect(tokenId: string, id: string, change: Partial<Pick<OwnEffect, "left" | "pick" | "dc">>): Promise<void> {
+  await updateInstance(tokenId, (inst) => {
+    inst.fx = inst.fx?.map((e) => (e.id === id ? { ...e, ...change } : e));
+  });
+}
+
+/** Put effects on a monster itself, outside the turn order. */
+export async function giveMonster(tokenId: string, effects: readonly OwnEffect[]): Promise<void> {
+  await updateInstance(tokenId, (inst) => {
+    for (const e of effects) {
+      const fx = e.mine || e.place ? {} : fxOfEffect(e);
+      const temp = fx.temp === undefined ? 0 : rollGift(fx.temp).total;
+      const r = give({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, fx, temp);
+      inst.hp = r.pool.hp;
+      inst.tempHp = r.pool.tempHp;
+      inst.fx = putOn(inst.fx ?? [], { ...e, temp: r.gave || undefined });
+    }
+  });
+}
+
+/** Leave a note for a character's sheet on its token. */
+export async function tellSheet(tokenId: string, note: Omit<SheetNote, "id" | "t">) {
+  if (!(await sceneReady())) return;
+  await OBR.scene.items.updateItems([tokenId], (drafts) => {
+    for (const d of drafts) leaveNote(d.metadata, { ...note, id: newNoteId(), t: Date.now() });
   });
 }
 

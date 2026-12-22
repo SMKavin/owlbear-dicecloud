@@ -247,6 +247,8 @@ function stateOf(characterId: string): Partial<LocalState> {
     deathSaves: s.deathSaves,
     concentration: s.concentration,
     concentrationChecks: s.concentrationChecks,
+    effects: s.effects,
+    extraHp: s.extraHp,
     updatedAt: s.updatedAt,
   };
 }

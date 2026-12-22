@@ -7,17 +7,23 @@ import { MouseEvent, useEffect, useState } from "react";
 import { advantageFromEvent, useApp } from "../context";
 import { publishCard } from "../../obr/rollLog";
 import type { RollCard } from "../../engine/rollCard";
-import { acWith } from "../../engine/situation";
-import { DAMAGE_TYPES, Monster, MonsterAction, abilityMod, crLabel, hasNonmagicalClause, typeLine } from "../../dm/monster";
+import { acWith, cannot } from "../../engine/situation";
+import { DAMAGE_TYPES, Monster, MonsterAction, SKILLS, abilityMod, crLabel, hasNonmagicalClause, typeLine } from "../../dm/monster";
 import { DamageResult, HEALTH_LABEL, MonsterInstance, damage, heal, healthTier, setHp, setTempHp, undoHp } from "../../dm/instances";
 import { updateInstance } from "../../dm/instanceStore";
-import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, Roller } from "../../dm/rolls";
+import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, attackKindsOf, usedBy, Roller } from "../../dm/rolls";
 import { cardSharing, renameMonster } from "../../dm/tokens";
 import { StatBlock, StatBlockRolls } from "./StatBlock";
-import { useDmSettings, useInstance, useMonster, useOnToken } from "./hooks";
-import { effectTitle } from "../TurnOrder";
+import { useDmSettings, useFight, useInstance, useMonster, useOnToken } from "./hooks";
+import { EffectChip } from "../effects/Chip";
+import { useCreatures } from "../effects/creatures";
+import { EffectInfo } from "../effects/EffectInfo";
+import { EffectWindow } from "../effects/EffectWindow";
 import { Empty, InlineInput } from "../components";
-import { endConcentrationOn, setConcentrationOn, setInitiativeForToken } from "../../dm/fightStore";
+import { did, endConcentrationOn, setConcentrationOn, setInitiativeForToken } from "../../dm/fightStore";
+import { combatantForToken } from "../../dm/combat";
+import { titleOf } from "../../rules";
+import type { ActionUse } from "../../dm/actionEffects";
 import { conditionLabel } from "../../dm/conditionNames";
 import { setTokenCondition } from "../../dm/conditions";
 import { ConditionPicker } from "./ConditionPicker";
@@ -39,11 +45,25 @@ export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null |
     app.showCard(card);
     void publishCard(card, app.player);
   };
+  /** What's good for one roll (Helped, Mind Sliver) is used up now. */
+  const spend = (roll: Parameters<typeof usedBy>[1]) => {
+    const uses = usedBy(on, roll);
+    if (uses.length) void did({ token: inst.id }, [], uses).catch((err) => console.warn("Couldn't end what was used up", err));
+  };
   const rolls: StatBlockRolls | undefined = monster
     ? {
-        check: (a, e) => post(checkCard(roller, monster, a, advantage(e))),
-        save: (a, e) => post(saveCard(roller, monster, a, advantage(e))),
-        skill: (k, e) => post(skillCard(roller, monster, k, advantage(e))),
+        check: (a, e) => {
+          post(checkCard(roller, monster, a, advantage(e)));
+          spend({ kind: "check", ability: a });
+        },
+        save: (a, e) => {
+          post(saveCard(roller, monster, a, advantage(e)));
+          spend({ kind: "save", ability: a });
+        },
+        skill: (k, e) => {
+          post(skillCard(roller, monster, k, advantage(e)));
+          spend({ kind: "check", ability: SKILLS[k], skill: k.replace(/_/g, " ") });
+        },
         initiative: (e) => {
           const card = initiativeCard(roller, monster, advantage(e));
           post(card);
@@ -51,7 +71,14 @@ export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null |
           const total = card.entries[0]?.total;
           if (typeof total === "number") void setInitiativeForToken(inst.id, total).catch(() => undefined);
         },
-        attack: (action, atk, e) => post(attackCard(roller, action, atk, advantage(e))),
+        attack: (action, atk, e) => {
+          const card = attackCard(roller, action, atk, advantage(e), monster);
+          post(card);
+          // What ends when it attacks (Invisibility), and what's good for one attack (Helped, True Strike)
+          void did({ token: inst.id }, ["attack", "harm"], usedBy(on, { kind: "attack", attack: attackKindsOf(monster, action, atk) }))
+            .then((ended) => ended.length && app.showToast(`${ended.join(", ")} ended: ${inst.name} attacked.`))
+            .catch((err) => console.warn("Couldn't end what an attack ends", err));
+        },
         damage: (action, dmg, e) => post(damageCard(roller, action.name, dmg, !!e.shiftKey)),
         saveAction: (action) => post(saveActionCard(roller, action)),
       }
@@ -63,6 +90,15 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
   const app = useApp();
   const { rolls, post, roller, advantage } = useMonsterRolls(inst, monster);
   const { on, effects, conditions } = useOnToken(inst.id);
+  const { state, view } = useFight("GM");
+  const creatures = useCreatures();
+  const [openEffect, setOpenEffect] = useState<string>();
+  const [adding, setAdding] = useState<"on" | "casts">();
+  /** One of its own actions, used on somebody. */
+  const [using, setUsing] = useState<{ action: string; use: ActionUse }>();
+  const here = creatures.find((c) => c.token === inst.id);
+  const combatant = combatantForToken(state, inst.id);
+  const shownEffect = openEffect ? effects.find((e) => e.id === openEffect) : undefined;
   const ac = acWith(on, inst.ac, monster ? abilityMod(monster.abilities.dex ?? 10) : undefined);
   const [amount, setAmount] = useState("");
   const [type, setType] = useState("");
@@ -85,11 +121,11 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
     let r: DamageResult | undefined;
     change(
       (m) => {
-        r = damage(m, monster ?? undefined, value, type || undefined, magical);
+        r = damage(m, monster ?? undefined, value, type || undefined, magical, on);
       },
       () => {
         if (!r) return;
-        const why = r.reason === "immune" ? " (immune)" : r.reason === "resistant" ? ` (resistant, from ${value})` : r.reason === "vulnerable" ? ` (vulnerable, from ${value})` : "";
+        const why = r.reason ? ` (${r.because ?? r.reason}, from ${value})` : "";
         const temp = r.absorbed ? `, ${r.absorbed} from temporary HP` : "";
         setLast({ text: `Took ${r.dealt}${type ? " " + type : ""} damage${why}${temp}.${r.dropped ? " Down!" : ""}`, dc: r.concentrationDc });
       },
@@ -98,6 +134,11 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
   };
   const applyHeal = () => {
     if (!valid) return;
+    const barred = cannot(on, "heal");
+    if (barred.length) {
+      setLast({ text: `It can't regain hit points: ${barred.join(", ")}.` });
+      return;
+    }
     let healed = 0;
     change(
       (m) => {
@@ -132,7 +173,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
     if (!kept) {
       const spell = inst.concentration;
       void endConcentrationOn(inst.id, `${inst.name} failed its concentration save`).then((ended) => {
-        const also = ended.length ? ` ${ended.map((e) => e.name).join(", ")} ended.` : "";
+        const also = ended.length ? ` ${ended.map((e) => titleOf(e.name, e.pick)).join(", ")} ended.` : "";
         app.showToast(`${inst.name} loses concentration on ${spell}.${also}`, "info");
       });
     }
@@ -276,20 +317,23 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
 
       <div className="cs-conditions">
         {/* In the turn order they're on its row already */}
-        {compact
-          ? null
-          : effects.map((e) => (
-              <span key={e.id} className={`chip effect ${e.secret ? "secret" : ""}`} title={effectTitle(e)}>
-                {e.name}
-                {e.left !== undefined ? <span className="fr-left"> {e.left}</span> : null}
-              </span>
-            ))}
+        {compact ? null : effects.map((e) => <EffectChip key={e.id} chip={e} small={false} onClick={() => setOpenEffect(e.id)} />)}
         {conditions.map((c) => (
           <button key={c} type="button" className="chip condition on" title="Remove" onClick={() => toggleCondition(c)}>
             {conditionLabel(c)} ×
           </button>
         ))}
         <ConditionPicker have={conditions} immune={immune} onPick={(c) => toggleCondition(c)} />
+        {here && !compact ? (
+          <button type="button" className="fr-add" onClick={() => setAdding("on")} title={`Put an effect on ${inst.name}: a spell, a condition with an end, cover…`}>
+            + Effect
+          </button>
+        ) : null}
+        {here ? (
+          <button type="button" className="fr-add" onClick={() => setAdding("casts")} title={`A spell ${inst.name} casts: roll its attack, the saves and the damage, and put its effect on them`}>
+            Cast a spell…
+          </button>
+        ) : null}
       </div>
 
       <div className="cs-row">
@@ -302,7 +346,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
               title="Stop concentrating (effects that need it end)"
               onClick={() =>
                 void endConcentrationOn(inst.id, "stopped concentrating").then((ended) => {
-                  if (ended.length) app.showToast(`${ended.map((e) => e.name).join(", ")} ended.`);
+                  if (ended.length) app.showToast(`${ended.map((e) => titleOf(e.name, e.pick)).join(", ")} ended.`);
                 })
               }
             >
@@ -357,8 +401,26 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
         ) : null}
       </div>
 
+      {shownEffect ? (
+        <EffectInfo chip={shownEffect} holder={{ combatant: combatant?.id, token: inst.id, name: inst.name, monster: true }} fight={state} view={view} onClose={() => setOpenEffect(undefined)} />
+      ) : null}
+      {adding && here ? (
+        <EffectWindow
+          creatures={creatures}
+          targets={adding === "on" ? [here.key] : []}
+          source={adding === "casts" ? here.key : undefined}
+          section={adding === "casts" ? "spell" : undefined}
+          title={adding === "casts" ? `What does ${inst.name} cast?` : undefined}
+          onClose={() => setAdding(undefined)}
+        />
+      ) : null}
+
+      {using && here ? (
+        <EffectWindow creatures={creatures} source={here.key} title={`${inst.name}: ${using.action.replace(/\s*\([^)]*\)\s*$/, "")}`} start={using.use} onClose={() => setUsing(undefined)} />
+      ) : null}
+
       {monster ? (
-        <StatBlock monster={monster} rolls={rolls} uses={{ spent: inst.spent ?? {}, onSpend: spend }} showHeader={false} brief={compact} />
+        <StatBlock monster={monster} rolls={rolls && here ? { ...rolls, use: (action, use) => setUsing({ action: action.name, use }) } : rolls} uses={{ spent: inst.spent ?? {}, onSpend: spend }} showHeader={false} brief={compact} />
       ) : monster === undefined ? null : (
         <p className="hint">This monster's stat block isn't in this browser: it's one of the DM's own monsters, made in another browser, or it was deleted.</p>
       )}

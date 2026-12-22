@@ -123,6 +123,8 @@ export interface Settings {
   preparedOnly: boolean;
   /** Count the fight's effects and conditions (Bless, Poisoned) in the sheet's rolls, AC and speed. */
   fightEffects: boolean;
+  /** After a spell or feature is used, put its effect on somebody: on the character by itself, or asking who it's on. */
+  placeEffects: boolean;
   dicecloudUrl: string;
 }
 
@@ -135,6 +137,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyRolls: true,
   preparedOnly: false,
   fightEffects: true,
+  placeEffects: true,
   dicecloudUrl: "https://dicecloud.com",
 };
 

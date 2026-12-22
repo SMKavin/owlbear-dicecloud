@@ -1,12 +1,14 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { CORE_ABILITIES, passiveScore, propFromVariable } from "../../sheet/model";
 import { signed } from "../../engine/format";
-import { abilityOf } from "../../engine/executor";
+import { abilityOf, skillWords } from "../../engine/executor";
+import { defensesOn, scoreWith, sensesOn, thingsOn } from "../../engine/situation";
+import type { Ability } from "../../rules";
 import { useApp } from "../context";
-import { RollHints } from "../OnCharacter";
+import { OnCharacterContext, RollHints } from "../OnCharacter";
 import { Counter, Dialog, Empty, Pips, ProficiencyDot, RollChip, Section } from "../components";
 import { Icon } from "../Icon";
 
@@ -54,6 +56,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
   const sheet = store.sheet!;
   const [rest, setRest] = useState<"shortRest" | "longRest">();
   const swap = !!store.char?.creature.settings?.swapStatAndModifier;
+  const on = useContext(OnCharacterContext);
 
   const saveFor = (ability: DCProp) => sheet.saves.find((s) => s.ability === ability.variableName);
   const shownStats = new Set(["armor", "speed", "proficiencyBonus", "initiative"]);
@@ -74,12 +77,16 @@ export function MainTab({ store }: { store: CharacterStore }) {
           .map((a) => {
             const save = saveFor(a);
             const mod = Number(a.modifier) || 0;
+            const own = Number(a.value) || 0;
+            // A belt of giant strength; what it adds to the modifier is beside the roll
+            const now = scoreWith(on.counted, a.variableName as Ability, own);
+            const score = <span className={now.value > own ? "raised" : now.value < own ? "lowered" : undefined}>{now.value}</span>;
             return (
               <div className="ability" key={a._id}>
-                <button type="button" className="ability-main" onClick={(e) => rollCheck(a, e)} title={`${propTitle(a)} check`}>
+                <button type="button" className="ability-main" onClick={(e) => rollCheck(a, e)} title={`${propTitle(a)} check${now.value !== own ? `. ${propTitle(a)} ${now.value} now: ${own} on the sheet, ${now.name}` : ""}`}>
                   <span className="ability-abbr">{abbr(a)}</span>
-                  <span className="ability-big">{swap ? a.value : signed(mod)}</span>
-                  <span className="ability-small">{swap ? signed(mod) : a.value}</span>
+                  <span className="ability-big">{swap ? score : signed(mod)}</span>
+                  <span className="ability-small">{swap ? signed(mod) : score}</span>
                   <span className="ability-hints">
                     <RollHints kind="check" ability={abilityOf(a)} own={Number(a.advantage) || 0} fails={Number(a.fail) > 0} />
                   </span>
@@ -176,13 +183,7 @@ export function MainTab({ store }: { store: CharacterStore }) {
         </Section>
       ) : null}
 
-      {sheet.multipliers.resistances.length || sheet.multipliers.immunities.length || sheet.multipliers.vulnerabilities.length ? (
-        <Section title="Defenses">
-          {sheet.multipliers.resistances.length ? <p className="def-line"><b>Resistant:</b> {sheet.multipliers.resistances.join(", ")}</p> : null}
-          {sheet.multipliers.immunities.length ? <p className="def-line"><b>Immune:</b> {sheet.multipliers.immunities.join(", ")}</p> : null}
-          {sheet.multipliers.vulnerabilities.length ? <p className="def-line"><b>Vulnerable:</b> {sheet.multipliers.vulnerabilities.join(", ")}</p> : null}
-        </Section>
-      ) : null}
+      <Defenses store={store} />
 
       <ProficiencyLists store={store} />
 
@@ -242,6 +243,40 @@ export function MainTab({ store }: { store: CharacterStore }) {
   );
 }
 
+/** What the character resists and so on: on its sheet, and from what's on it now. */
+function Defenses({ store }: { store: CharacterStore }) {
+  const { multipliers } = store.sheet!;
+  const { counted } = useContext(OnCharacterContext);
+  const now = defensesOn(counted);
+  const words = (type: string) => (type === "all" ? "all damage" : type.endsWith("*") ? `nonmagical ${type === "all*" ? "damage" : type.slice(0, -1)}` : type);
+  const cantBe = thingsOn(counted).flatMap((t) => (t.fx.cantBe ?? []).map((type) => ({ type, title: t.title })));
+  const rows: { label: string; own: readonly string[]; now: readonly { type: string; title: string }[] }[] = [
+    { label: "Resistant", own: multipliers.resistances, now: now.resist },
+    { label: "Immune", own: multipliers.immunities, now: now.immune },
+    { label: "Vulnerable", own: multipliers.vulnerabilities, now: now.weak },
+    { label: "Can't be", own: [], now: cantBe },
+    { label: "Senses", own: [], now: sensesOn(counted).map((s) => ({ type: s.sense, title: s.title })) },
+  ];
+  const shown = rows.filter((r) => r.own.length || r.now.length);
+  if (!shown.length) return null;
+  return (
+    <Section title="Defenses">
+      {shown.map((r) => (
+        <p key={r.label} className="def-line">
+          <b>{r.label}:</b> {r.own.join(", ")}
+          {r.own.length && r.now.length ? ", " : ""}
+          {r.now.map((x, i) => (
+            <span key={i} className="def-now" title={x.title}>
+              {i ? ", " : ""}
+              {words(x.type)} <span className="muted small">({x.title})</span>
+            </span>
+          ))}
+        </p>
+      ))}
+    </Section>
+  );
+}
+
 function SkillRow({ skill, onRoll }: { skill: DCProp; onRoll: (e: React.MouseEvent) => void }) {
   const ability = skill.ability ? ABBR[skill.ability] ?? skill.ability.slice(0, 3).toUpperCase() : "";
   return (
@@ -250,7 +285,7 @@ function SkillRow({ skill, onRoll }: { skill: DCProp; onRoll: (e: React.MouseEve
       <span className="skill-name">
         {propTitle(skill)}
         {ability && skill.skillType !== "save" ? <span className="muted small"> {ability}</span> : null}
-        <RollHints kind={skill.skillType === "save" ? "save" : "check"} ability={abilityOf(skill)} own={Number(skill.advantage) || 0} fails={Number(skill.fail) > 0} />
+        <RollHints kind={skill.skillType === "save" ? "save" : "check"} ability={abilityOf(skill)} skill={skill.skillType === "save" ? undefined : skillWords(skill.variableName)} own={Number(skill.advantage) || 0} fails={Number(skill.fail) > 0} />
       </span>
       <RollChip value={Number(skill.value) || 0} onRoll={onRoll} />
     </div>

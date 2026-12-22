@@ -46,15 +46,18 @@ export function useVitalsSync(store: CharacterStore | undefined) {
   }, [store, version]);
 }
 
-/** What the fight on the open scene has on a character, kept current. */
+/** Everything that's on a character now: the turn order's effects, its token's conditions, its sheet's own. Kept current. */
 export function useSituation(store: CharacterStore | undefined): OnCharacter {
   const scene = useScene();
   const { player, settings } = useApp();
   const version = useStore(store);
-  return useMemo(() => {
+  const on = useMemo(() => {
     void version;
     return store ? situationOf(store, scene, player.role, settings.fightEffects) : NOTHING_ON;
   }, [store, version, scene, player.role, settings.fightEffects]);
+  // Its hit points count them too (Aid, exhaustion)
+  useEffect(() => store?.setOutside(on.outside), [store, on.outside]);
+  return on;
 }
 
 export function useRollLog(roomId: string): RollCard[] {

@@ -7,7 +7,8 @@ import type { DiceRoller } from "../engine/dice";
 import { localRoller } from "../engine/dice";
 import { ActionExecutor, type InputProvider, NothingToDo } from "../engine/executor";
 import { type Advantage, type RollCard, type Visibility, newCardId } from "../engine/rollCard";
-import type { Situation } from "../engine/situation";
+import type { Offer, Situation } from "../engine/situation";
+import { propTitle } from "../dicecloud/normalize";
 import { type RollJob, planRoll } from "../sheet/rollJobs";
 import type { CharacterStore } from "../sheet/store";
 import { DicePlusRoller, isDicePlusReady } from "./dicePlus";
@@ -20,16 +21,31 @@ export interface RollInput {
   /** The advantage the player asked for, or 0. */
   chosen: Advantage;
   visibility: Visibility;
-  /** What's on the character in the fight. */
+  /** What's on the character. */
   situation: Situation;
   roller: DiceRoller;
   choose: InputProvider["choose"];
+}
+
+/** What a roll means for the effects on the character, and for others. */
+export interface RollAftermath {
+  /** What the player can still add to it. */
+  offers: Offer[];
+  /** Effects it used up (Helped, Mind Sliver). */
+  used: { id: string; title: string }[];
+  /** It was an attack. */
+  attacked: boolean;
+  /** The spell that was cast and at what level, or the action that was used; not if it couldn't be. */
+  did?: { kind: "spell" | "action"; name: string; propId: string; level?: number };
+  /** Effects DiceCloud puts on the character because of it, by name. */
+  applied: string[];
 }
 
 export interface RollDone {
   card: RollCard;
   /** Things only DiceCloud can apply (Rage's buff), when nothing can be saved there. */
   needsDiceCloud: string[];
+  after: RollAftermath;
 }
 
 /** 3D dice are seen by everyone at the table, so they're only for rolls everyone may see. */
@@ -78,8 +94,18 @@ export async function makeRoll(o: RollInput): Promise<RollDone> {
     needsDiceCloud = store.apply(exec.changes);
     plan.settle?.();
   }
+  const prop = job.kind === "cast" || job.kind === "action" ? store.prop(job.propId) : undefined;
+  const buffs = exec.changes.flatMap((c) => (c.kind === "applyProp" && store.char?.byId.get(c.propId)?.type === "buff" ? [c.propId] : []));
+  const after: RollAftermath = {
+    offers: exec.offers,
+    used: exec.used,
+    attacked: exec.attacked,
+    did: prop && !exec.blocked ? { kind: job.kind === "cast" ? "spell" : "action", name: propTitle(prop), propId: prop._id, level: exec.castLevel } : undefined,
+    applied: store.editable && store.canWrite ? buffs.filter((id) => store.countsAsEffect(id)).map((id) => propTitle(store.char!.byId.get(id)!)) : [],
+  };
   return {
     needsDiceCloud,
+    after,
     card: {
       v: 1,
       id: newCardId(),

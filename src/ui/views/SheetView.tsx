@@ -10,7 +10,11 @@ import { passiveScore } from "../../sheet/model";
 import { deathSaves, setDeathSaves } from "../../sheet/rollJobs";
 import { signed } from "../../engine/format";
 import type { Advantage, Visibility } from "../../engine/rollCard";
-import { acWith, combineAdvantage, d20Mods, speedWith } from "../../engine/situation";
+import { abilityScores } from "../../engine/attacks";
+import { type Adjusted, type Situation, acWith, cannot, combineAdvantage, d20Mods, damageTaken, speedWith, waysToMove } from "../../engine/situation";
+import { heldBy, sameEffect } from "../../rules";
+import { DAMAGE_TYPES } from "../../rules/build";
+import { acParts, defensesOf } from "../../sheet/numbers";
 import { readInstance } from "../../dm/instances";
 import { inOwlbear } from "../../obr/env";
 import { readLink, TokenVitals } from "../../obr/ids";
@@ -20,6 +24,7 @@ import { tellBackground } from "../../obr/frames";
 import { type ClickKeys, useApp, useStore } from "../context";
 import { useSituation } from "../hooks";
 import { getSceneSnapshot } from "../sceneStore";
+import { useAfterRoll } from "../effects/AfterRoll";
 import { Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
 import { TurnBanner } from "../TurnOrder";
 import { ArtDialog, CharacterPicture, useArt } from "../CharacterArt";
@@ -33,7 +38,6 @@ import { ActionsTab } from "./ActionsTab";
 import { SpellsTab } from "./SpellsTab";
 import { GearTab } from "./GearTab";
 import { FeaturesTab, NotesTab } from "./FeaturesTab";
-import { AddButton } from "../AddDialog";
 import { LogTab, gmApplyHandler } from "./LogTab";
 import { classSummary } from "./ImportView";
 
@@ -49,6 +53,15 @@ const VIS_LABEL: Record<Visibility, string> = {
 const VIS_ICON: Record<Visibility, string> = { public: "public", gm: "gm", blind: "eye-off", self: "private" };
 
 const advantageOf = (n: number): Advantage => (n > 0 ? 1 : n < 0 ? -1 : 0);
+const WAY = { fly: "fly", swim: "swim", climb: "climb", burrow: "dig" } as const;
+
+/** Passive Perception with what's on the character: advantage is 5 more, disadvantage 5 less. */
+function passiveWith(s: Situation, own: number): Adjusted {
+  const mods = d20Mods(s, { kind: "check", ability: "wisdom", skill: "perception" });
+  const adv = combineAdvantage(0, mods);
+  const because = [...(adv ? [`${(adv > 0 ? mods.gives : mods.takes).join(", ")}: ${adv > 0 ? "advantage +5" : "disadvantage −5"}`] : []), ...mods.bonus.map((b) => `${b.name} ${signed(b.value)}`)];
+  return { value: own + adv * 5 + mods.bonus.reduce((a, b) => a + b.value, 0), because };
+}
 
 export function SheetView({
   store,
@@ -89,7 +102,9 @@ export function SheetView({
   const [artOpen, setArtOpen] = useState(false);
   const [art] = useArt(store.editable ? store.id : undefined);
   const on = useSituation(store);
+  const afterRoll = useAfterRoll(store, on);
   const sheet = store.sheet;
+  const situation = useMemo(() => ({ ...on, scores: store.char ? abilityScores(store.char) : undefined }), [on, store.char]);
   const status = store.status;
 
   useEffect(() => {
@@ -163,8 +178,11 @@ export function SheetView({
   const hp = sheet.hp;
   const temp = sheet.tempHp;
   const viewer = !store.editable;
-  const hpValue = viewer && tokenVitals?.hp !== undefined ? tokenVitals.hp : hp ? Number(hp.value) || 0 : undefined;
-  const hpMax = viewer && tokenVitals?.maxHp !== undefined ? tokenVitals.maxHp : hp ? Number(hp.total) || 0 : undefined;
+  // With what's on the character: Aid's 5 more, half of it while exhausted
+  const points = store.hitPoints();
+  const hpValue = viewer && tokenVitals?.hp !== undefined ? tokenVitals.hp : points?.value;
+  const hpMax = viewer && tokenVitals?.maxHp !== undefined ? tokenVitals.maxHp : points?.max;
+  const hpChanged = !!points && points.max !== points.ownMax;
   const tempValue = viewer && tokenVitals?.tempHp !== undefined ? tokenVitals.tempHp : temp ? Number(temp.value) || 0 : 0;
   const hpPct = hpMax ? Math.max(0, Math.min(100, ((hpValue ?? 0) / hpMax) * 100)) : 0;
   const perception = sheet.skills.find((s) => s.variableName === "perception");
@@ -203,17 +221,29 @@ export function SheetView({
     }
   }
 
+  /** The healing on a card, taken by this character. */
+  const healSelf = (amount: number) => {
+    const barred = cannot(on.counted, "heal");
+    if (barred.length) return app.showToast(`${sheet.name} can't regain hit points: ${barred.join(", ")}.`, "error");
+    const before = store.hitPoints()?.value ?? 0;
+    store.changeHealth(-amount);
+    app.showToast(`${sheet.name} healed ${(store.hitPoints()?.value ?? before + amount) - before} HP`);
+  };
+
   const saves = deathSaves(store);
   const doDeathSave = (e: ClickKeys) => void roll(store, { kind: "deathSave" }, e);
 
   const concentration = store.state.concentration;
+  // Its effect is listed below, with what it does: no need to say it twice
+  const listed = !!concentration && on.effects.some((e) => e.mine && e.concentration && sameEffect(heldBy(e.on.name), concentration.name));
   const concentrationCheck = store.state.concentrationChecks?.[0];
   const doConcentrationSave = (e: ClickKeys) => {
     if (concentration && concentrationCheck) void roll(store, { kind: "concentration", dc: concentrationCheck.dc, name: concentration.name }, e);
   };
 
-  const dexMod = Number(sheet.abilities.find((a) => a.variableName === "dexterity")?.modifier) || 0;
-  const initMods = sheet.initiative ? combineAdvantage(advantageOf(sheet.initiative.advantage), d20Mods(on.counted, { kind: "check", ability: "dexterity" })) : 0;
+  const initMods = d20Mods(on.counted, { kind: "check", ability: "dexterity", skill: "initiative" });
+  const initAdv = sheet.initiative ? combineAdvantage(advantageOf(sheet.initiative.advantage), initMods) : 0;
+  const ways = sheet.speed !== undefined ? waysToMove(on.counted, sheet.speed) : [];
 
   const liveIcon =
     status.pendingWrites > 0 ? (
@@ -233,7 +263,7 @@ export function SheetView({
           : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}. Click to refresh.`;
 
   return (
-    <OnCharacterContext.Provider value={on}>
+    <OnCharacterContext.Provider value={situation}>
     <div className={`sheet sheet-${mode}`}>
       <header className="sheet-head">
         <CharacterPicture store={store} src={art.portrait?.url ?? portrait ?? sheet.picture} onEdit={store.editable ? () => setArtOpen(true) : undefined} />
@@ -322,13 +352,13 @@ export function SheetView({
 
       <div className="vitals">
         {hp ? (
-          <button type="button" className={`hp-block ${dying ? "dying" : ""}`} onClick={() => !viewer && setHpOpen(true)} disabled={viewer} title="Change hit points">
+          <button type="button" className={`hp-block ${dying ? "dying" : ""}`} onClick={() => !viewer && setHpOpen(true)} disabled={viewer} title={hpChanged ? `Change hit points. Maximum ${points!.max} now: ${points!.ownMax} on the sheet. ${points!.because.join(", ")}` : "Change hit points"}>
             <span className="hp-label">
               <Icon name="heart" size={14} /> HP
             </span>
             <span className="hp-numbers">
               <b>{hpValue}</b>
-              <span className="muted">/{hpMax}</span>
+              <span className={hpChanged ? (points!.max > points!.ownMax ? "hp-max raised" : "hp-max lowered") : "muted"}>/{hpMax}</span>
               {tempValue ? <span className="temp-hp">+{tempValue}</span> : null}
             </span>
             <span className="hp-bar">
@@ -337,14 +367,14 @@ export function SheetView({
           </button>
         ) : null}
         <div className="stat-grid">
-          {sheet.ac !== undefined ? <AdjustedStat label="AC" base={sheet.ac} now={acWith(on.counted, sheet.ac, dexMod)} /> : null}
+          {sheet.ac !== undefined ? <AdjustedStat label="AC" base={sheet.ac} now={acWith(on.counted, sheet.ac, acParts(store.char, sheet))} /> : null}
           {sheet.initiative ? (
-            <button type="button" className="stat clickable" onClick={(e) => void doInitiative(e)} title={`Roll initiative${initMods > 0 ? " (with advantage)" : initMods < 0 ? " (with disadvantage)" : ""}`}>
+            <button type="button" className="stat clickable" onClick={(e) => void doInitiative(e)} title={`Roll initiative${initAdv > 0 ? " (with advantage)" : initAdv < 0 ? " (with disadvantage)" : ""}`}>
               <span className="stat-label">Init</span>
               <span className="stat-value">{signed(sheet.initiative.bonus)}</span>
             </button>
           ) : null}
-          {sheet.speed !== undefined ? <AdjustedStat label="Speed" base={sheet.speed} now={speedWith(on.counted, sheet.speed)} /> : null}
+          {sheet.speed !== undefined ? <AdjustedStat label="Speed" base={sheet.speed} now={speedWith(on.counted, sheet.speed)} also={ways.length ? { text: ways.map((w) => `${WAY[w.way]} ${w.feet}`).join(" "), title: ways.map((w) => `${w.title}: ${w.way} ${w.feet} feet`).join(". ") } : undefined} /> : null}
           {sheet.proficiencyBonus !== undefined ? (
             <div className="stat">
               <span className="stat-label">Prof</span>
@@ -352,10 +382,7 @@ export function SheetView({
             </div>
           ) : null}
           {perception ? (
-            <div className="stat" title="Passive Perception">
-              <span className="stat-label">Passive</span>
-              <span className="stat-value">{passiveScore(perception)}</span>
-            </div>
+            <AdjustedStat label="Passive" base={passiveScore(perception)} now={passiveWith(on.counted, passiveScore(perception))} />
           ) : null}
         </div>
       </div>
@@ -384,9 +411,9 @@ export function SheetView({
         </div>
       ) : null}
 
-      {sheet.toggles.length || sheet.buffs.length || concentration || (store.editable && store.canWrite) ? (
+      {sheet.toggles.length || sheet.buffs.length || (concentration && !listed) ? (
         <div className="chips-row">
-          {concentration ? (
+          {concentration && !listed ? (
             <button
               type="button"
               className="chip concentration"
@@ -427,8 +454,6 @@ export function SheetView({
               {group.length > 1 ? ` ×${group.length}` : ""}
             </button>
           ))}
-          {/* Conditions come up often in play: Poisoned, Prone... */}
-          {store.canWrite ? <AddButton store={store} kind="buff" label="Effect" className="chip add-chip" /> : null}
         </div>
       ) : null}
 
@@ -457,10 +482,7 @@ export function SheetView({
             onHealSelf={
               viewer
                 ? undefined
-                : (amount) => {
-                    store.changeHealth(-amount);
-                    app.showToast(`${sheet.name} healed ${amount} HP`);
-                  }
+                : healSelf
             }
           />
         ) : null}
@@ -480,13 +502,11 @@ export function SheetView({
             onApply={gmApplyHandler(app)}
             onHealSelf={
               !viewer && app.lastCard.character.id === store.id && app.lastCard.player.id === app.player.id
-                ? (amount) => {
-                    store.changeHealth(-amount);
-                    app.showToast(`${sheet.name} healed ${amount} HP`);
-                  }
+                ? healSelf
                 : undefined
             }
           />
+          {afterRoll.extras}
         </DockedCard>
       ) : null}
       {app.rolling ? (
@@ -495,7 +515,8 @@ export function SheetView({
         </div>
       ) : null}
 
-      {hpOpen && hp ? <HpDialog store={store} onClose={() => setHpOpen(false)} /> : null}
+      {afterRoll.dialog}
+      {hpOpen && hp ? <HpDialog store={store} on={on.counted} onClose={() => setHpOpen(false)} /> : null}
       {formulaOpen ? (
         <FormulaDialog
           onClose={() => setFormulaOpen(false)}
@@ -554,47 +575,76 @@ function EffectDialog({ store, buff, onClose }: { store: CharacterStore; buff: D
   );
 }
 
-function HpDialog({ store, onClose }: { store: CharacterStore; onClose: () => void }) {
+function HpDialog({ store, on, onClose }: { store: CharacterStore; on: Situation; onClose: () => void }) {
   const [amount, setAmount] = useState("");
+  const [type, setType] = useState("");
+  const [magical, setMagical] = useState(false);
   const sheet = store.sheet!;
+  const points = store.hitPoints();
   const n = Math.floor(Number(amount));
   const valid = amount.trim() !== "" && Number.isFinite(n) && n >= 0;
+  const own = defensesOf(store.char);
+  const taken = valid ? damageTaken(n, type || undefined, on, own, magical) : undefined;
+  const physical = ["bludgeoning", "piercing", "slashing"].includes(type);
+  // "from nonmagical attacks": only then does it matter
+  const magicMatters = physical && damageTaken(10, type, on, own, false).amount !== damageTaken(10, type, on, own, true).amount;
+  const barred = cannot(on, "heal");
   const act = (fn: () => void) => {
     if (!valid) return;
     fn();
     onClose();
   };
+  const hurt = () => act(() => store.changeHealth(taken!.amount));
   return (
     <Dialog
       title="Hit points"
       onClose={onClose}
       actions={
         <>
-          <button type="button" className="danger" disabled={!valid} onClick={() => act(() => store.changeHealth(n))}>
-            Damage
+          <button type="button" className="danger" disabled={!valid} onClick={hurt}>
+            Damage{taken?.reason ? ` (${taken.amount})` : ""}
           </button>
-          <button type="button" className="good" disabled={!valid} onClick={() => act(() => store.changeHealth(-n))}>
+          <button type="button" className="good" disabled={!valid || barred.length > 0} title={barred.length ? `Can't regain hit points: ${barred.join(", ")}` : undefined} onClick={() => act(() => store.changeHealth(-n))}>
             Heal
           </button>
         </>
       }
     >
       <p className="muted small">
-        {sheet.hp ? `${propTitle(sheet.hp)}: ${sheet.hp.value} / ${sheet.hp.total}` : ""}
+        {sheet.hp && points ? `${propTitle(sheet.hp)}: ${points.value} / ${points.max}` : ""}
         {sheet.tempHp ? ` · ${propTitle(sheet.tempHp)}: ${sheet.tempHp.value}` : ""}
       </p>
-      <input
-        type="number"
-        min={0}
-        inputMode="numeric"
-        placeholder="Amount"
-        value={amount}
-        onChange={(e) => setAmount(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") act(() => store.changeHealth(n));
-        }}
-        aria-label="Amount"
-      />
+      <div className="hp-amount">
+        <input
+          type="number"
+          min={0}
+          inputMode="numeric"
+          placeholder="Amount"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") hurt();
+          }}
+          aria-label="Amount"
+        />
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Kind of damage" title="Kind of damage: what the character resists is taken off">
+          <option value="">any damage</option>
+          {DAMAGE_TYPES.map((t) => (
+            <option key={t}>{t}</option>
+          ))}
+        </select>
+      </div>
+      {magicMatters ? (
+        <label className="check-row">
+          <input type="checkbox" checked={magical} onChange={(e) => setMagical(e.target.checked)} /> From a magical attack
+        </label>
+      ) : null}
+      {taken?.reason ? (
+        <p className="small">
+          {n} → <b>{taken.amount}</b> ({taken.because})
+        </p>
+      ) : null}
+      {barred.length ? <p className="small warn-text">Can't regain hit points: {barred.join(", ")}.</p> : null}
       <div className="row gap wrap top-gap">
         {sheet.tempHp ? (
           <button type="button" disabled={!valid} onClick={() => act(() => store.setTempHitPoints(n))}>
@@ -602,7 +652,7 @@ function HpDialog({ store, onClose }: { store: CharacterStore; onClose: () => vo
           </button>
         ) : null}
         {sheet.hp ? (
-          <button type="button" disabled={!valid} onClick={() => act(() => store.changeAttribute(sheet.hp!._id, "set", n, "Hit points"))}>
+          <button type="button" disabled={!valid} onClick={() => act(() => store.setVitals({ hp: n }, true))}>
             Set HP to this
           </button>
         ) : null}

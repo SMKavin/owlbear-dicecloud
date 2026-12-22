@@ -89,6 +89,14 @@ export async function getPartyMembers(): Promise<PartyMember[]> {
   return dedupe((await OBR.party.getPlayers()).map(toMember));
 }
 
+/** The same, and this player. */
+export async function getEveryone(): Promise<PartyMember[]> {
+  if (!inOwlbear) return [];
+  const others = await getPartyMembers();
+  const [id, name, color, role, metadata] = await Promise.all([OBR.player.getId(), OBR.player.getName(), OBR.player.getColor(), OBR.player.getRole(), OBR.player.getMetadata()]);
+  return [...others.filter((m) => m.id !== id), { id, name, color, role, info: readParty(metadata) }];
+}
+
 export function onPartyChange(cb: (members: PartyMember[]) => void): () => void {
   if (!inOwlbear) return () => undefined;
   let stop: (() => void) | undefined;

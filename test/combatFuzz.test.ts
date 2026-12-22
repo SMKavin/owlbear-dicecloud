@@ -10,6 +10,8 @@ import {
   type Effect,
   addCombatants,
   addEffect,
+  doneWith,
+  effectFrom,
   emptyCombat,
   endEffects,
   fightView,
@@ -19,9 +21,11 @@ import {
   previousTurn,
   removeCombatant,
   retargetEffect,
+  saveAgainst,
   setInitiative,
   turnOrder,
 } from "../src/dm/combat";
+import { LIBRARY, findDef, heldBy, isInstant, sameEffect } from "../src/rules";
 
 /** The same numbers every run. */
 function random(seed: number) {
@@ -36,6 +40,8 @@ function random(seed: number) {
 }
 
 const CONDS = ["prone", "restrained", "paralyzed", "blinded"];
+/** Everything that can be on someone in a fight. */
+const REAL = LIBRARY.filter((d) => !isInstant(d) && d.on !== "none");
 
 function play(seed: number) {
   const rnd = random(seed);
@@ -120,6 +126,34 @@ function play(seed: number) {
       const to = [pick(ids), pick(ids), "gone"];
       steps.push(`${e.name} on ${to.join("+")} instead`);
       apply(retargetEffect(s, e.id, to, (id, c) => on.get(id)!.has(c)).conditions);
+    } else if (roll < 0.93 && s.todo?.length) {
+      // A save that was due: made or not
+      const t = pick(s.todo);
+      const e = s.effects.find((x) => x.id === t.effect);
+      const ok = rnd() < 0.6;
+      steps.push(`${t.who} ${ok ? "saves" : "fails"} against ${t.what.name}`);
+      doneWith(s, t.id);
+      expect(s.todo?.some((x) => x.id === t.id) ?? false).toBe(false);
+      if (e && t.kind === "again" && e.targets.includes(t.who)) {
+        const r = saveAgainst(e, t.who, ok);
+        if (r.saves) e.saves = r.saves;
+        if (r.result === "over") apply(e.targets.length > 1 ? retargetEffect(s, e.id, e.targets.filter((x) => x !== t.who)).conditions : endEffects(s, [e]));
+        else expect(e.targets).toContain(t.who);
+      }
+    } else if (roll < 0.97) {
+      // Something from the library
+      const def = pick(REAL);
+      const source = rnd() < 0.8 ? pick(ids) : undefined;
+      const told = { pick: def.picks && pick(def.picks), level: def.lv !== undefined ? Math.min(9, def.lv + Math.floor(rnd() * 3)) : undefined };
+      for (const [k, made] of effectFrom(def, told, { targets: [...new Set([pick(ids), pick(ids)])], source }, rnd() < 0.15 ? { secret: true } : {}).entries()) {
+        steps.push(`${def.name} on ${made.targets.join("+")}`);
+        const before = s.effects.length;
+        const r = addEffect(s, { ...made, id: `e${i}-${k}`, round: s.round }, (id, c) => on.get(id)!.has(c));
+        apply(r.conditions);
+        expect(r.effect, def.name).toBeDefined();
+        expect(s.effects.length - before, def.name).toBeLessThanOrEqual(1);
+        if (r.effect?.concentration) conc.set(r.effect.source!, heldBy(def.name));
+      }
     } else {
       // Now and then someone who has just left
       const targets = [pick(ids), pick(ids), rnd() < 0.2 ? "gone" : pick(ids)];
@@ -139,7 +173,7 @@ function play(seed: number) {
         round: s.round,
       };
       steps.push(`effect ${e.name} on ${targets.join("+")}`);
-      const r = addEffect(s, e, (c) => conc.get(c.id), (id, c) => on.get(id)!.has(c));
+      const r = addEffect(s, e, (id, c) => on.get(id)!.has(c));
       apply(r.conditions);
       if (r.effect?.concentration) conc.set(r.effect.source!, e.name);
     }
@@ -163,7 +197,21 @@ function play(seed: number) {
       for (const [t, list] of Object.entries(e.applied ?? {})) for (const c of list) expect(on.get(t)?.has(c), `${why}: ${e.name} says it gave ${t} ${c}`).toBe(true);
     }
     // One concentration at a time
-    for (const id of here) expect(new Set(s.effects.filter((e) => e.concentration && e.source === id).map((e) => e.name)).size, why).toBeLessThanOrEqual(1);
+    for (const id of here) {
+      const held = s.effects.filter((e) => e.concentration && e.source === id);
+      expect(held.every((e) => sameEffect(heldBy(e.name), heldBy(held[0].name))), why).toBe(true);
+    }
+    // The same thing from the same one is on nobody twice (once a source has left, nobody can tell whose it was)
+    for (const e of s.effects.filter((x) => x.source)) {
+      for (const o of s.effects) {
+        if (o === e || o.source !== e.source || !!o.secret !== !!e.secret || !findDef(e.name) || o.name !== e.name || o.pick !== e.pick) continue;
+        expect(o.targets.filter((t) => e.targets.includes(t)), `${why}: ${e.name} twice`).toEqual([]);
+      }
+    }
+    // What's due is somebody's here, each once, and not for longer than a turn
+    for (const t of s.todo ?? []) expect(here.has(t.who), `${why}: ${t.id}`).toBe(true);
+    expect(new Set((s.todo ?? []).map((t) => t.id)).size, why).toBe(s.todo?.length ?? 0);
+    if (!s.started) expect(s.todo ?? [], why).toEqual([]);
     // What the DM and players see has the same turn, and nobody twice
     const view = fightView(s, { role: "GM", tokens: new Map(), conditions: new Map() });
     expect(view.rows.length, why).toBe(s.combatants.length);
@@ -176,6 +224,6 @@ function play(seed: number) {
 
 describe("made-up fights", () => {
   it("stay in order whatever happens", () => {
-    for (let seed = 1; seed <= 250; seed++) play(seed);
-  });
+    for (let seed = 1; seed <= Number(process.env.FIGHTS ?? 300); seed++) play(seed);
+  }, 600_000);
 });

@@ -8,6 +8,7 @@
  */
 import type { CharacterData, DCProp } from "../dicecloud/types";
 import type { PropView } from "../engine/scope";
+import type { OwnEffect } from "./ownEffects";
 
 export interface Override {
   value: number;
@@ -37,6 +38,26 @@ export interface LocalState {
   concentration?: { name: string; propId?: string; since: number };
   /** Concentration saves still to roll, one per time damage was taken. */
   concentrationChecks?: ConcentrationCheck[];
+  /** When concentration last started or ended. */
+  concAt?: number;
+  /** Effects the sheet keeps itself (see ownEffects.ts). */
+  effects?: OwnEffect[];
+  /** Hit points above the sheet's own maximum, from Aid and the like. */
+  extraHp?: number;
+  /** The turn order's effects whose hit points this sheet has taken already, with the temporary ones they gave (0: none). */
+  taken?: { fight: string; effects: Record<string, number> };
+  /** The last turns that were counted, so two tabs don't count one twice. */
+  turnsTaken?: string[];
+  /** When hit points last went down without the character being hurt. */
+  quiet?: number;
+  /** Notes from the GM's browser that are done with (see obr/inbox.ts). */
+  notes?: string[];
+  /**
+   * Changes to its hit points made on its tokens that are taken over (see
+   * obr/vitals.ts): the first, second… since the sheet's note of that time,
+   * and what the token showed then.
+   */
+  tokenEdits?: { token: string; at: number; n: number; hp?: number; temp?: number }[];
   updatedAt: number;
 }
 

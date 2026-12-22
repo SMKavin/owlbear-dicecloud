@@ -35,7 +35,9 @@ import {
 } from "./scope";
 import type { Advantage, RollEntry } from "./rollCard";
 import { signed } from "./format";
-import { type D20Kind, type Situation, combineAdvantage, d20Mods, describeMods, failNote } from "./situation";
+import type { AttackKind } from "../rules";
+import { abilityScores, attackKinds } from "./attacks";
+import { type D20Kind, type Offer, type Situation, cannot, combineAdvantage, d20Mods, damageMods, damageTaken, describeMods, failNote } from "./situation";
 
 export type StateChange =
   /** Damage (positive) or restore (negative) an attribute, or set its value. */
@@ -81,7 +83,7 @@ export interface ExecutorOptions {
   onPhysical?: () => void;
   /** Effects used a moment ago that DiceCloud hasn't sent back yet, which count as active. */
   effectPending?: EffectPending;
-  /** What's on the character in the fight (Bless, Poisoned): it counts for d20 rolls. */
+  /** What's on the character (Bless, Poisoned): it counts for d20 rolls and damage. */
   situation?: Situation;
 }
 
@@ -92,6 +94,10 @@ export interface D20Roll {
   kind: D20Kind;
   /** "dexterity"; "death" for a death save. */
   ability?: string;
+  /** "stealth"; "initiative" for an initiative roll. */
+  skill?: string;
+  /** An attack: what kind. */
+  attack?: readonly AttackKind[];
   /** Advantage the sheet gives it. */
   own?: Advantage;
   /** The player's choice, which wins. */
@@ -140,6 +146,14 @@ export class ActionExecutor {
   physical = false;
   /** Set when an action couldn't be used (no uses left, missing resources). */
   blocked = false;
+  /** What the player can add to a roll after it (Guidance, Hex's damage). */
+  offers: Offer[] = [];
+  /** Effects that were good for one roll, and were used for this one. */
+  used: { id: string; title: string }[] = [];
+  /** It was an attack, which ends some effects (Invisibility). */
+  attacked = false;
+  /** The level a spell was cast at. */
+  castLevel?: number;
 
   constructor(private opts: ExecutorOptions) {
     this.scope = new CharacterScope(opts.char, opts.view, this.action);
@@ -201,7 +215,9 @@ export class ActionExecutor {
    */
   async rollD20(roll: D20Roll) {
     const own = roll.own ?? 0;
-    const mods = d20Mods(this.opts.situation, roll);
+    const mods = d20Mods(this.opts.situation, { ...roll, scores: abilityScores(this.char) });
+    this.offers.push(...mods.offers);
+    this.used.push(...mods.uses);
     const advantage = roll.chosen || (await this.opts.input.advantage(combineAdvantage(own, mods), roll.label));
     const count = advantage === 0 ? 1 : 2;
     const requests = [{ number: count, diceSize: 20 }, ...mods.dice.map((d) => ({ number: 1, diceSize: d.size }))];
@@ -219,7 +235,71 @@ export class ActionExecutor {
     const values = dice.roll(count, 20);
     const extras = mods.dice.map((d) => ({ ...d, value: dice.roll(1, d.size)[0] }));
     const flat = mods.bonus.map((b) => b.value);
-    return { ...d20Result(values, advantage, roll.bonus, extras, flat), advantage, note: describeMods(mods, own, advantage), fails: failNote(mods, roll.kind) };
+    const r = d20Result(values, advantage, roll.bonus, extras, flat, mods.least?.value);
+    const over = mods.uses.length ? `${[...new Set(mods.uses.map((u) => u.title))].join(", ")}: used up.` : undefined;
+    const note = [describeMods(mods, own, advantage, r.natural), over].filter(Boolean).join(" ") || undefined;
+    return { ...r, advantage, note, fails: failNote(mods, roll.kind) };
+  }
+
+  /** Roll a few dice at once, with 3D dice when they're used: values for each request. */
+  private async rollPlain(requests: { number: number; diceSize: number }[], label: string): Promise<number[][]> {
+    if (!requests.length) return [];
+    let dice: DiceSource = new RandomDice();
+    if (!this.opts.roller.isLocal) {
+      try {
+        dice = new PoolDice(await this.opts.roller.rollBatch(requests, { label, characterName: this.opts.characterName }));
+        this.physical = true;
+        this.opts.onPhysical?.();
+      } catch (err) {
+        console.warn("3D dice roll failed, using local dice", err);
+      }
+    }
+    return requests.map((r) => dice.roll(r.number, r.diceSize));
+  }
+
+  /**
+   * What's on the character adds to the damage of an attack that hit: Rage's
+   * bonus goes in with the weapon's own damage, Divine Favor's radiant is a
+   * line of its own. `from`: where the attack's entries start.
+   */
+  async addToDamage(title: string, kinds: readonly AttackKind[], from: number, crit: boolean) {
+    const mods = damageMods(this.opts.situation, kinds, abilityScores(this.char));
+    if (!mods.extra.length && !mods.half.length && !mods.offers.length) return;
+    const dealt = this.entries.slice(from).filter((e) => e.kind === "damage" && !e.appliedToSelf);
+    const main = dealt.find((e) => typeof e.total === "number");
+    this.used.push(...mods.uses);
+    this.offers.push(...mods.offers.map((o) => ({ ...o, damage: o.damage || String(main?.damageType ?? ""), dice: crit ? doubled(o.dice) : o.dice })));
+    const terms = mods.extra.map((x) => ({ ...x, d: /^(-?)(\d+)d(\d+)$/.exec(x.dice ?? "") }));
+    const requests = terms.filter((x) => x.d).map((x) => ({ number: Number(x.d![2]) * (crit ? 2 : 1), diceSize: Number(x.d![3]) }));
+    const rolled = await this.rollPlain(requests, `${title}: more damage`);
+    let at = 0;
+    for (const x of terms) {
+      const request = x.d ? requests[at] : undefined;
+      const values = x.d ? rolled[at++] : [];
+      const sign = x.d?.[1] === "-" ? -1 : 1;
+      const amount = sign * values.reduce((a, b) => a + b, 0) + (x.bonus ?? 0);
+      const dice = request ? `${request.number}d${request.diceSize} [${values.join(", ")}]` : "";
+      const bonus = x.bonus ? (dice ? signed(x.bonus, true) : String(Math.abs(x.bonus))) : "";
+      const text = [dice, bonus].filter(Boolean).join(" ");
+      if (main && (!x.type || x.type === main.damageType)) {
+        const minus = request ? sign < 0 : (x.bonus ?? 0) < 0;
+        main.breakdown = `${main.breakdown ?? main.total} ${minus ? "−" : "+"} ${text} (${x.title})`;
+        const total = (main.total as number) + amount;
+        // Reduce takes damage off, but a hit still does something
+        main.total = amount < 0 && (main.total as number) > 0 ? Math.max(1, total) : total;
+      } else if (amount > 0) {
+        const entry: RollEntry = { kind: "damage", label: x.title, breakdown: dice ? text : undefined, total: amount, damageType: x.type, crit: crit && !!dice };
+        const last = this.entries.lastIndexOf(dealt[dealt.length - 1]);
+        if (last >= 0) {
+          this.entries.splice(last + 1, 0, entry);
+          dealt.push(entry);
+        } else this.entries.push(entry);
+      }
+    }
+    if (mods.half.length) {
+      for (const e of dealt) if (typeof e.total === "number") e.total = Math.floor(e.total / 2);
+      if (dealt.length) this.entries.push({ kind: "info", text: `${mods.half.join(" and ")}: half damage, which is counted.`, why: true });
+    }
   }
 
   /** After a d20 roll's entry: what the fight did to it. */
@@ -310,12 +390,24 @@ export class ActionExecutor {
     // Checked before anything is spent: a second click on Rage mustn't take a second use
     const useless = uselessBecause(this.char, this.opts.view, this.view(prop), this.opts.effectPending);
     if (useless) throw new NothingToDo(`${propTitle(prop)} wasn't used: ${useless}.`);
+    if (prop.type === "action") {
+      if (prop.actionType === "reaction") this.warnIfCannot("react", "take reactions");
+      else if (["action", "bonus", "attack"].includes(prop.actionType)) this.warnIfCannot("act", "take actions");
+    }
     await this.applyTask(prop, NO_TARGET);
+  }
+
+  /** It's still rolled: the table decides. But something on the character says it can't. */
+  private warnIfCannot(what: "act" | "react" | "cast" | "speak" | "concentrate", words: string) {
+    const why = cannot(this.opts.situation, what);
+    if (why.length) this.entries.push({ kind: "warning", label: why.join(", "), text: `can't ${words}.` });
+    return why.length > 0;
   }
 
   /** Entry point: cast a spell with a slot, as a ritual or without a slot. */
   async castSpell(spell: DCProp, opts: SpellCastOptions) {
     spell = this.view(spell);
+    if (!this.warnIfCannot("act", "take actions") && !this.warnIfCannot("cast", "cast spells") && spell.verbal) this.warnIfCannot("speak", "speak, and this spell needs words");
     let slotLevel: number = spell.level || 0;
     let message: string;
     if (opts.withoutSlot || slotLevel === 0) {
@@ -338,6 +430,7 @@ export class ActionExecutor {
       message = `Cast with a level ${slotLevel} spell slot`;
     }
     this.push({ kind: "info", text: message });
+    this.castLevel = slotLevel;
     this.action.push("~slotLevel", { value: slotLevel });
     this.action.push("slotLevel", { value: slotLevel });
     this.blocked = false;
@@ -379,12 +472,16 @@ export class ActionExecutor {
     await this.spendResources(prop, targets);
 
     const attack = prop.attackRoll;
+    let hit: { from: number; kinds: AttackKind[]; crit: boolean } | undefined;
     if (attack && (attack.calculation || attack.parseNode || attack.valueNode)) {
-      if (targets.self) await this.applyAttackToSelf(prop, attack);
-      else await this.applyAttackWithoutTarget(prop, attack);
+      const kinds = attackKinds(this.char, prop);
+      this.attacked = true;
+      const r = targets.self ? await this.applyAttackToSelf(prop, attack, kinds) : await this.applyAttackWithoutTarget(prop, attack, kinds);
+      if (!r.criticalMiss) hit = { from: this.entries.length, kinds, crit: r.criticalHit };
     }
     await this.afterTriggers(prop, targets);
     await this.applyChildren(prop, targets);
+    if (hit && !prop.silent) await this.addToDamage(propTitle(prop), hit.kinds, hit.from, hit.crit);
     if (prop.actionType === "event" && prop.variableName) {
       this.changes.push({ kind: "event", eventName: prop.variableName });
       this.push({ kind: "info", text: `Reset: ${prop.name || prop.variableName}` });
@@ -581,13 +678,13 @@ export class ActionExecutor {
     };
   }
 
-  private async rollAttack(prop: DCProp, attack: CalcField) {
+  private async rollAttack(prop: DCProp, attack: CalcField, kinds: AttackKind[]) {
     for (const key of ["~attackHit", "~attackMiss", "~criticalHit", "~criticalMiss", "~attackRoll"]) {
       this.action.push(key, {});
     }
     const bonus = this.attackBonus(prop, attack);
     const own: Advantage = attack.advantage && !attack.disadvantage ? 1 : !attack.advantage && attack.disadvantage ? -1 : 0;
-    const r = await this.rollD20({ label: `${propTitle(prop)}: attack`, bonus, kind: "attack", own });
+    const r = await this.rollD20({ label: `${propTitle(prop)}: attack`, bonus, kind: "attack", own, attack: kinds });
     this.action.set("~attackDiceRoll", { value: r.natural });
     this.action.set("~attackRoll", { value: r.total });
     const crit = this.critTargets();
@@ -598,8 +695,8 @@ export class ActionExecutor {
     return { ...r, criticalHit, criticalMiss, bonus };
   }
 
-  private async applyAttackWithoutTarget(prop: DCProp, attack: CalcField) {
-    const r = await this.rollAttack(prop, attack);
+  private async applyAttackWithoutTarget(prop: DCProp, attack: CalcField, kinds: AttackKind[]) {
+    const r = await this.rollAttack(prop, attack, kinds);
     if (!r.criticalMiss) this.action.set("~attackHit", { value: true });
     if (!r.criticalHit) this.action.set("~attackMiss", { value: true });
     this.push({
@@ -613,10 +710,11 @@ export class ActionExecutor {
       natural: r.natural,
     }, prop);
     if (!prop.silent) this.explainD20(r);
+    return r;
   }
 
-  private async applyAttackToSelf(prop: DCProp, attack: CalcField) {
-    const r = await this.rollAttack(prop, attack);
+  private async applyAttackToSelf(prop: DCProp, attack: CalcField, kinds: AttackKind[]) {
+    const r = await this.rollAttack(prop, attack, kinds);
     const armor: any = this.scope.get("armor");
     const ac = typeof armor === "object" && armor ? Number(armor.value) : Number(armor);
     let label = r.criticalHit ? "Critical Hit!" : r.criticalMiss ? "Critical Miss!" : "To Hit";
@@ -639,6 +737,7 @@ export class ActionExecutor {
       natural: r.natural,
     }, prop);
     if (!prop.silent) this.explainD20(r);
+    return r;
   }
 
   // -------------------------------------------------------------------------
@@ -715,8 +814,13 @@ export class ActionExecutor {
         if (saved && damageOnSave !== undefined) toApply = damageOnSave;
       }
       toApply = this.applyMultipliers(toApply, damageType, isHealing);
-      this.changes.push({ kind: "health", amount: isHealing ? -toApply : toApply, damageType: isHealing ? "healing" : damageType });
-      entry.text = isHealing ? `Healed ${toApply} HP` : `Took ${toApply} damage`;
+      // What's on the character counts too: Stoneskin, or a chill touch that keeps wounds open
+      const barred = isHealing ? cannot(this.opts.situation, "heal") : [];
+      const taken = isHealing ? undefined : damageTaken(toApply, damageType, this.opts.situation, {}, true);
+      if (taken) toApply = taken.amount;
+      if (barred.length) toApply = 0;
+      if (toApply) this.changes.push({ kind: "health", amount: isHealing ? -toApply : toApply, damageType: isHealing ? "healing" : damageType });
+      entry.text = barred.length ? `Can't regain hit points: ${barred.join(", ")}` : isHealing ? `Healed ${toApply} HP` : `Took ${toApply} damage${taken?.because ? ` (${taken.because})` : ""}`;
       entry.appliedToSelf = true;
     }
 
@@ -1065,6 +1169,20 @@ export function abilityOf(prop: { ability?: unknown; variableName?: unknown } | 
   return base === "death" ? "death" : undefined;
 }
 
+/** Twice the dice, for a critical hit: "1d6 + 3" → "2d6 + 3". */
+export function doubled(dice: string | undefined): string | undefined {
+  return dice?.replace(/(\d+)d(\d+)/g, (_m, n: string, size: string) => `${Number(n) * 2}d${size}`);
+}
+
+/** "sleightOfHand" → "sleight of hand": a skill as effects name it. */
+export function skillWords(variableName: string | undefined): string | undefined {
+  return variableName
+    ?.replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
 /** What's added to a d20 besides its modifier: a die (Bless's d4, Bane's taken off). */
 export interface RolledExtra {
   name?: string;
@@ -1077,20 +1195,22 @@ export interface RolledExtra {
  * Pick the kept d20 and format it like DiceCloud: "1d20 [ 14, ~~3~~ ] + 7",
  * and then what else is added: "+ 1d4 [3]".
  */
-export function d20Result(values: number[], advantage: Advantage, modifier: number, extras: RolledExtra[] = [], flat: number[] = []) {
+export function d20Result(values: number[], advantage: Advantage, modifier: number, extras: RolledExtra[] = [], flat: number[] = [], least = 0) {
   let natural: number;
   let breakdown: string;
   const mod = signed(modifier, true);
+  const shown = (n: number) => (n < least ? `${n} → ${least}` : String(n));
   if (advantage !== 0 && values.length >= 2) {
     const [a, b] = values;
     const keepFirst = advantage === 1 ? a >= b : a <= b;
     natural = keepFirst ? a : b;
-    breakdown = keepFirst ? `1d20 [ ${a}, ~~${b}~~ ] ${mod}` : `1d20 [ ~~${a}~~, ${b} ] ${mod}`;
+    breakdown = keepFirst ? `1d20 [ ${shown(a)}, ~~${b}~~ ] ${mod}` : `1d20 [ ~~${a}~~, ${shown(b)} ] ${mod}`;
   } else {
     natural = values[0];
-    breakdown = `1d20 [${natural}] ${mod}`;
+    breakdown = `1d20 [${shown(natural)}] ${mod}`;
   }
-  let total = natural + modifier;
+  // The dice show what they show: a natural 1 stays one, whatever it counts as
+  let total = Math.max(natural, least) + modifier;
   for (const e of extras) {
     breakdown += ` ${e.sign < 0 ? "−" : "+"} 1d${e.size} [${e.value}]`;
     total += e.sign * e.value;

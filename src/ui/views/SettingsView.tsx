@@ -224,8 +224,13 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
         )}
         {toggle(
           "fightEffects",
-          "Count the fight's effects in my sheet's rolls, AC and speed",
+          "Count what's on my character in its rolls, AC, speed and hit points",
           "Bless adds its d4, Poisoned gives disadvantage, Haste adds 2 to AC. The sheet shows each one, and you can switch any of them off there.",
+        )}
+        {toggle(
+          "placeEffects",
+          "Put a spell's effect on somebody after casting it",
+          "Rage or Shield goes on your character by itself, and Bless asks who it's on. Off: the card of the roll has a button for it.",
         )}
         {toggle("notifyRolls", "Show a notification for every roll at the table")}
       </Section>

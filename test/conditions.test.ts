@@ -15,7 +15,6 @@ import {
   tokenConditions,
 } from "../src/dm/conditionNames";
 import { CONDITIONS_KEY } from "../src/obr/ids";
-import { EFFECT_PRESETS, findPreset, searchPresets } from "../src/dm/effects";
 
 const CM = ["Blinded", "Concentrating", "Exhausted", "Prone", "Blessed", "Hunters Mark", "Incapacitated"];
 
@@ -67,28 +66,5 @@ describe("a token's conditions", () => {
 
   it("list the 5e ones first, in their usual order", () => {
     expect(sortConditions(["blessed", "prone", "blinded", "prone"])).toEqual(["blinded", "prone", "blessed"]);
-  });
-});
-
-describe("effect presets", () => {
-  it("finds spells by name, start of a word, or what they give", () => {
-    expect(searchPresets("bless")[0].name).toBe("Bless");
-    expect(searchPresets("person")[0].name).toBe("Hold Person");
-    expect(searchPresets("hunters")[0].name).toBe("Hunter's Mark");
-    expect(searchPresets("paralyzed").map((p) => p.name)).toEqual(["Hold Monster", "Hold Person"]);
-    expect(searchPresets("")).toHaveLength(EFFECT_PRESETS.length);
-    expect(searchPresets("zzzz")).toEqual([]);
-  });
-
-  it("know how long they last, concentration, conditions and markers", () => {
-    const hold = findPreset("hold person")!;
-    expect([hold.rounds, hold.concentration, hold.conditions, hold.countOn, hold.when, hold.remind]).toEqual([10, true, ["paralyzed"], "target", "end", true]);
-    expect(findPreset("Bless")!.markers).toEqual(["Blessed"]);
-    // Every marker a preset uses is one Condition Markers has
-    const known = new Set(["Blessed", "Baned", "Inspired", "Blink", "Blur", "Compelled Duel", "Confused", "Divine Favor", "Dodge", "Highlighted", "Flying", "Hastened", "Hexed", "Hunters Mark", "Mage Armor", "Mirror Image", "Raging", "Holding Action", "Sanctuary", "Shield of Faith", "Spirit Guardians", "Warding Bond"]);
-    for (const p of EFFECT_PRESETS) for (const m of p.markers ?? []) expect(known.has(m), `${p.name}: ${m}`).toBe(true);
-    // Conditions are the 5e ones
-    const basic = new Set(["blinded", "charmed", "deafened", "exhaustion", "frightened", "grappled", "incapacitated", "invisible", "paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"]);
-    for (const p of EFFECT_PRESETS) for (const c of p.conditions ?? []) expect(basic.has(c), `${p.name}: ${c}`).toBe(true);
   });
 });

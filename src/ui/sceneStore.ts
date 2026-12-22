@@ -22,6 +22,8 @@ export interface SceneSnapshot {
   fight?: CombatState;
   /** How long the last broadcast fight change took to arrive, in ms. */
   fightDelay?: number;
+  /** The last fight known to have ended. */
+  ended?: string;
 }
 
 let snapshot: SceneSnapshot = { ready: false, loaded: !inOwlbear, items: [], metadata: {} };
@@ -43,7 +45,7 @@ function start() {
       const m = readFightMessage(e.data);
       if (!m) return;
       sync = fromBroadcast(sync, m);
-      emit({ fight: sync.fight, fightDelay: m.at ? Math.max(0, Date.now() - m.at) : undefined });
+      emit({ fight: sync.fight, ended: sync.ended?.id, fightDelay: m.at ? Math.max(0, Date.now() - m.at) : undefined });
     });
     watchScene(
       async (current) => {
@@ -77,7 +79,8 @@ function start() {
   });
 }
 
-function subscribe(listener: () => void) {
+/** Called whenever anything of it changes. */
+export function subscribeScene(listener: () => void) {
   start();
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -89,5 +92,5 @@ export function getSceneSnapshot(): SceneSnapshot {
 
 /** The open scene, kept current. */
 export function useScene(): SceneSnapshot {
-  return useSyncExternalStore(subscribe, getSceneSnapshot, getSceneSnapshot);
+  return useSyncExternalStore(subscribeScene, getSceneSnapshot, getSceneSnapshot);
 }
