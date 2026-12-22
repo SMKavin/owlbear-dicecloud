@@ -7,7 +7,8 @@ import { describe, expect, it } from "vitest";
 import type { Item } from "@owlbear-rodeo/sdk";
 import { type CombatState, type Effect, addCombatants, addEffect, emptyCombat } from "../src/dm/combat";
 import { isNewRoll, newKind, rememberRolls } from "../src/dm/fightStore";
-import { MONSTER_KEY } from "../src/dm/instances";
+import { MONSTER_KEY, type MonsterInstance, readInstance } from "../src/dm/instances";
+import { applyDifference, changeInstanceOn } from "../src/dm/instanceStore";
 import { outdatedMarks } from "../src/dm/tokenMarks";
 import { plural } from "../src/engine/format";
 import { readBubbleStats, readShownAc, showAc, writeBubbleStats } from "../src/obr/bubbles";
@@ -135,10 +136,33 @@ describe("a combatant follows its token", () => {
     expect(newKind(c, token("x", monster))).toMatchObject({ kind: "monster", monsterId: "srd:orc", name: "Orc 1" });
     expect(newKind(c, token("x", linked))).toMatchObject({ kind: "character", characterId: "bob", name: "Bob" });
     expect(newKind(c, token("x", {}))).toBeUndefined();
-    expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc" }, token("x", monster))).toBeUndefined();
+    expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc", name: "Orc 1" }, token("x", monster))).toBeUndefined();
+    // Renamed on its sheet: the turn order calls it that too
+    expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc", name: "Orc" }, token("x", monster))).toMatchObject({ kind: "monster", name: "Orc 1" });
     expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc" }, token("x", {}))).toMatchObject({ kind: "other" });
     // Off the map (another scene, deleted): it stays what it was
     expect(newKind({ ...c, kind: "monster" }, undefined)).toBeUndefined();
+  });
+});
+
+describe("a monster changed twice at once", () => {
+  it("keeps the damage that came while the turn moved on", () => {
+    const orc = token("orc", { ...monster, [BUBBLES_KEY]: { health: 15, "max health": 15, "armor class": 13, hide: true } });
+    const before = readInstance(orc)!;
+    // The turn moves on: its legendary actions come back
+    const after: MonsterInstance = { ...before, legendaryUsed: 0, concentration: undefined, spent: { Breath: 1 } };
+    // Meanwhile someone hits it
+    changeInstanceOn(orc, (m) => void (m.hp = 6));
+    changeInstanceOn(orc, (m) => applyDifference(m, before, after));
+    expect(readInstance(orc)).toMatchObject({ hp: 6, spent: { Breath: 1 } });
+    expect(readBubbleStats(orc.metadata).hp).toBe(6);
+  });
+
+  it("takes away what's gone", () => {
+    const before = { id: "a", hp: 5, concentration: "Bless", name: "Orc" } as unknown as MonsterInstance;
+    const now = { ...before, hp: 3 };
+    applyDifference(now, before, { ...before, concentration: undefined, name: "Grom" });
+    expect(now).toEqual({ id: "a", hp: 3, concentration: undefined, name: "Grom" });
   });
 });
 

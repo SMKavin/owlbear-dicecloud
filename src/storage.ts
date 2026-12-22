@@ -13,12 +13,26 @@ export function readJSON<T>(key: string, fallback: T): T {
   }
 }
 
-export function writeJSON(key: string, value: unknown) {
+/** Save something in this browser. False when it couldn't be (storage is full, or off). */
+export function writeJSON(key: string, value: unknown): boolean {
   try {
     if (value === undefined) localStorage.removeItem(PREFIX + key);
     else localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    return true;
   } catch (err) {
     console.warn("Couldn't save to local storage", err);
+    return false;
+  }
+}
+
+/** Names of what's saved that start like this, without this extension's own prefix. */
+export function savedKeys(start: string): string[] {
+  try {
+    return Object.keys(localStorage)
+      .filter((k) => k.startsWith(PREFIX + start))
+      .map((k) => k.slice(PREFIX.length));
+  } catch {
+    return [];
   }
 }
 

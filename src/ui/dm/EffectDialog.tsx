@@ -154,7 +154,13 @@ export function EffectDialog({
           onChange={(e) => {
             setQuery(e.target.value);
             setName(e.target.value);
+            if (!picked) return;
+            // Something else after all: what came with the one picked goes
             setPicked(undefined);
+            setConditions([]);
+            setMarkers([]);
+            setNote("");
+            setRemind(false);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && results[0] && !picked) {

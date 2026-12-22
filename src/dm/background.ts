@@ -21,6 +21,7 @@ import { deleteInstance } from "./instanceStore";
 import { duplicateToken, loadDmSettings, migrateLegacy, separateCopies } from "./tokens";
 import { addTokens, followTokens, loadCombat, reconcileConcentration, removeTokens, takeInitiativeRolls } from "./fightStore";
 import { startMapStats } from "./mapStats";
+import { watchScene } from "../obr/scene";
 import { publishGmKey } from "../obr/sealed";
 import { conditionsByToken, setConcentratingMarker } from "./conditions";
 import { updateMarks } from "./tokenMarks";
@@ -224,33 +225,53 @@ function startWatchers(): () => void {
     );
   };
 
+  /** Counts scenes: what was read from one isn't for the next. */
+  let scene = 0;
+  const look = async (items: Item[], mine: number) => {
+    const steps: (() => Promise<unknown>)[] = [
+      async () => {
+        const fixed = await separateCopies(items);
+        if (fixed) void notify(fixed === 1 ? "The copied monster is a new one, with its own HP" : `${fixed} copied monsters are new ones, with their own HP`);
+      },
+      async () => {
+        const moved = await migrateLegacy(items);
+        if (moved) void notify(`${moved} monster${moved === 1 ? "" : "s"} from an older version now keep${moved === 1 ? "s" : ""} their HP on the token`);
+      },
+      () => takeInitiativeRolls(items),
+      () => followTracker(items),
+      () => followTokens(items),
+      () => reconcileConcentration(),
+      () => refreshMarks(),
+      async () => {
+        // Condition Markers' "Concentrating" marker, when concentration starts or stops
+        const now = await concentrationOf(items);
+        const markers = concPrimed && (await loadDmSettings()).concentrationMarkers;
+        if (mine !== scene) return;
+        const changed = markers ? [...now].filter(([tokenId, conc]) => lastConc.has(tokenId) && !!lastConc.get(tokenId) !== !!conc) : [];
+        lastConc.clear();
+        for (const [k, v] of now) lastConc.set(k, v);
+        concPrimed = true;
+        for (const [tokenId, conc] of changed) await setConcentratingMarker(tokenId, !!conc).catch(() => undefined);
+      },
+    ];
+    for (const step of steps) {
+      if (mine !== scene) return;
+      await step();
+    }
+  };
+  /** One look at a time: what changes meanwhile is looked at right after. */
+  let running = false;
   const run = async () => {
-    const items = latest;
-    latest = undefined;
-    if (!items) return;
+    if (running) return;
+    running = true;
     try {
-      const fixed = await separateCopies(items);
-      if (fixed) void notify(fixed === 1 ? "The copied monster is a new one, with its own HP" : `${fixed} copied monsters are new ones, with their own HP`);
-      const moved = await migrateLegacy(items);
-      if (moved) void notify(`${moved} monster${moved === 1 ? "" : "s"} from an older version now keep${moved === 1 ? "s" : ""} their HP on the token`);
-      await takeInitiativeRolls(items);
-      await followTracker(items);
-      await followTokens(items);
-      await reconcileConcentration();
-      await refreshMarks();
-      // Condition Markers' "Concentrating" marker, when concentration starts or stops
-      const now = await concentrationOf(items);
-      if (concPrimed && (await loadDmSettings()).concentrationMarkers) {
-        for (const [tokenId, conc] of now) {
-          if (!lastConc.has(tokenId) || !!lastConc.get(tokenId) === !!conc) continue;
-          await setConcentratingMarker(tokenId, !!conc).catch(() => undefined);
-        }
+      while (latest) {
+        const items = latest;
+        latest = undefined;
+        await look(items, scene).catch((err) => console.warn("Couldn't keep the DM tools in step", err));
       }
-      lastConc.clear();
-      for (const [k, v] of now) lastConc.set(k, v);
-      concPrimed = true;
-    } catch (err) {
-      console.warn("Couldn't keep the DM tools in step", err);
+    } finally {
+      running = false;
     }
   };
   const schedule = (items: Item[]) => {
@@ -258,24 +279,27 @@ function startWatchers(): () => void {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void run(), 250);
   };
-  let stopItems: (() => void) | undefined;
-  const watch = async (ready: boolean) => {
-    stopItems?.();
-    stopItems = undefined;
+  /** Nothing of one scene may be worked on in the next. */
+  const forget = () => {
+    scene += 1;
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    latest = undefined;
     lastConc.clear();
     concPrimed = false;
     tracked = undefined;
     fromTracker.clear();
-    if (!ready) return;
-    stopItems = OBR.scene.items.onChange(schedule);
-    schedule(await OBR.scene.items.getItems());
   };
-  const stopReady = OBR.scene.onReadyChange((r) => void watch(r));
-  void OBR.scene.isReady().then((r) => watch(r));
+  const stopScene = watchScene(async (current) => {
+    forget();
+    const stop = OBR.scene.items.onChange(schedule);
+    const items = await OBR.scene.items.getItems();
+    if (current() && !latest) schedule(items);
+    return stop;
+  }, forget);
   return () => {
-    stopReady();
-    stopItems?.();
-    if (timer) clearTimeout(timer);
+    stopScene();
+    forget();
   };
 }
 

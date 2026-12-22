@@ -14,8 +14,9 @@ import { updateInstance } from "../../dm/instanceStore";
 import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, Roller } from "../../dm/rolls";
 import { cardSharing, renameMonster } from "../../dm/tokens";
 import { StatBlock, StatBlockRolls } from "./StatBlock";
-import { useConditions, useDmSettings, useInstance, useMonster, useOnToken } from "./hooks";
-import { Empty } from "../components";
+import { useDmSettings, useInstance, useMonster, useOnToken } from "./hooks";
+import { effectTitle } from "../TurnOrder";
+import { Empty, InlineInput } from "../components";
 import { endConcentrationOn, setConcentrationOn, setInitiativeForToken } from "../../dm/fightStore";
 import { conditionLabel } from "../../dm/conditionNames";
 import { setTokenCondition } from "../../dm/conditions";
@@ -60,16 +61,14 @@ export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null |
 
 export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance; monster: Monster | null | undefined; compact?: boolean }) {
   const app = useApp();
-  const conditions = useConditions().get(inst.id) ?? [];
   const { rolls, post, roller, advantage } = useMonsterRolls(inst, monster);
-  const { on } = useOnToken(inst.id);
+  const { on, effects, conditions } = useOnToken(inst.id);
   const ac = acWith(on, inst.ac, monster ? abilityMod(monster.abilities.dex ?? 10) : undefined);
   const [amount, setAmount] = useState("");
   const [type, setType] = useState("");
   const [magical, setMagical] = useState(false);
   const [last, setLast] = useState<{ text: string; dc?: number }>();
   const [editing, setEditing] = useState<"name" | "hp" | "ac" | undefined>();
-  const [draft, setDraft] = useState("");
   const [concentrationDraft, setConcentrationDraft] = useState("");
   useEffect(() => setLast(undefined), [inst.id]);
 
@@ -151,23 +150,20 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
       m.spent = spent;
     });
 
-  const finishEdit = () => {
-    const text = draft.trim();
-    if (editing === "name" && text && text !== inst.name) void renameMonster(inst, text);
-    if (editing === "ac") {
+  /** Name, AC or HP typed in place (undefined: left as it was). */
+  const finishEdit = (what: "name" | "hp" | "ac", text: string | undefined) => {
+    setEditing(undefined);
+    if (!text) return;
+    if (what === "name") void renameMonster(inst, text).catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
+    if (what === "ac") {
       const n = Number(text);
-      if (text && Number.isFinite(n) && n >= 0) change((m) => void (m.ac = Math.round(n)));
+      if (Number.isFinite(n) && n >= 0) change((m) => void (m.ac = Math.round(n)));
     }
-    if (editing === "hp") {
+    if (what === "hp") {
       // "12" sets HP; "12/30" sets both
       const m = text.match(/^(\d+)\s*(?:\/\s*(\d+))?$/);
       if (m) change((x) => setHp(x, Number(m[1]), m[2] ? Number(m[2]) : undefined));
     }
-    setEditing(undefined);
-  };
-  const startEdit = (what: "name" | "hp" | "ac") => {
-    setEditing(what);
-    setDraft(what === "name" ? inst.name : what === "ac" ? String(inst.ac) : `${inst.hp}/${inst.maxHp}`);
   };
 
   const tier = healthTier(inst);
@@ -181,20 +177,9 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
       <div className="cs-head">
         <div className="cs-title">
           {editing === "name" ? (
-            <input
-              autoFocus
-              className="cs-name-input"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={finishEdit}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") finishEdit();
-                if (e.key === "Escape") setEditing(undefined);
-              }}
-              aria-label="Name"
-            />
+            <InlineInput className="cs-name-input" value={inst.name} label="Name" onDone={(text) => finishEdit("name", text)} />
           ) : (
-            <button type="button" className="cs-name" title="Rename" onClick={() => startEdit("name")}>
+            <button type="button" className="cs-name" title="Rename" onClick={() => setEditing("name")}>
               {inst.name}
             </button>
           )}
@@ -210,38 +195,19 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
           type="button"
           className={`cs-box ${ac.value > inst.ac ? "raised" : ac.value < inst.ac ? "lowered" : ""}`}
           title={ac.because.length ? `AC ${ac.value} now: ${inst.ac} of its own. ${ac.because.join(", ")}. Click to change its own` : "Change AC"}
-          onClick={() => startEdit("ac")}
+          onClick={() => setEditing("ac")}
         >
           <span className="cs-box-k">AC</span>
           {editing === "ac" ? (
-            <input
-              autoFocus
-              className="cs-num-input"
-              inputMode="numeric"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={finishEdit}
-              onKeyDown={(e) => e.key === "Enter" && finishEdit()}
-              onClick={(e) => e.stopPropagation()}
-              aria-label="Armor Class"
-            />
+            <InlineInput className="cs-num-input" numeric value={String(inst.ac)} label="Armor Class" onDone={(text) => finishEdit("ac", text)} />
           ) : (
             <span className="cs-box-v">{ac.value}</span>
           )}
         </button>
-        <button type="button" className={`cs-box cs-hp ${tier}`} title="Set HP (type 12 or 12/30)" onClick={() => startEdit("hp")}>
+        <button type="button" className={`cs-box cs-hp ${tier}`} title="Set HP (type 12 or 12/30)" onClick={() => setEditing("hp")}>
           <span className="cs-box-k">HP · {HEALTH_LABEL[tier]}</span>
           {editing === "hp" ? (
-            <input
-              autoFocus
-              className="cs-num-input"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onBlur={finishEdit}
-              onKeyDown={(e) => e.key === "Enter" && finishEdit()}
-              onClick={(e) => e.stopPropagation()}
-              aria-label="Hit points"
-            />
+            <InlineInput className="cs-num-input" value={`${inst.hp}/${inst.maxHp}`} label="Hit points" onDone={(text) => finishEdit("hp", text)} />
           ) : (
             <span className="cs-box-v">
               {inst.hp}
@@ -309,6 +275,15 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
       ) : null}
 
       <div className="cs-conditions">
+        {/* In the turn order they're on its row already */}
+        {compact
+          ? null
+          : effects.map((e) => (
+              <span key={e.id} className={`chip effect ${e.secret ? "secret" : ""}`} title={effectTitle(e)}>
+                {e.name}
+                {e.left !== undefined ? <span className="fr-left"> {e.left}</span> : null}
+              </span>
+            ))}
         {conditions.map((c) => (
           <button key={c} type="button" className="chip condition on" title="Remove" onClick={() => toggleCondition(c)}>
             {conditionLabel(c)} ×

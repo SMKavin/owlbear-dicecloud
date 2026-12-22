@@ -9,6 +9,7 @@
 import OBR, { Curve, Image, Item, Text, buildCurve, buildShape, buildText, isImage } from "@owlbear-rodeo/sdk";
 import { pluginId } from "../obr/ids";
 import { readShownAc, statBubblesBarId } from "../obr/bubbles";
+import { watchScene } from "../obr/scene";
 import { MonsterInstance, healthTier, readInstance } from "./instances";
 import { MapStats, loadDmSettings } from "./tokens";
 import { onDm } from "./store";
@@ -269,26 +270,24 @@ export function startMapStats(): () => void {
     timer = setTimeout(() => void sync(), ms);
   }
 
-  let stopItems: (() => void) | undefined;
-  const watch = async (ready: boolean) => {
-    stopItems?.();
-    stopItems = undefined;
-    drawn.clear();
-    waitingSince = undefined;
-    if (!ready || stopped) return;
-    await clear().catch(() => undefined);
-    stopItems = OBR.scene.items.onChange(() => schedule());
-    schedule();
-  };
-  const stopReady = OBR.scene.onReadyChange((ready) => void watch(ready));
+  const stopScene = watchScene(
+    async () => {
+      waitingSince = undefined;
+      await clear().catch(() => undefined);
+      schedule();
+      return OBR.scene.items.onChange(() => schedule());
+    },
+    () => {
+      drawn.clear();
+      if (timer) clearTimeout(timer);
+    },
+  );
   const stopSettings = onDm("settings", () => schedule());
-  void OBR.scene.isReady().then((ready) => watch(ready));
 
   return () => {
     stopped = true;
     if (timer) clearTimeout(timer);
-    stopItems?.();
-    stopReady();
+    stopScene();
     stopSettings();
     void clear().catch(() => undefined);
   };

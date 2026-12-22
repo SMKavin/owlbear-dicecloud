@@ -22,7 +22,7 @@ import {
   rollHitDice,
   writeInstance,
 } from "./instances";
-import { allInstances, deleteInstance, saveInstance } from "./instanceStore";
+import { allInstances, changeInstanceOn, deleteInstance, saveInstance } from "./instanceStore";
 import { getMonster } from "./library";
 import { dmGet, newId } from "./store";
 import type { Reveal } from "../engine/rollCard";
@@ -358,15 +358,14 @@ export async function separateCopies(items: Item[]): Promise<number> {
 }
 
 /** Rename a monster and its token. */
-export async function renameMonster(inst: MonsterInstance, name: string): Promise<MonsterInstance> {
-  const saved = await saveInstance({ ...inst, name });
+export async function renameMonster(inst: Pick<MonsterInstance, "id">, name: string): Promise<void> {
   await OBR.scene.items.updateItems([inst.id], (items) => {
     for (const item of items) {
+      changeInstanceOn(item, (m) => void (m.name = name));
       item.name = name;
       if (isImage(item)) item.text.plainText = name;
     }
   });
-  return saved;
 }
 
 interface LegacyInstance {

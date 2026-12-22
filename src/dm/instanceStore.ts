@@ -50,10 +50,6 @@ export async function saveInstance(inst: MonsterInstance): Promise<MonsterInstan
 }
 
 /**
- * Read, change and save one monster in one step, on the token's current
- * state (so two quick changes don't undo each other). `change` must not wait.
- */
-/**
  * Change the monster on a token, as Owlbear's updateItems gives it: a draft
  * (a proxy), which structuredClone can't copy.
  */
@@ -67,6 +63,24 @@ export function changeInstanceOn(d: Item, change: (inst: MonsterInstance) => Mon
   return next;
 }
 
+/**
+ * Put on `now` what's different between two copies of a monster, and only
+ * that: something else may have changed on its token since they were read
+ * (damage just applied, while the turn moves on).
+ */
+export function applyDifference(now: MonsterInstance, before: MonsterInstance, after: MonsterInstance) {
+  const to = now as unknown as Record<string, unknown>;
+  const from = before as unknown as Record<string, unknown>;
+  const next = after as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(from), ...Object.keys(next)])) {
+    if (JSON.stringify(from[k]) !== JSON.stringify(next[k])) to[k] = next[k];
+  }
+}
+
+/**
+ * Read, change and save one monster in one step, on the token's current
+ * state (so two quick changes don't undo each other). `change` must not wait.
+ */
 export async function updateInstance(id: string, change: (inst: MonsterInstance) => MonsterInstance | void): Promise<MonsterInstance | undefined> {
   if (!(await sceneReady())) return undefined;
   let result: MonsterInstance | undefined;

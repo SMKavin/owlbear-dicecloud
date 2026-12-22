@@ -7,7 +7,7 @@
 import { useEffect, useMemo, useState } from "react";
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { useApp } from "../context";
-import { Dialog, Empty, Menu } from "../components";
+import { Dialog, Empty, InlineInput, Menu } from "../components";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { inOwlbear } from "../../obr/env";
@@ -175,7 +175,6 @@ function EncounterCard({
   const [settings] = useDmSettings();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(s.enc.name);
   const [editingNotes, setEditingNotes] = useState(false);
   const [notes, setNotes] = useState(s.enc.notes ?? "");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -193,20 +192,14 @@ function EncounterCard({
     <li className={`enc-card status-${s.status}`}>
       <div className="enc-head">
         {renaming ? (
-          <input
+          <InlineInput
             className="enc-rename"
-            autoFocus
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onBlur={() => setRenaming(false)}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") setRenaming(false);
-              if (e.key === "Enter") {
-                if (name.trim()) run(() => updateEncounter(id, { name }));
-                setRenaming(false);
-              }
+            value={s.enc.name}
+            label="Encounter name"
+            onDone={(text) => {
+              setRenaming(false);
+              if (text) run(() => updateEncounter(id, { name: text }));
             }}
-            aria-label="Encounter name"
           />
         ) : (
           <button type="button" className="enc-name" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
@@ -219,13 +212,7 @@ function EncounterCard({
           <button type="button" onClick={() => run(() => showEncounter(id))}>
             Select and show on the map
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setName(s.enc.name);
-              setRenaming(true);
-            }}
-          >
+          <button type="button" onClick={() => setRenaming(true)}>
             Rename
           </button>
           <button

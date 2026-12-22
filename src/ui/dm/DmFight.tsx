@@ -37,7 +37,7 @@ import {
 } from "../../dm/fightStore";
 import { encounterToFight, revealEncounter } from "../../dm/encounters";
 import { useApp } from "../context";
-import { Empty, Menu, Spinner } from "../components";
+import { Dialog, Empty, InlineInput, Menu, Spinner } from "../components";
 import { Icon } from "../Icon";
 import { useDmSettings, useEncounters, useFight, useFightLog, useScene, useSelection } from "./hooks";
 import { EffectDialog, NewEffect } from "./EffectDialog";
@@ -90,24 +90,18 @@ async function focusToken(tokenId: string | undefined) {
 
 function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | undefined) => void; onRoll: () => void }) {
   const [edit, setEdit] = useState(false);
-  const [text, setText] = useState("");
   if (edit) {
     return (
-      <input
+      <InlineInput
         className="fr-init-input"
-        autoFocus
-        inputMode="numeric"
-        value={text}
-        aria-label={`Initiative for ${row.name}`}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => setEdit(false)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setEdit(false);
-          if (e.key === "Enter") {
-            const v = text.trim() === "" ? undefined : Number(text);
-            if (v === undefined || Number.isFinite(v)) onSet(v);
-            setEdit(false);
-          }
+        numeric
+        value={row.init === undefined ? "" : String(row.init)}
+        label={`Initiative for ${row.name}`}
+        onDone={(text) => {
+          setEdit(false);
+          if (text === undefined) return;
+          const v = text === "" ? undefined : Number(text.replace("−", "-"));
+          if (v === undefined || Number.isFinite(v)) onSet(v);
         }}
       />
     );
@@ -118,10 +112,7 @@ function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | u
         type="button"
         className={`fr-init ${row.init === undefined ? "missing" : ""}`}
         title={row.init === undefined ? "No initiative yet. Click to type it in" : "Change initiative"}
-        onClick={() => {
-          setText(row.init === undefined ? "" : String(row.init));
-          setEdit(true);
-        }}
+        onClick={() => setEdit(true)}
       >
         {row.init ?? "–"}
       </button>
@@ -142,25 +133,18 @@ function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | u
 
 function HpCell({ row, onApply }: { row: FightRow; onApply: (amount: number, kind: "damage" | "healing") => void }) {
   const [edit, setEdit] = useState(false);
-  const [text, setText] = useState("");
   if (row.hp === undefined) return null;
   if (edit) {
     return (
-      <input
+      <InlineInput
         className="fr-hp-input"
-        autoFocus
         placeholder="-7 / +5"
-        value={text}
-        aria-label={`Damage or heal ${row.name}`}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => setEdit(false)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setEdit(false);
-          if (e.key === "Enter") {
-            const p = parseHpInput(text);
-            if (p) onApply(p.amount, p.kind);
-            setEdit(false);
-          }
+        value=""
+        label={`Damage or heal ${row.name}`}
+        onDone={(text) => {
+          setEdit(false);
+          const p = text ? parseHpInput(text) : undefined;
+          if (p) onApply(p.amount, p.kind);
         }}
       />
     );
@@ -170,10 +154,7 @@ function HpCell({ row, onApply }: { row: FightRow; onApply: (amount: number, kin
       type="button"
       className="fr-hp-btn"
       title="Damage (type 7 or -7) or heal (+5)"
-      onClick={() => {
-        setText("");
-        setEdit(true);
-      }}
+      onClick={() => setEdit(true)}
     >
       <HpText row={row} />
     </button>
@@ -196,7 +177,6 @@ interface RowActions {
 
 function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: FightRow; expanded: boolean; onExpand: () => void; act: RowActions; first: boolean; last: boolean; fresh: boolean }) {
   const [renaming, setRenaming] = useState(false);
-  const [name, setName] = useState(row.name);
   const shown = useRef<HTMLLIElement>(null);
   // Just added (from a token's menu, say): bring it into view
   useEffect(() => {
@@ -216,9 +196,13 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
   const showSheet = () => {
     if (row.kind === "monster") onExpand();
     else if (row.kind === "character" && row.tokenId && inOwlbear) {
-      void OBR.scene.items.getItems([row.tokenId]).then(([token]) => {
+      const tokenId = row.tokenId;
+      void act.run(async () => {
+        const [token] = await OBR.scene.items.getItems([tokenId]);
         const link = token && readLink(token.metadata);
-        if (link) void openSheet({ characterId: link.characterId, itemId: token.id, ownerId: link.ownerId });
+        if (!link) throw new Error(token ? `${row.name}'s token isn't linked to a character any more.` : `${row.name}'s token isn't on the map any more, so there's no sheet to open.`);
+        await openSheet({ characterId: link.characterId, itemId: token.id, ownerId: link.ownerId });
+        return undefined;
       });
     }
   };
@@ -239,27 +223,21 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
         <div className="fr-main">
           <div className="fr-line">
             {renaming ? (
-              <input
+              <InlineInput
                 className="fr-rename"
-                autoFocus
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                onBlur={() => setRenaming(false)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setRenaming(false);
-                  if (e.key === "Enter") {
-                    if (name.trim()) void act.run(() => renameCombatant(row.id, name.trim()));
-                    setRenaming(false);
-                  }
+                value={row.name}
+                label="Name"
+                onDone={(text) => {
+                  setRenaming(false);
+                  if (text) void act.run(() => renameCombatant(row.id, text));
                 }}
-                aria-label="Name"
               />
             ) : (
               <button
                 type="button"
                 className="fr-name"
-                onClick={row.kind === "monster" ? onExpand : () => void focusToken(row.tokenId)}
-                title={row.kind === "monster" ? "Show its actions" : "Select on the map"}
+                onClick={row.kind === "other" ? () => void focusToken(row.tokenId) : showSheet}
+                title={row.kind === "monster" ? "Show its actions" : row.kind === "character" ? "Open their sheet" : "Select on the map"}
               >
                 {row.name}
               </button>
@@ -326,14 +304,8 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
                   {row.hidden ? "Show it to players" : "Hide it from players"}
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={() => {
-                  setName(row.name);
-                  setRenaming(true);
-                }}
-              >
-                Rename in the turn order
+              <button type="button" onClick={() => setRenaming(true)}>
+                {row.kind === "monster" ? "Rename" : "Rename in the turn order"}
               </button>
               <button type="button" className="danger-text" onClick={() => act.remove(row)}>
                 Remove from the turn order
@@ -380,51 +352,12 @@ function EffectInfo({ effect, state, selected, onClose, act }: { effect: Effect;
   const nameOf = (id?: string) => (id ? findCombatant(state, id)?.name : undefined);
   const [targets, setTargets] = useState(effect.targets);
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog effect-info" role="dialog" aria-label={effect.name}>
-        <div className="dialog-head">
-          <h2>
-            {effect.concentration ? "◎ " : ""}
-            {effect.name}
-          </h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-        <div className="dialog-body">
-          <p className="small">
-            {effect.source ? (
-              <>
-                From <b>{nameOf(effect.source)}</b>
-                {effect.concentration ? " (concentration)" : ""}.{" "}
-              </>
-            ) : null}
-            {effectTimeLeft(effect).replace(/^./, (c) => c.toUpperCase())}
-            {effect.turnsLeft !== undefined ? `, counted at the ${effect.when} of ${nameOf(effect.on ?? effect.source ?? effect.targets[0]) ?? "its"}'s turns` : ""}.
-            {effect.secret ? " Only you see it." : ""}
-          </p>
-          {effect.note ? <p className="small muted">{effect.note}</p> : null}
-          {effect.conditions.length ? <p className="small">Gives: {effect.conditions.join(", ")}</p> : null}
-          <div className="ed-targets">
-            {state.combatants.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={`chip ${targets.includes(c.id) ? "on" : ""}`}
-                aria-pressed={targets.includes(c.id)}
-                onClick={() => setTargets((t) => (t.includes(c.id) ? t.filter((x) => x !== c.id) : [...t, c.id]))}
-              >
-                {c.name}
-              </button>
-            ))}
-            {selected.length ? (
-              <button type="button" className="link-btn small" onClick={() => setTargets([...new Set([...targets, ...selected])])}>
-                + the selected tokens
-              </button>
-            ) : null}
-          </div>
-        </div>
-        <div className="dialog-actions">
+    <Dialog
+      title={`${effect.concentration ? "◎ " : ""}${effect.name}`}
+      className="effect-info"
+      onClose={onClose}
+      actions={
+        <>
           <button
             type="button"
             className="danger"
@@ -458,30 +391,51 @@ function EffectInfo({ effect, state, selected, onClose, act }: { effect: Effect;
               Save targets
             </button>
           ) : null}
-        </div>
+        </>
+      }
+    >
+      <p className="small">
+        {effect.source ? (
+          <>
+            From <b>{nameOf(effect.source)}</b>
+            {effect.concentration ? " (concentration)" : ""}.{" "}
+          </>
+        ) : null}
+        {effectTimeLeft(effect).replace(/^./, (c) => c.toUpperCase())}
+        {effect.turnsLeft !== undefined ? `, counted at the ${effect.when} of ${nameOf(effect.on ?? effect.source ?? effect.targets[0]) ?? "its"}'s turns` : ""}.
+        {effect.secret ? " Only you see it." : ""}
+      </p>
+      {effect.note ? <p className="small muted">{effect.note}</p> : null}
+      {effect.conditions.length ? <p className="small">Gives: {effect.conditions.join(", ")}</p> : null}
+      <div className="ed-targets" role="group" aria-label="Who it's on">
+        {state.combatants.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={`chip ${targets.includes(c.id) ? "on" : ""}`}
+            aria-pressed={targets.includes(c.id)}
+            onClick={() => setTargets((t) => (t.includes(c.id) ? t.filter((x) => x !== c.id) : [...t, c.id]))}
+          >
+            {c.name}
+          </button>
+        ))}
+        {selected.length ? (
+          <button type="button" className="link-btn small" onClick={() => setTargets([...new Set([...targets, ...selected])])}>
+            + the selected tokens
+          </button>
+        ) : null}
       </div>
-    </div>
+    </Dialog>
   );
 }
 
 function ConcentrationInfo({ row, effects, onClose, act }: { row: FightRow; effects: Effect[]; onClose: () => void; act: RowActions }) {
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="dialog" role="dialog" aria-label="Concentration">
-        <div className="dialog-head">
-          <h2>◎ {row.concentration}</h2>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="close" size={16} />
-          </button>
-        </div>
-        <div className="dialog-body">
-          <p className="small">
-            {row.name} is concentrating on {row.concentration}.
-            {effects.length ? ` Stopping ends ${effects.map((e) => e.name).join(", ")} on everyone it's on.` : " No effect in the turn order needs it yet."}
-            {row.kind === "character" ? " Their sheet drops it too." : ""}
-          </p>
-        </div>
-        <div className="dialog-actions">
+    <Dialog
+      title={`◎ ${row.concentration}`}
+      onClose={onClose}
+      actions={
+        <>
           <button
             type="button"
             className="danger"
@@ -505,9 +459,15 @@ function ConcentrationInfo({ row, effects, onClose, act }: { row: FightRow; effe
               Add it as an effect…
             </button>
           ) : null}
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p className="small">
+        {row.name} is concentrating on {row.concentration}.
+        {effects.length ? ` Stopping ends ${effects.map((e) => e.name).join(", ")} on everyone it's on.` : " No effect in the turn order needs it yet."}
+        {row.kind === "character" ? " Their sheet drops it too." : ""}
+      </p>
+    </Dialog>
   );
 }
 
@@ -843,7 +803,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
                     onClick={() =>
                       void run(async () => {
                         const r = await removeDown();
-                        if (r) app.showToast(`${r.result.removed.join(", ")} left the turn order.`, "info", { label: "Undo", run: () => restoreCombat(r.result.before) });
+                        if (r) app.showToast(`${r.result.removed.join(", ")} left the turn order.`, "info", { label: "Undo", run: () => restoreCombat(r.result.before), done: "They're back in the turn order." });
                         return r;
                       })
                     }
@@ -933,7 +893,11 @@ export function DmFight({ compact }: { compact?: boolean }) {
       )}
       <RollBox />
       <LastRollCard />
-      {effectDialog && state ? (
+      {effectDialog && !state?.combatants.length ? (
+        <Dialog title="Add an effect" onClose={() => setEffectDialog(undefined)}>
+          <p>Add someone to the turn order first: an effect is on somebody, and counts down with the turns.</p>
+        </Dialog>
+      ) : effectDialog && state ? (
         <EffectDialog
           combatants={state.combatants.map((c) => ({
             ...c,
@@ -946,14 +910,6 @@ export function DmFight({ compact }: { compact?: boolean }) {
           onAdd={(e: NewEffect) => run(() => startEffect(e), `${e.name} added.`)}
           onClose={() => setEffectDialog(undefined)}
         />
-      ) : effectDialog && !state ? (
-        <div className="dialog-backdrop" onMouseDown={() => setEffectDialog(undefined)}>
-          <div className="dialog">
-            <div className="dialog-body">
-              <p>Start a fight first: effects count down with its turns.</p>
-            </div>
-          </div>
-        </div>
       ) : null}
       {info && state ? <EffectInfo effect={info} state={state} selected={selectedCombatants} onClose={() => setEffectInfo(undefined)} act={act} /> : null}
       {concRow && state ? <ConcentrationInfo row={concRow} effects={state.effects.filter((e) => e.concentration && e.source === concRow.id)} onClose={() => setConcRow(undefined)} act={act} /> : null}

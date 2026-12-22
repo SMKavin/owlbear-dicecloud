@@ -3,9 +3,9 @@
  * The table features: applying damage to tokens, who sees which log card,
  * the party info budget, and the copy of a sheet the owner sends the GM.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyHpChange, describeApplied } from "../src/obr/tokens";
-import { canSee } from "../src/obr/rollLog";
+import { canSee, cleanCard, loadLog, mergeIntoLog } from "../src/obr/rollLog";
 import { fitParty, type PartyInfo } from "../src/obr/party";
 import { gunzip, gzip, trimForSharing } from "../src/obr/sheetShare";
 import { normalizeCharacter } from "../src/dicecloud/normalize";
@@ -61,6 +61,72 @@ describe("who sees a log card", () => {
   });
   it("private cards stay with the roller", () => {
     expect([gm, other, roller].map((p) => canSee(card("self"), p))).toEqual([false, false, true]);
+  });
+});
+
+describe("the order of the log", () => {
+  const card = (id: string, time: number, more: Partial<RollCard> = {}): RollCard => ({
+    v: 1,
+    id,
+    time,
+    title: id,
+    entries: [],
+    visibility: "public",
+    player: { id: "p2", name: "Riya", color: "#fff" },
+    character: { name: "Bob" },
+    ...more,
+  });
+  const NOW = 1_800_000_000_000;
+  beforeEach(() => {
+    localStorage.clear();
+    vi.useFakeTimers({ now: NOW });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  const titles = () => loadLog("room").map((c) => c.title);
+
+  it("goes by when a roll arrived, not by the roller's clock", () => {
+    // Riya's clock is ten minutes fast, Sam's an hour slow
+    mergeIntoLog("room", [cleanCard(card("fast", NOW + 600_000), NOW + 600_000)]);
+    vi.advanceTimersByTime(1000);
+    mergeIntoLog("room", [cleanCard(card("slow", NOW - 3_600_000), NOW - 3_600_000)]);
+    vi.advanceTimersByTime(1000);
+    mergeIntoLog("room", [card("mine", Date.now())]);
+    expect(titles()).toEqual(["mine", "slow", "fast"]);
+  });
+
+  it("a card from the future, kept by an older version, doesn't stay on top", () => {
+    localStorage.setItem("dcs.log.room", JSON.stringify([card("future", NOW + 9_000_000)]));
+    mergeIntoLog("room", [card("mine", NOW)]);
+    expect(titles()).toEqual(["mine", "future"]);
+  });
+
+  it("history keeps its ages, in this computer's time", () => {
+    const theirs = NOW + 600_000;
+    const old = cleanCard(card("old", theirs - 5 * 60_000), theirs);
+    expect(old.time).toBe(NOW - 5 * 60_000);
+    // From a version that doesn't say what its clock was
+    expect(cleanCard(card("x", NOW - 1000), undefined).time).toBe(NOW - 1000);
+    expect(cleanCard(card("y", NOW + 1000), undefined).time).toBe(NOW);
+  });
+
+  it("when the browser's storage is full, other rooms' logs make way, then the oldest cards", () => {
+    localStorage.setItem("dcs.log.other", JSON.stringify([card("elsewhere", NOW)]));
+    localStorage.setItem("dcs.state.bob", "{}");
+    mergeIntoLog("room", Array.from({ length: 100 }, (_, i) => card(`c${i}`, NOW - 1000 - i)));
+    const real = Storage.prototype.setItem;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === "dcs.log.room" && (this.getItem("dcs.log.other") !== null || JSON.parse(v).length > 60)) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    mergeIntoLog("room", [card("new", NOW)]);
+    expect(titles().slice(0, 2)).toEqual(["new", "c0"]);
+    expect(loadLog("room")).toHaveLength(60);
+    expect(localStorage.getItem("dcs.log.other")).toBeNull();
+    expect(localStorage.getItem("dcs.state.bob")).toBe("{}");
   });
 });
 

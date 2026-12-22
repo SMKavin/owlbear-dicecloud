@@ -9,7 +9,7 @@ import { useFight } from "./dm/hooks";
 import { useScene } from "./sceneStore";
 import { readLink } from "../obr/ids";
 import { HEALTH_LABEL } from "../dm/instances";
-import type { FightRow, FightView } from "../dm/combat";
+import type { FightEffectChip, FightRow, FightView } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
 import { Empty } from "./components";
 
@@ -20,6 +20,11 @@ export function TokenPicture({ src, name, size = 34 }: { src?: string; name: str
       {name.slice(0, 1).toUpperCase()}
     </span>
   );
+}
+
+/** An effect in a sentence: "Bless (from Ann): 3 rounds left. Adds 1d4…" */
+export function effectTitle(e: FightEffectChip): string {
+  return `${e.name}${e.from ? ` (from ${e.from})` : ""}${e.left !== undefined ? `: ${e.left} round${e.left === 1 ? "" : "s"} left` : ""}.${e.note ? ` ${e.note}` : ""}${e.secret ? " Only you see it." : ""}`;
 }
 
 export function Chips({ row, onCondition, onEffect, onConcentration }: { row: FightRow; onCondition?: (c: string) => void; onEffect?: (id: string) => void; onConcentration?: () => void }) {
@@ -45,7 +50,7 @@ export function Chips({ row, onCondition, onEffect, onConcentration }: { row: Fi
             {e.left !== undefined ? <span className="fr-left"> {e.left}</span> : null}
           </>
         );
-        const title = `${e.name}${e.from ? ` (from ${e.from})` : ""}${e.left !== undefined ? `: ${e.left} round${e.left === 1 ? "" : "s"} left` : ""}.${e.note ? ` ${e.note}` : ""}${e.secret ? " Only you see it." : ""}`;
+        const title = effectTitle(e);
         return onEffect ? (
           <button key={e.id} type="button" className={`chip effect small ${e.secret ? "secret" : ""}`} title={title} onClick={() => onEffect(e.id)}>
             {label}

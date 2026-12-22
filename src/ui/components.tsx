@@ -286,6 +286,55 @@ export function DockedCard({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * A value changed in place. Enter or a click elsewhere keeps what was typed,
+ * Escape doesn't. `onDone` gets the text, or undefined when nothing changed.
+ */
+export function InlineInput({
+  value,
+  onDone,
+  label,
+  className,
+  placeholder,
+  numeric,
+}: {
+  value: string;
+  onDone: (text: string | undefined) => void;
+  label: string;
+  className?: string;
+  placeholder?: string;
+  numeric?: boolean;
+}) {
+  const [text, setText] = useState(value);
+  // Enter takes the box away, which counts as leaving it too
+  const over = useRef(false);
+  const finish = (keep: boolean) => {
+    if (over.current) return;
+    over.current = true;
+    onDone(keep && text.trim() !== value.trim() ? text.trim() : undefined);
+  };
+  return (
+    <input
+      autoFocus
+      className={className}
+      inputMode={numeric ? "numeric" : undefined}
+      value={text}
+      placeholder={placeholder}
+      aria-label={label}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setText(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onBlur={() => finish(true)}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter" && e.key !== "Escape") return;
+        // Only this box closes, not the dialog it may be in
+        e.stopPropagation();
+        finish(e.key === "Enter");
+      }}
+    />
+  );
+}
+
 /** A small drop-down: closes when one of its buttons is used, or on a click elsewhere. */
 export function Menu({ label, children, align }: { label: ReactNode; children: ReactNode; align?: "right" }) {
   const ref = useRef<HTMLDetailsElement>(null);

@@ -12,7 +12,7 @@ import { Advantage, RollCard, RollEntry, compactCard, jsonBytes, redactCard, sum
 import { RandomDice } from "../engine/dice";
 import { d20Result } from "../engine/executor";
 import { Envelope, Recipient, gmRecipients, isEnvelope, myKeys, open, seal } from "./sealed";
-import { onStorageKey, readJSON, writeJSON, loadSettings } from "../storage";
+import { onStorageKey, readJSON, savedKeys, writeJSON, loadSettings } from "../storage";
 import { inOwlbear, notify, PlayerInfo } from "./env";
 import { HISTORY_CHANNEL, ROLL_CHANNEL } from "./ids";
 
@@ -22,9 +22,19 @@ const STORED_CARD_BYTES = 8000;
 /** Broadcast messages must stay under Owlbear's 16 kB limit. */
 const MESSAGE_BYTES = 14000;
 const HISTORY_LIMIT = 100;
+/**
+ * How far back of the newest card here the history asked for starts: cards'
+ * times come from different computers' clocks, and what's here already isn't
+ * added twice.
+ */
+const HISTORY_MARGIN_MS = 10 * 60_000;
 
 function logKey(roomId: string) {
   return `log.${roomId}`;
+}
+/** When this browser's log was last cleared: older cards don't come back from the others. */
+function clearedKey(roomId: string) {
+  return `logCleared.${roomId}`;
 }
 
 export function loadLog(roomId: string): RollCard[] {
@@ -34,13 +44,19 @@ export function loadLog(roomId: string): RollCard[] {
 
 function saveLog(roomId: string, log: RollCard[]) {
   log.sort((a, b) => b.time - a.time);
-  writeJSON(logKey(roomId), log.slice(0, MAX_LOG));
+  const save = (n: number) => writeJSON(logKey(roomId), log.slice(0, n));
+  if (!save(MAX_LOG)) {
+    // The browser's storage is full: other rooms' logs go first, then this one's oldest cards
+    for (const k of savedKeys("log.")) if (k !== logKey(roomId)) writeJSON(k, undefined);
+    if (!save(MAX_LOG) && !save(60) && !save(20)) save(5);
+  }
   // storage events don't fire in the frame that wrote, so tell this frame too
   window.dispatchEvent(new CustomEvent("dcs-log", { detail: roomId }));
 }
 
 export function clearLog(roomId: string) {
   writeJSON(logKey(roomId), []);
+  writeJSON(clearedKey(roomId), Date.now());
   window.dispatchEvent(new CustomEvent("dcs-log", { detail: roomId }));
 }
 
@@ -49,9 +65,12 @@ export function clearLog(roomId: string) {
  * stood in for it (the GM's copy of a secret roll). Returns the cards that
  * were new.
  */
-function mergeIntoLog(roomId: string, cards: RollCard[]): RollCard[] {
+export function mergeIntoLog(roomId: string, cards: RollCard[]): RollCard[] {
   if (!cards.length) return [];
   let log = loadLog(roomId);
+  // From the future (a clock that's fast): it would sit above every new roll until then
+  const now = Date.now();
+  for (const c of log) if (c.time >= now) c.time = now - 1;
   const byId = new Map(log.map((c) => [c.id, c]));
   const added: RollCard[] = [];
   for (const c of cards) {
@@ -123,7 +142,8 @@ export interface BlindRequest {
   player: RollCard["player"];
 }
 
-type SealedInner = { type: "card"; card: RollCard } | BlindRequest;
+/** `now`: the sender's clock as it was sent. */
+type SealedInner = { type: "card"; card: RollCard; now?: number } | BlindRequest;
 
 /** The GM changed a result; everyone's copy follows. */
 interface EditMessage {
@@ -177,7 +197,7 @@ export async function publishCard(card: RollCard, player: PlayerInfo): Promise<R
   }
   if (!inOwlbear || card.visibility === "self") return card;
   try {
-    if (card.visibility === "gm") await sendSealed(recipients, { type: "card", card: compactCard(card, 9000) }, player);
+    if (card.visibility === "gm") await sendSealed(recipients, { type: "card", card: compactCard(card, 9000), now: Date.now() }, player);
     else await OBR.broadcast.sendMessage(ROLL_CHANNEL, compactCard(card.reveal ? redactCard(card) : card), { destination: "REMOTE" });
   } catch (err) {
     console.warn("Couldn't send to the table", err);
@@ -297,12 +317,18 @@ export function isCard(data: unknown): data is RollCard {
   );
 }
 
-/** Sanitize a card that came from someone else's browser. */
-function cleanCard(data: RollCard): RollCard {
+/**
+ * Sanitize a card that came from someone else's browser. Its time is by that
+ * computer's clock, which may be minutes off; `theirNow` is what that clock
+ * said when it was sent, so the time can be put in this one's.
+ */
+export function cleanCard(data: RollCard, theirNow: number | undefined, now = Date.now()): RollCard {
+  const sent = Number(theirNow);
+  const age = Number.isFinite(sent) && sent > 0 ? sent - Number(data.time) : now - Number(data.time);
   const card: RollCard = {
     v: 1,
     id: String(data.id).slice(0, 64),
-    time: Number(data.time) || Date.now(),
+    time: now - (Number.isFinite(age) && age > 0 ? age : 0),
     kind: data.kind === "chat" || data.kind === "share" ? data.kind : undefined,
     title: String(data.title).slice(0, 120),
     subtitle: data.subtitle ? String(data.subtitle).slice(0, 160) : undefined,
@@ -332,7 +358,7 @@ function cleanCard(data: RollCard): RollCard {
 
 type HistoryMessage =
   | { type: "request"; requestId: string; from: string; role?: "GM" | "PLAYER"; since: number }
-  | { type: "response"; requestId: string; to: string; part: number; of: number; cards: RollCard[] }
+  | { type: "response"; requestId: string; to: string; part: number; of: number; cards: RollCard[]; now?: number }
   | { type: "clear"; by: string };
 
 /** Split cards into broadcast-sized groups. */
@@ -380,7 +406,8 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     }
     if (!isCard(data)) return;
     if (!canSee(data, me)) return;
-    const card = cleanCard(data);
+    // It was made just now, whatever its own time says
+    const card = cleanCard(data, Number(data.time));
     const added = mergeIntoLog(me.roomId, [card]);
     if (added.length && loadSettings().notifyRolls) {
       const prefix = card.visibility === "gm" ? "(GM only) " : "";
@@ -396,7 +423,7 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
       if (tries) await new Promise((r) => setTimeout(r, 500));
       recipients = await gmRecipients(gmId).catch(() => []);
     }
-    for (const card of cards.slice(0, 30)) await sendSealed(recipients, { type: "card", card: compactCard(card, 9000) }, me).catch(() => undefined);
+    for (const card of cards.slice(0, 30)) await sendSealed(recipients, { type: "card", card: compactCard(card, 9000), now: Date.now() }, me).catch(() => undefined);
   };
 
   const respond = async (requestId: string, to: string, since: number) => {
@@ -411,7 +438,7 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
       .reverse();
     const chunks = chunkCards(cards);
     for (let i = 0; i < chunks.length; i++) {
-      const message: HistoryMessage = { type: "response", requestId, to, part: i, of: chunks.length, cards: chunks[i] };
+      const message: HistoryMessage = { type: "response", requestId, to, part: i, of: chunks.length, cards: chunks[i], now: Date.now() };
       try {
         await OBR.broadcast.sendMessage(HISTORY_CHANNEL, message, { destination: "REMOTE" });
       } catch (err) {
@@ -451,7 +478,7 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
         timers.delete(message.requestId);
       }
       if (message.to !== me.id || !Array.isArray(message.cards)) return;
-      const cards = message.cards.filter(isCard).filter((c) => canSee(c, me)).map(cleanCard);
+      const cards = message.cards.filter(isCard).filter((c) => canSee(c, me)).map((c) => cleanCard(c, message.now));
       mergeIntoLog(me.roomId, cards);
     } else if (message.type === "clear") {
       // Only the GM can clear everyone's log
@@ -466,12 +493,13 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     const me = getPlayer();
     if (!me) return;
     const newest = loadLog(me.roomId)[0]?.time ?? 0;
+    const since = Math.max(readJSON<number>(clearedKey(me.roomId), 0), newest - HISTORY_MARGIN_MS);
     const message: HistoryMessage = {
       type: "request",
       requestId: `${me.id}-${Date.now().toString(36)}`,
       from: me.id,
       role: me.role,
-      since: newest,
+      since,
     };
     void OBR.broadcast.sendMessage(HISTORY_CHANNEL, message, { destination: "REMOTE" }).catch((err) =>
       console.warn("Couldn't ask for the log history", err),
@@ -499,7 +527,7 @@ async function receiveSealed(message: SealedMessage, me: PlayerInfo) {
   if (msg.type === "card" && isCard(msg.card)) {
     // A card says who made it; it must be whoever sent it
     if (msg.card.player.id !== message.from) return;
-    const card = cleanCard(msg.card);
+    const card = cleanCard(msg.card, msg.now);
     const added = mergeIntoLog(me.roomId, [card]);
     if (added.length && loadSettings().notifyRolls) void notify("(to GM) " + notificationText(card));
   } else if (isBlindRequest(msg) && msg.player.id === message.from) {

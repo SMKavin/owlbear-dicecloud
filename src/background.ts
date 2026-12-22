@@ -30,6 +30,7 @@ import { FightSync, fromBroadcast, fromScene, sceneChanged } from "./dm/fightSyn
 import { openSheet, restorePanels } from "./ui/panels";
 import { watchLayer } from "./ui/dragLayer";
 import { startPlacing } from "./obr/placeToken";
+import { watchScene } from "./obr/scene";
 
 let player: PlayerInfo | undefined;
 
@@ -276,8 +277,7 @@ async function handleInitiative(characterId: string, total: number) {
   }
 }
 
-/** Someone (usually the GM) changed HP on a linked token: apply it to the sheet. */
-/** Apply an HP edit made on a token (in Stat Bubbles) to its character. */
+/** Someone (usually the GM) changed HP on a linked token, in Stat Bubbles say: apply it to the sheet. */
 async function applyTokenEdit(characterId: string, edit: { hp?: number; tempHp?: number }) {
   const store = await storeFor(characterId);
   if (!store?.sheet) return;
@@ -369,24 +369,20 @@ function watchTurns() {
     const link = token && readLink(token.metadata);
     if (link && player && link.ownerId === player.id) void notify(`${c.name}: it's your turn!`, "INFO");
   };
-  const look = async (ready: boolean) => {
-    if (!ready) {
-      sync = sceneChanged(sync);
-      return;
-    }
-    try {
-      await check(fromScene(sceneChanged(sync), readCombat(await OBR.scene.getMetadata())));
-    } catch {
-      /* no scene */
-    }
-  };
   OBR.broadcast.onMessage(FIGHT_CHANNEL, (e) => {
     const m = readFightMessage(e.data);
     if (m) void check(fromBroadcast(sync, m)).catch(() => undefined);
   });
   OBR.scene.onMetadataChange((m) => void check(fromScene(sync, readCombat(m))).catch(() => undefined));
-  OBR.scene.onReadyChange((r) => void look(r));
-  void OBR.scene.isReady().then((r) => look(r));
+  watchScene(
+    async (current) => {
+      const metadata = await OBR.scene.getMetadata();
+      if (current()) await check(fromScene(sceneChanged(sync), readCombat(metadata)));
+    },
+    () => {
+      sync = sceneChanged(sync);
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -395,9 +391,10 @@ function watchTurns() {
 
 const ear = new DiceEar();
 
-/** What a roll was, for a message about it ("Stealth check"). */
-function rollName(store: CharacterStore | undefined, ticket: RollTicket): string {
-  return (store && planRoll(store, ticket.job)?.title) || "The roll";
+/** What a roll was, for a message about it: "Stealth check". */
+async function rollName(ticket: RollTicket): Promise<string> {
+  const store = await storeForTicket(ticket).catch(() => undefined);
+  return (store && planRoll(store, ticket.job)?.title) || "A roll";
 }
 
 async function storeForTicket(ticket: RollTicket): Promise<CharacterStore | undefined> {
@@ -436,8 +433,8 @@ async function finishRoll({ ticket, rollIds, choose }: OrphanedRoll) {
   }
 }
 
-function abandonRoll(ticket: RollTicket) {
-  void notify(`${rollName(stores.get(ticket.characterId), ticket)} wasn't rolled: the sheet was closed before you chose.`, "WARNING");
+async function abandonRoll(ticket: RollTicket) {
+  void notify(`${await rollName(ticket)} wasn't rolled: the sheet was closed before you chose.`, "WARNING");
 }
 
 function onMessage(message: FrameMessage) {
@@ -459,11 +456,15 @@ async function main() {
   offerBackground({
     handle: (text) => onMessage(JSON.parse(text) as FrameMessage),
     rolls: makeRollKeeper({
-      finish: finishRoll,
+      finish: (roll) =>
+        finishRoll(roll).catch(async (err) => {
+          console.warn("Couldn't finish a roll", err);
+          void notify(`${await rollName(roll.ticket)} is missing from the log: its sheet was closed and it couldn't be finished (${(err as Error)?.message || err}). Roll it again.`, "ERROR");
+        }),
       publish: async (card) => {
         if (player) await publishCard(card, player);
       },
-      abandon: abandonRoll,
+      abandon: (ticket) => void abandonRoll(ticket),
     }),
     writer: (url) => getLive(url).hangUpWhenIdle(120_000),
   });
@@ -510,18 +511,16 @@ async function main() {
 
   onFrameMessage(onMessage);
 
-  let stopItems: (() => void) | undefined;
-  const watchScene = async (ready: boolean) => {
-    stopItems?.();
-    stopItems = undefined;
+  watchScene(async (current) => {
     lastSeen.clear();
-    if (!ready) return;
     // Remember current token HP so the first edit afterwards is noticed, and
     // pick up edits made while this player was away (e.g. the GM applying
     // damage): the HP on the token differs from what the sheet last wrote
     const syncOn = loadSettings().syncBubbles;
     const awayEdits: { characterId: string; hp?: number; tempHp?: number }[] = [];
-    for (const item of await linkedTokens()) {
+    const linked = await linkedTokens();
+    if (!current()) return;
+    for (const item of linked) {
       if (!ownsLink(item)) continue;
       const b = readBubbles(item);
       lastSeen.set(item.id, { hp: b.hp, tempHp: b.tempHp });
@@ -533,11 +532,11 @@ async function main() {
         awayEdits.push({ characterId: readLink(item.metadata)!.characterId, hp: hpEdited ? b.hp : undefined, tempHp: tempEdited ? b.tempHp : undefined });
       }
     }
+    // Watched from here on: what changes while the edits are applied counts too
+    const stop = OBR.scene.items.onChange((items) => void handleItemsChange(items));
     for (const edit of awayEdits) await applyTokenEdit(edit.characterId, { hp: edit.hp, tempHp: edit.tempHp });
-    stopItems = OBR.scene.items.onChange((items) => void handleItemsChange(items));
-  };
-  await watchScene(await OBR.scene.isReady());
-  OBR.scene.onReadyChange((ready) => void watchScene(ready));
+    return stop;
+  }, () => lastSeen.clear());
 }
 
 void main().catch((err) => console.error("DiceCloud Sheets background failed to start", err));

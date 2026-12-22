@@ -43,15 +43,15 @@ import {
   setInitiative,
   startCombat,
 } from "./combat";
-import { MonsterInstance, damage as damageMonster, heal as healMonster, initiativeOf, readInstance, writeInstance } from "./instances";
+import { MonsterInstance, damage as damageMonster, heal as healMonster, initiativeOf, readInstance } from "./instances";
 import { getMonster } from "./library";
 import { newId, notifyDm } from "./store";
-import { cardSharing, loadDmSettings } from "./tokens";
+import { cardSharing, loadDmSettings, renameMonster } from "./tokens";
 import { applyHpChange } from "../obr/tokens";
 import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
 import { conditionsByToken, markersByToken, setTokenCondition, setTokenConditions } from "./conditions";
 import { appendFightLog } from "./fightLog";
-import { updateInstance } from "./instanceStore";
+import { applyDifference, changeInstanceOn, updateInstance } from "./instanceStore";
 import { updateMarks } from "./tokenMarks";
 
 export { readCombat };
@@ -148,6 +148,8 @@ export class Ctx {
   tokens = new Map<string, Item>();
   private conds = new Map<string, string[]>();
   private instances = new Map<string, MonsterInstance>();
+  /** The same, as they were read. */
+  private read = new Map<string, MonsterInstance>();
   private dirty = new Set<string>();
   private condOps: { tokenId: string; add: string[]; remove: string[]; markerOnly?: boolean }[] = [];
   private concEnded: { tokenId: string; name: string }[] = [];
@@ -162,7 +164,9 @@ export class Ctx {
     this.conds = conditionsByToken(this.items);
     for (const item of this.items) {
       const inst = readInstance(item);
-      if (inst) this.instances.set(item.id, inst);
+      if (!inst) continue;
+      this.instances.set(item.id, inst);
+      this.read.set(item.id, JSON.parse(JSON.stringify(inst)) as MonsterInstance);
     }
   }
   token(c: Combatant | undefined): Item | undefined {
@@ -224,14 +228,15 @@ export class Ctx {
     await updateMarks(fighters, state, (id) => this.conds.get(id) ?? []).catch((err) => console.warn("Couldn't mark the tokens in the fight", err));
     if (this.dirty.size) {
       const ids = [...this.dirty];
-      const byId = new Map(ids.map((id) => [id, this.instances.get(id)!]));
       await OBR.scene.items.updateItems(ids, (drafts) => {
         for (const d of drafts) {
-          const inst = byId.get(d.id);
-          if (inst) writeInstance(d.metadata, { ...inst, updatedAt: Date.now() });
+          const before = this.read.get(d.id);
+          const after = this.instances.get(d.id);
+          if (before && after) changeInstanceOn(d, (now) => applyDifference(now, before, after));
         }
       });
       this.dirty.clear();
+      for (const id of ids) this.read.set(id, JSON.parse(JSON.stringify(this.instances.get(id))) as MonsterInstance);
     }
     if (this.concEnded.length) {
       const ended = this.concEnded;
@@ -532,11 +537,23 @@ export async function setEntryHidden(id: string, hidden: boolean) {
   });
 }
 
+/** Another name in the turn order. A monster's name is its token's, so that one changes. */
 export async function renameCombatant(id: string, name: string) {
-  return changeCombat((state) => {
-    const c = findCombatant(state, id);
-    if (c && name.trim()) c.name = name.trim();
-  });
+  const to = name.trim();
+  if (!to) return undefined;
+  return changeCombat(
+    (state) => {
+      const c = findCombatant(state, id);
+      if (c) c.name = to;
+      return c;
+    },
+    {
+      after: async (_state, ctx, c) => {
+        const inst = ctx.instance(c);
+        if (inst && inst.name !== to) await renameMonster(inst, to);
+      },
+    },
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,12 +1070,16 @@ export async function takeInitiativeRolls(items: Item[]) {
 /**
  * What a combatant is comes from its token, which can change in a fight: a
  * plain token is linked to a character, or made a monster (or stops being
- * one). Returns what it should be now, if that's something else.
+ * one), and a monster can get another name. Returns what it should be now,
+ * if that's something else.
  */
 export function newKind(c: Combatant, item: Item | undefined): Pick<Combatant, "kind" | "monsterId" | "characterId" | "name"> | undefined {
   if (!c.tokenId || !item) return undefined;
   const inst = readInstance(item);
-  if (inst) return c.kind === "monster" && c.monsterId === inst.monsterId ? undefined : { kind: "monster", monsterId: inst.monsterId, characterId: undefined, name: inst.name || c.name };
+  if (inst) {
+    const name = inst.name || c.name;
+    return c.kind === "monster" && c.monsterId === inst.monsterId && c.name === name ? undefined : { kind: "monster", monsterId: inst.monsterId, characterId: undefined, name };
+  }
   const link = readLink(item.metadata);
   if (link) return c.kind === "character" && c.characterId === link.characterId ? undefined : { kind: "character", monsterId: undefined, characterId: link.characterId, name: link.name || c.name };
   return c.kind === "other" ? undefined : { kind: "other", monsterId: undefined, characterId: undefined, name: c.name };

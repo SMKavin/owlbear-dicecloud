@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { RollCard, RollEntry } from "../engine/rollCard";
 import { Breakdown, Markdown } from "./Markdown";
 import { Icon } from "./Icon";
+import { InlineInput } from "./components";
 
 function timeAgo(time: number): string {
   const s = Math.round((Date.now() - time) / 1000);
@@ -66,7 +67,6 @@ function ApplyButtons({ entry, onApply, onHealSelf }: { entry: RollEntry; onAppl
 /** A roll's total; the GM can change it (an override everyone's copy follows). */
 function Total({ entry, onEdit }: { entry: RollEntry; onEdit?: (total: number) => void }) {
   const [edit, setEdit] = useState(false);
-  const [text, setText] = useState("");
   const shown = entry.total === undefined ? "?" : entry.total;
   const mark = entry.edited ? (
     <span className="edited-mark" title={entry.was !== undefined ? `Changed by the GM (was ${entry.was})` : "Changed by the GM"}>
@@ -83,21 +83,15 @@ function Total({ entry, onEdit }: { entry: RollEntry; onEdit?: (total: number) =
   }
   if (edit) {
     return (
-      <input
+      <InlineInput
         className="entry-total-input"
-        autoFocus
-        inputMode="numeric"
-        value={text}
-        aria-label="New result"
-        onChange={(e) => setText(e.target.value)}
-        onBlur={() => setEdit(false)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setEdit(false);
-          if (e.key === "Enter") {
-            const n = Number(text);
-            if (text.trim() !== "" && Number.isFinite(n)) onEdit(Math.round(n));
-            setEdit(false);
-          }
+        numeric
+        value={String(entry.total)}
+        label="New result"
+        onDone={(text) => {
+          setEdit(false);
+          const n = Number(text?.replace("−", "-"));
+          if (text && Number.isFinite(n)) onEdit(Math.round(n));
         }}
       />
     );
@@ -107,10 +101,7 @@ function Total({ entry, onEdit }: { entry: RollEntry; onEdit?: (total: number) =
       type="button"
       className="entry-total editable"
       title="Change the result"
-      onClick={() => {
-        setText(String(entry.total));
-        setEdit(true);
-      }}
+      onClick={() => setEdit(true)}
     >
       {shown}
       {mark}
