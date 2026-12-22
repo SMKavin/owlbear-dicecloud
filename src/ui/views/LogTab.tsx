@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { Visibility } from "../../engine/rollCard";
 import { type ClickKeys, useApp } from "../context";
@@ -77,6 +77,32 @@ const DM_SHARE: Record<RollShare, string> = {
   dice: "Players see dice",
   public: "Everyone sees all",
 };
+
+/** Cards drawn at first, and more each time the end of the list comes into view: a long log is a lot to draw. */
+const LOG_PAGE = 30;
+
+/** How much of a list to draw, and what to put at its end to draw more. */
+function useMore(length: number, list: string) {
+  const [limit, setLimit] = useState(LOG_PAGE);
+  const end = useRef<HTMLButtonElement>(null);
+  const more = length > limit;
+  useEffect(() => setLimit(LOG_PAGE), [list]);
+  useEffect(() => {
+    const el = end.current;
+    if (!more || !el || typeof IntersectionObserver !== "function") return;
+    const watcher = new IntersectionObserver((seen) => {
+      if (seen.some((s) => s.isIntersecting)) setLimit((n) => n + LOG_PAGE);
+    });
+    watcher.observe(el);
+    return () => watcher.disconnect();
+  }, [more, limit]);
+  const button = more ? (
+    <button ref={end} type="button" className="ghost show-more" onClick={() => setLimit((n) => n + LOG_PAGE)}>
+      Show {length - limit} older
+    </button>
+  ) : null;
+  return { limit, button };
+}
 
 /** Who sees the GM's rolls: the same choice as in the turn order. */
 function DmShareSelect() {
@@ -230,6 +256,7 @@ export function LogTab({
   // The GM's history of what players didn't see in full: their secret and partial rolls, and rolls sent to the GM
   const secret = (c: (typeof log)[number]) => c.visibility !== "public" || !!c.reveal;
   const shown = log.filter((c) => (filter === "all" ? true : filter === "chat" ? c.kind === "chat" || c.kind === "share" : filter === "secret" ? !c.kind && secret(c) : !c.kind));
+  const older = useMore(shown.length, filter);
   const onEdit = (cardId: string) =>
     isGM
       ? (index: number, total: number) =>
@@ -319,15 +346,18 @@ export function LogTab({
       </div>
 
       {shown.length ? (
-        shown.map((card) => (
-          <RollCardView
-            key={card.id}
-            card={card}
-            onApply={onApply}
-            onHealSelf={onHealSelf && character?.id && card.character.id === character.id && card.player.id === player.id ? onHealSelf : undefined}
-            onEdit={onEdit(card.id)}
-          />
-        ))
+        <>
+          {shown.slice(0, older.limit).map((card) => (
+            <RollCardView
+              key={card.id}
+              card={card}
+              onApply={onApply}
+              onHealSelf={onHealSelf && character?.id && card.character.id === character.id && card.player.id === player.id ? onHealSelf : undefined}
+              onEdit={onEdit(card.id)}
+            />
+          ))}
+          {older.button}
+        </>
       ) : (
         <Empty>Rolls, messages and shared descriptions from everyone at the table show up here.</Empty>
       )}
