@@ -131,7 +131,7 @@ As the GM, the bar across the top of the extension has **Turn order**, **Encount
 
 ```bash
 npm install
-npm test          # 252 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, encounters, conditions, panels, rolling from the log, roll privacy
+npm test          # 253 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, encounters, conditions, panels, rolling from the log, roll privacy
 npm run lint      # ESLint
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear
