@@ -22,6 +22,7 @@ import { findCombatant, readCombat } from "./dm/combat";
 import { CONC_END_KEY, readFightMessage } from "./dm/fightStore";
 import { FightSync, fromBroadcast, fromScene, sceneChanged } from "./dm/fightSync";
 import { restorePanels } from "./ui/panels";
+import { watchLayer } from "./ui/dragLayer";
 import { startPlacing } from "./obr/placeToken";
 
 let player: PlayerInfo | undefined;
@@ -392,6 +393,7 @@ async function main() {
   player = await getPlayer();
   // Panels that were popped out before a reload come back (first: nothing else needs to be set up for them)
   void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
+  watchLayer();
   // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
   const dmRole = runWhileGm(() => player?.role);
   OBR.player.onChange((p) => {

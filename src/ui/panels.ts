@@ -9,6 +9,9 @@ import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
 import { extensionPath, pluginId } from "../obr/ids";
 import { readJSON, writeJSON } from "../storage";
+import { EDGE, ensureLayer } from "./dragLayer";
+
+export { EDGE };
 
 /** "fight", "log", "encounters", "monsters", "party", "sheet", "monster:<token id>". */
 export type PanelKey = string;
@@ -87,9 +90,6 @@ function setOpen(key: PanelKey, open: boolean) {
 
 // Owlbear's popovers are MUI popovers: never bigger than the window less 32 px
 // each way, and kept wholly on the window (moved back if they'd go off it).
-/** How far in from the window's edges the drag layer starts (it can't be bigger than the window less 32 px). */
-export const EDGE = 16;
-
 type Size = { width: number; height: number };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(v, hi));
@@ -174,40 +174,9 @@ function popover(key: PanelKey, g: PanelGeom) {
 // later, and a page can't tell where its frame is, so a panel's own frame
 // never moves while it's seen. A see-through layer that stays put at the
 // top-left only grows while a panel is dragged; a copy of the panel follows
-// the pointer in it, and the panel's frame moves under the copy, out of
-// sight (see Panel.tsx).
+// the pointer in it, and the panel's frame moves to the copy's place out of
+// sight (see dragLayer.ts and Panel.tsx).
 // ---------------------------------------------------------------------------
-
-const LAYER_ID = pluginId("panel-layer");
-/** The drag layer's page. */
-export const LAYER_FILE = "drag-layer.html";
-/**
- * The drag layer's size when no panel is dragged: a speck. (Not 1 px: Owlbear
- * sizes popovers the way MUI does, which reads 1 and less as a fraction of the
- * window, so 1 would be the whole window.)
- */
-export const LAYER_IDLE = { width: 2, height: 2 };
-
-/** Open the drag layer, or change its size (it never moves). */
-export async function sizeLayer(size: Size): Promise<void> {
-  await OBR.popover.open({
-    id: LAYER_ID,
-    url: extensionPath(LAYER_FILE),
-    width: Math.max(2, Math.round(size.width)),
-    height: Math.max(2, Math.round(size.height)),
-    anchorReference: "POSITION",
-    anchorPosition: { left: EDGE, top: EDGE },
-    anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
-    transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
-    disableClickAway: true,
-    marginThreshold: 0,
-    hidePaper: true,
-  });
-}
-
-export async function closeLayer(): Promise<void> {
-  await OBR.popover.close(LAYER_ID);
-}
 
 /** Where a panel being moved can go: anywhere inside the drag layer. */
 export function clampMove(g: PanelGeom, f: PanelGeom): PanelGeom {
@@ -255,6 +224,8 @@ export async function openPanel(key: PanelKey): Promise<void> {
     return;
   }
   await whenReady();
+  // The drag layer first, so it lies under the panel (see dragLayer.ts)
+  await ensureLayer().catch(() => undefined);
   const known = await windowSize();
   const screen = known ?? { width: 1280, height: 800 };
   const saved = savedGeom(key);
