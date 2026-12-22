@@ -3,22 +3,25 @@
  * and edges and corners to resize it from. The page inside is any of the
  * extension's pages.
  *
- * How a drag works. A panel only hears the pointer over its own frame, and
- * Owlbear moves a frame a moment after it's asked to, so the panel doesn't
- * ask Owlbear to move it while it's dragged. When it's pressed, the frame is
- * made as big as Owlbear allows (see-through around the panel); the panel
- * follows the pointer inside it, in the page itself, every frame; and when
- * the button comes up the frame shrinks back around the panel where it now
- * is. That's one call to Owlbear each way.
+ * How a drag works. Owlbear changes a popover's size at once but its place
+ * a moment later (a frame, sometimes a few hundred milliseconds), and a page
+ * can't tell where its own frame is. So a panel's frame never moves while
+ * the panel is seen. Instead there's a see-through drag layer: a popover
+ * that stays put at the top-left of the screen and only grows and shrinks.
  *
- * Owlbear sizes and places a frame in the same picture, and a browser lays a
- * page out for its new size in the picture that shows it. The panel's place
- * in the big frame is a CSS rule that applies only while the page is bigger
- * than the panel, so it's laid out for whichever frame is showing, and
- * doesn't jump when the frame grows or shrinks.
+ * Pressed, a panel has the layer grow over the screen. Once it has, an exact
+ * copy of the panel goes into it, where the panel is, and the panel hides;
+ * the copy follows the pointer every frame. When the button comes up, the
+ * panel's frame moves under the copy, out of sight, and then changes its
+ * size by a pixel: the page sees that change, and Owlbear never applies a
+ * change before the move asked for ahead of it, so the frame is surely
+ * there. Then the panel shows again and the copy goes.
+ *
+ * The layer is a page of this site, so a panel's page reaches into it
+ * directly (and hears the pointer over it) without messages in between.
  */
 import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef } from "react";
-import { Edges, PanelGeom, PanelKey, clampGeom, clampMove, closePanel, dragFrame, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, windowSize } from "./panels";
+import { Edges, LAYER_FILE, PanelGeom, PanelKey, clampGeom, clampMove, closeLayer, closePanel, layerGeom, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, sizeLayer, windowSize } from "./panels";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
 
@@ -50,77 +53,163 @@ function useFrameMover(panel: PanelKey) {
     });
 }
 
+// ---------------------------------------------------------------------------
+// The drag layer
+// ---------------------------------------------------------------------------
+
+/** The drag layer's page, if it's open and loaded. */
+function findLayer(): Window | null {
+  try {
+    const frames = window.parent.frames;
+    for (let i = 0; i < frames.length; i++) {
+      const w = frames[i];
+      if (w === window) continue;
+      try {
+        if (w.location.pathname.endsWith("/" + LAYER_FILE) && w.document.readyState === "complete") return w;
+      } catch {
+        /* another site's page */
+      }
+    }
+  } catch {
+    /* no way to look */
+  }
+  return null;
+}
+
+/** How many other panels are open (their pages are on this site too). */
+function otherPanels(): number {
+  let n = 0;
+  try {
+    const frames = window.parent.frames;
+    for (let i = 0; i < frames.length; i++) {
+      const w = frames[i];
+      if (w === window) continue;
+      try {
+        if (w.location.search.includes("view=panel")) n++;
+      } catch {
+        /* another site's page */
+      }
+    }
+  } catch {
+    /* no way to look */
+  }
+  return n;
+}
+
+/** Give the layer this page's styles, so a copy of the panel looks the same. True once they've loaded. */
+function readyLayer(w: Window): boolean {
+  const doc = w.document;
+  const root = doc.documentElement;
+  if (!root.dataset.dcsStyles) {
+    for (const el of Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))) doc.head.appendChild(doc.importNode(el, true));
+    root.dataset.dcsStyles = "1";
+  }
+  // The same page-wide classes and light or dark mode (keeping the layer's own drag marks)
+  for (const c of Array.from(document.documentElement.classList)) if (c !== "panel-dragging") root.classList.add(c);
+  if (document.documentElement.dataset.mode) root.dataset.mode = document.documentElement.dataset.mode;
+  return Array.from(doc.querySelectorAll('link[rel="stylesheet"]')).every((l) => !!(l as HTMLLinkElement).sheet);
+}
+
+/** A copy of the panel for the layer: what's typed in it too. */
+function copyOf(panel: HTMLElement, w: Window): HTMLElement {
+  const copy = w.document.importNode(panel, true) as HTMLElement;
+  const from = panel.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input, textarea, select");
+  const to = copy.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("input, textarea, select");
+  from.forEach((el, i) => {
+    const c = to[i];
+    if (!c) return;
+    if (el.tagName === "SELECT") (c as HTMLSelectElement).selectedIndex = (el as HTMLSelectElement).selectedIndex;
+    else if ((el as HTMLInputElement).type === "checkbox" || (el as HTMLInputElement).type === "radio") (c as HTMLInputElement).checked = (el as HTMLInputElement).checked;
+    else c.value = el.value;
+  });
+  copy.style.position = "fixed";
+  copy.style.margin = "0";
+  copy.style.pointerEvents = "none";
+  copy.style.visibility = "visible";
+  copy.setAttribute("aria-hidden", "true");
+  return copy;
+}
+
+/** After the copy is in the layer: scrolled as far as the panel is. */
+function scrollLike(panel: HTMLElement, copy: HTMLElement) {
+  const from = [panel, ...Array.from(panel.querySelectorAll<HTMLElement>("*"))];
+  const to = [copy, ...Array.from(copy.querySelectorAll<HTMLElement>("*"))];
+  from.forEach((el, i) => {
+    if ((el.scrollTop || el.scrollLeft) && to[i]) {
+      to[i].scrollTop = el.scrollTop;
+      to[i].scrollLeft = el.scrollLeft;
+    }
+  });
+}
+
+function placeCopy(copy: HTMLElement, g: PanelGeom, area: PanelGeom) {
+  copy.style.left = `${g.left - area.left}px`;
+  copy.style.top = `${g.top - area.top}px`;
+  copy.style.width = `${g.width}px`;
+  copy.style.height = `${g.height}px`;
+}
+
+/** Resolves when this page is this size (its frame has it), or after a while regardless. */
+function sizeIs(size: { width: number; height: number }, ms: number): Promise<boolean> {
+  const is = () => Math.abs(window.innerWidth - size.width) <= 0.5 && Math.abs(window.innerHeight - size.height) <= 0.5;
+  if (is()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const check = () => {
+      if (is()) done(true);
+    };
+    const poll = window.setInterval(check, 50);
+    const timer = window.setTimeout(() => done(is()), ms);
+    const done = (ok: boolean) => {
+      window.removeEventListener("resize", check);
+      window.clearTimeout(timer);
+      window.clearInterval(poll);
+      resolve(ok);
+    };
+    window.addEventListener("resize", check);
+  });
+}
+
+const same = (a: PanelGeom, b: PanelGeom) => a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height;
+
+// ---------------------------------------------------------------------------
+// The panel
+// ---------------------------------------------------------------------------
+
 /** What a press took hold of: the title bar (to move the panel) or edges (to resize it). */
 type Grab = { move: true } | { edges: Edges };
 
 interface Drag {
+  id: number;
   pointerId: number;
   grab: Grab;
-  /** The panel when pressed, where Owlbear has it. */
+  /** The panel when pressed, where Owlbear has it. Its frame stays there until the drag ends. */
   start: PanelGeom;
   /** The pointer then, in Owlbear's coordinates. */
   down: { x: number; y: number };
-  /** The frame it's dragged in (asked for when pressed). */
-  frame: PanelGeom;
+  /** Where the panel can go: the drag layer. */
+  area: PanelGeom;
+  /** The drag layer's page (none: the panel just moves when let go). */
+  layer: Window | null;
+  /** The copy of the panel in the layer, once it's there. */
+  copy?: HTMLElement;
   /** The pointer has moved far enough for the panel to follow it. */
   moved: boolean;
-  /** Pointer positions now come relative to the big frame (not the panel's own). */
-  switched: boolean;
-  /** When the page was first laid out for the big frame. */
-  bigSince?: number;
-  /** The pointer at the last event, in Owlbear's coordinates. */
-  last: { x: number; y: number };
   /** The panel now. */
   now: PanelGeom;
   /** When the pointer was last heard of. */
   seen: number;
+  /** What holds the pointer (it's let go when the drag ends: the button may come up where this page doesn't hear it). */
+  holder: Element | null;
+  /** Stop listening to the pointer. */
+  stop: () => void;
 }
 
 /** How far the pointer moves before the panel follows it (a click shouldn't nudge it). */
 const SLOP = 3;
-/** How long a drag can go unheard before it's taken to be over (the pointer left and let go out of earshot). */
+/** How long a drag can go unheard before it's taken to be over (let go out of the panel's hearing). */
 const STALE_MS = 2500;
-
-// ---------------------------------------------------------------------------
-// The CSS rule that places a dragged panel in the big frame. It applies while
-// the page is bigger than the panel by more than a few pixels, which is only
-// ever the case in the big frame.
-// ---------------------------------------------------------------------------
-let rule: HTMLStyleElement | undefined;
-let ruleQuery = "";
-
-function queryFor(size: { width: number; height: number }): string {
-  return `(min-width: ${Math.round(size.width) + 4}px), (min-height: ${Math.round(size.height) + 4}px)`;
-}
-
-/** Lay the page out for the big frame whenever it's bigger than a panel this size (null: never). */
-function setRule(size: { width: number; height: number } | null) {
-  if (!rule) {
-    rule = document.createElement("style");
-    rule.dataset.panelDrag = "";
-    document.head.appendChild(rule);
-  }
-  const query = size ? queryFor(size) : "";
-  if (query === ruleQuery) return;
-  ruleQuery = query;
-  rule.textContent = size
-    ? `@media ${query} {\n  :root.panel-page .panel { position: fixed !important; left: var(--panel-x) !important; top: var(--panel-y) !important; width: var(--panel-w) !important; height: var(--panel-h) !important; }\n}`
-    : "";
-}
-
-/** Whether the page is laid out for the big frame now. */
-function inBigFrame(): boolean {
-  return !!ruleQuery && window.matchMedia(ruleQuery).matches;
-}
-
-/** Where the panel shows inside the big frame. */
-function showAt(g: PanelGeom, frame: PanelGeom) {
-  const s = document.documentElement.style;
-  s.setProperty("--panel-x", `${g.left - frame.left}px`);
-  s.setProperty("--panel-y", `${g.top - frame.top}px`);
-  s.setProperty("--panel-w", `${g.width}px`);
-  s.setProperty("--panel-h", `${g.height}px`);
-}
+/** How long to wait for Owlbear to move or size a frame before going on anyway. */
+const FRAME_WAIT_MS = 2000;
 
 function cursorFor(grab: Grab): string {
   if ("move" in grab) return "grabbing";
@@ -130,6 +219,15 @@ function cursorFor(grab: Grab): string {
   return l || r ? "ew-resize" : "ns-resize";
 }
 
+function setDragging(w: Window | null, cursor: string | null) {
+  if (!w) return;
+  const root = w.document.documentElement;
+  if (cursor) {
+    root.style.setProperty("--panel-cursor", cursor);
+    root.classList.add("panel-dragging");
+  } else root.classList.remove("panel-dragging");
+}
+
 const SIZERS: { cls: string; edges: Edges }[] = [
   { cls: "e", edges: { r: true } },
   { cls: "w", edges: { l: true } },
@@ -137,7 +235,10 @@ const SIZERS: { cls: string; edges: Edges }[] = [
   { cls: "sw", edges: { l: true, b: true } },
 ];
 
+let dragIds = 0;
+
 export function PanelFrame({ panel, title, actions, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  const root = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   /** Where the panel was last put, while that's newer than what's saved. */
   const placed = useRef<PanelGeom | null>(null);
@@ -146,8 +247,6 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   const scr = () => screen.current ?? { width: 1280, height: 800 };
   /** A press waiting to hear the window's size before it starts a drag. */
   const waiting = useRef<number | null>(null);
-  /** Counts drags, so a finished drag's tidying up doesn't undo a newer one. */
-  const generation = useRef(0);
   const place = useFrameMover(panel);
 
   useEffect(() => {
@@ -162,7 +261,17 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     // Owlbear's window may have changed size: look again before the next drag
     window.addEventListener("focus", look);
     document.documentElement.addEventListener("pointerenter", look);
+    // The drag layer: open it now (it takes a moment to load), and give it this page's styles
+    let tries = 0;
+    void windowSize().then(() => {
+      if (!findLayer()) void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+    });
+    const timer = window.setInterval(() => {
+      const w = findLayer();
+      if ((w && readyLayer(w)) || ++tries > 40) window.clearInterval(timer);
+    }, 250);
     return () => {
+      window.clearInterval(timer);
       window.removeEventListener("focus", look);
       document.documentElement.removeEventListener("pointerenter", look);
     };
@@ -170,45 +279,87 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
 
   /** Where the panel is: its page's size, where it was put (Owlbear keeps frames on the screen). */
   const here = (): PanelGeom => {
-    if (placed.current && inBigFrame()) return placed.current;
     const size = { width: window.innerWidth, height: window.innerHeight };
     const at = placed.current ?? savedGeom(panel) ?? { left: 0, top: 0 };
     return { ...onScreen(at, size, scr()), ...size };
   };
 
-  /**
-   * The pointer, in Owlbear's coordinates. A page hears the pointer relative
-   * to its frame, and for an event or two after the frame grows the browser
-   * may still give it relative to the old frame (even while the page already
-   * has its new size). Pointers move a little between events and the frame's
-   * corner moved a lot, so of the two readings the one nearer the last
-   * position is right.
-   */
+  /** The pointer in Owlbear's coordinates: over the layer (which starts at its corner) or the panel (which hasn't moved). */
   const pointerAt = (d: Drag, e: PointerEvent): { x: number; y: number } => {
-    if (!d.switched && inBigFrame()) {
-      const now = performance.now();
-      d.bigSince ??= now;
-      const sx = d.frame.left - d.start.left;
-      const sy = d.frame.top - d.start.top;
-      const far = (o: PanelGeom) => Math.hypot(o.left + e.clientX - d.last.x, o.top + e.clientY - d.last.y);
-      // (and a moment after the page was laid out for the big frame, events are surely relative to it)
-      if (Math.hypot(sx, sy) <= 2 || far(d.frame) < far(d.start) || now - d.bigSince > 250) d.switched = true;
-    }
-    const o = d.switched ? d.frame : d.start;
-    d.last = { x: o.left + e.clientX, y: o.top + e.clientY };
-    return d.last;
+    const o = d.layer && e.view === d.layer ? d.area : d.start;
+    return { x: o.left + e.clientX, y: o.top + e.clientY };
   };
 
   /** The panel, for the pointer here. */
   const follow = (d: Drag, p: { x: number; y: number }): PanelGeom => {
     const dx = p.x - d.down.x;
     const dy = p.y - d.down.y;
-    if ("move" in d.grab) return clampMove({ ...d.start, left: d.start.left + dx, top: d.start.top + dy }, d.frame);
-    return resizeGeom(d.start, d.grab.edges, dx, dy, d.frame, scr());
+    if ("move" in d.grab) return clampMove({ ...d.start, left: d.start.left + dx, top: d.start.top + dy }, d.area);
+    return resizeGeom(d.start, d.grab.edges, dx, dy, d.area);
   };
 
-  /** The page is laid out for the big frame while it's bigger than the panel at any size it had in this drag. */
-  const biggest = (d: Drag, g: PanelGeom) => ({ width: Math.max(d.start.width, g.width), height: Math.max(d.start.height, g.height) });
+  /** Once the layer covers the screen: the copy in, where the panel is, and the panel out. */
+  const showCopy = (d: Drag) => {
+    const el = root.current;
+    if (d.copy || !d.layer || !el || drag.current !== d) return;
+    const w = d.layer;
+    if (w.innerWidth < d.area.width - 1 || w.innerHeight < d.area.height - 1 || !readyLayer(w)) return;
+    const copy = copyOf(el, w);
+    placeCopy(copy, d.now, d.area);
+    w.document.body.appendChild(copy);
+    scrollLike(el, copy);
+    d.copy = copy;
+    setDragging(w, cursorFor(d.grab));
+    // The panel hides once the copy has been on the screen, so it never blinks
+    w.requestAnimationFrame(() =>
+      w.requestAnimationFrame(() => {
+        if (d.copy && root.current) root.current.style.visibility = "hidden";
+      }),
+    );
+  };
+
+  /** The panel back, then the copy away (in that order, so it never blinks), and the layer small again. */
+  const hideCopy = (d: Drag) => {
+    if (root.current) root.current.style.visibility = "";
+    const done = () => {
+      d.copy?.remove();
+      d.copy = undefined;
+      if (d.layer) setDragging(d.layer, null);
+      // Unless another drag has the layer now
+      if (d.layer && d.layer.document.documentElement.dataset.dragId === String(d.id)) void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+    };
+    if (d.copy) requestAnimationFrame(() => requestAnimationFrame(done));
+    else done();
+  };
+
+  /**
+   * The panel's frame to where the copy is, while the panel is hidden: first
+   * there at a pixel smaller, then (once this page has that size) at its own
+   * size. Owlbear applies a frame's place before any later change to it, so
+   * once this page has its own size back, the frame is there.
+   */
+  const settle = async (d: Drag, end: PanelGeom) => {
+    placed.current = end;
+    if (same(end, d.start)) return hideCopy(d);
+    if (!d.copy) {
+      // The layer wasn't ready: the panel just moves (it may take Owlbear a moment)
+      hideCopy(d);
+      await place(end);
+      saveGeom(panel, end);
+      return;
+    }
+    const probe = { ...end, height: end.height - 1 };
+    if (probe.width === d.start.width && probe.height === d.start.height) {
+      probe.height = end.height;
+      probe.width = end.width - 1;
+    }
+    await place(probe);
+    await sizeIs(probe, FRAME_WAIT_MS);
+    await place(end);
+    await sizeIs(end, FRAME_WAIT_MS);
+    saveGeom(panel, end);
+    hideCopy(d);
+  };
 
   const onMove = (e: PointerEvent) => {
     const d = drag.current;
@@ -216,14 +367,14 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     // The button came up where the panel didn't hear it
     if (e.buttons === 0) return finish();
     d.seen = Date.now();
+    showCopy(d);
     const p = pointerAt(d, e);
     if (!d.moved) {
       if (Math.abs(p.x - d.down.x) <= SLOP && Math.abs(p.y - d.down.y) <= SLOP) return;
       d.moved = true;
     }
     d.now = follow(d, p);
-    showAt(d.now, d.frame);
-    if (!("move" in d.grab)) setRule(biggest(d, d.now));
+    if (d.copy) placeCopy(d.copy, d.now, d.area);
   };
 
   const onUp = (e: PointerEvent) => {
@@ -246,58 +397,18 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     const d = drag.current;
     if (!d) return;
     drag.current = null;
-    stopListening();
-    document.documentElement.classList.remove("panel-dragging");
+    d.stop();
+    try {
+      d.holder?.releasePointerCapture(d.pointerId);
+    } catch {
+      /* already let go */
+    }
+    setDragging(window, null);
     // A click, or a press that never moved, leaves the panel where it was
-    const end = clampGeom(d.moved ? d.now : d.start, scr());
-    placed.current = end;
-    showAt(end, d.frame);
-    setRule(biggest(d, end));
-    const mine = generation.current;
-    void place(end).then(() => {
-      if (d.moved) saveGeom(panel, end);
-      // Once the frame is back around the panel, the rule can go
-      let checks = 0;
-      const timer = window.setInterval(() => {
-        if (generation.current !== mine) return window.clearInterval(timer);
-        if (!inBigFrame()) {
-          window.clearInterval(timer);
-          setRule(null);
-          return;
-        }
-        // Owlbear didn't shrink it: ask again, then leave it laid out for the big frame
-        if (++checks === 8) void place(end);
-        if (checks > 40) window.clearInterval(timer);
-      }, 200);
-    });
+    const end = d.moved && !same(d.now, d.start) ? clampGeom(d.now, scr()) : d.start;
+    if (d.copy) placeCopy(d.copy, end, d.area);
+    void settle(d, end);
   };
-
-  // While a drag is on: the pointer, Escape, and a check for drags whose
-  // button came up out of the panel's hearing
-  const listening = useRef<(() => void) | null>(null);
-  const stopListening = () => {
-    listening.current?.();
-    listening.current = null;
-  };
-  const startListening = () => {
-    stopListening();
-    const timer = window.setInterval(() => {
-      const d = drag.current;
-      if (d && Date.now() - d.seen > STALE_MS) finish();
-    }, 250);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
-    window.addEventListener("keydown", onKey);
-    listening.current = () => {
-      window.clearInterval(timer);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      window.removeEventListener("keydown", onKey);
-    };
-  };
-  useEffect(() => () => stopListening(), []);
 
   // A new press anywhere means the last drag's button came up where the panel didn't hear it
   useEffect(() => {
@@ -308,17 +419,19 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     window.addEventListener("pointerdown", onDown, true);
     return () => window.removeEventListener("pointerdown", onDown, true);
   });
+  useEffect(() => () => drag.current?.stop(), []);
 
   const begin = (grab: Grab) => (e: ReactPointerEvent<HTMLElement>) => {
     if (!inOwlbear || e.button !== 0) return;
     if ("move" in grab && (e.target as HTMLElement).closest("button, input, select, textarea, a, summary")) return;
     if (drag.current) finish();
+    const holder = e.currentTarget as HTMLElement;
     try {
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      holder.setPointerCapture(e.pointerId);
     } catch {
       /* the pointer went away */
     }
-    const press = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY };
+    const press = { pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY, holder };
     if (screen.current) return startDrag(grab, press);
     // The panel has only just opened and doesn't know how big Owlbear's
     // window is yet: ask (it takes a moment), then start if still pressed
@@ -331,51 +444,91 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     void Promise.race([windowSize().catch(() => undefined), timeout]).then((s) => {
       window.removeEventListener("pointerup", up);
       if (s) screen.current = s;
-      if (waiting.current !== press.pointerId) return;
+      if (waiting.current !== press.pointerId) {
+        try {
+          holder.releasePointerCapture(press.pointerId);
+        } catch {
+          /* already let go */
+        }
+        return;
+      }
       waiting.current = null;
-      // (Owlbear didn't say: this window's guess will do for now)
+      // (Owlbear didn't say: the guess will do for now)
       startDrag(grab, press);
     });
   };
 
-  const startDrag = (grab: Grab, press: { pointerId: number; clientX: number; clientY: number }) => {
-    const size = scr();
+  const startDrag = (grab: Grab, press: { pointerId: number; clientX: number; clientY: number; holder: Element }) => {
     const start = here();
-    const frame = dragFrame(start, size, "edges" in grab ? grab.edges : {});
-    if (frame.width < start.width + 8 && frame.height < start.height + 8) {
-      // As big as a frame can be (Owlbear's window got smaller): fit it to the window first
-      const fit = clampGeom(start, size);
-      placed.current = fit;
-      void place(fit).then(() => saveGeom(panel, fit));
-      return;
-    }
-    // The big frame now, before the pointer moves: it may be about to leave
-    // the panel's own frame (pulling an edge outwards does at once)
-    generation.current++;
+    const area = layerGeom(scr());
+    const layer = findLayer();
     const at = { x: start.left + press.clientX, y: start.top + press.clientY };
-    drag.current = {
+    const d: Drag = {
+      id: ++dragIds,
       pointerId: press.pointerId,
       grab,
       start,
       down: at,
-      frame,
+      area,
+      layer,
       moved: false,
-      switched: false,
-      last: at,
       now: start,
       seen: Date.now(),
+      holder: press.holder,
+      stop: () => undefined,
     };
-    const root = document.documentElement;
-    root.style.setProperty("--panel-cursor", cursorFor(grab));
-    root.classList.add("panel-dragging");
-    showAt(start, frame);
-    setRule(start);
-    void place(frame);
-    startListening();
+    // Listen to the pointer over the panel and over the layer, which will cover the screen
+    const windows = layer ? [window, layer] : [window];
+    const onResize = () => showCopy(d);
+    const watchdog = window.setInterval(() => {
+      if (drag.current !== d) return;
+      if (Date.now() - d.seen > STALE_MS) finish();
+      else showCopy(d);
+    }, 250);
+    // A press on the layer means the button came up where neither page heard it
+    const onLayerDown = () => {
+      if (drag.current === d) finish();
+    };
+    for (const w of windows) {
+      w.addEventListener("pointermove", onMove);
+      w.addEventListener("pointerup", onUp);
+      w.addEventListener("pointercancel", onUp);
+      w.addEventListener("keydown", onKey);
+    }
+    layer?.addEventListener("resize", onResize);
+    layer?.addEventListener("pointerdown", onLayerDown, true);
+    d.stop = () => {
+      window.clearInterval(watchdog);
+      for (const w of windows) {
+        w.removeEventListener("pointermove", onMove);
+        w.removeEventListener("pointerup", onUp);
+        w.removeEventListener("pointercancel", onUp);
+        w.removeEventListener("keydown", onKey);
+      }
+      layer?.removeEventListener("resize", onResize);
+      layer?.removeEventListener("pointerdown", onLayerDown, true);
+    };
+    drag.current = d;
+    setDragging(window, cursorFor(grab));
+    if (layer) {
+      // Grow the layer now: by the time the pointer moves, it's there
+      layer.document.documentElement.dataset.dragId = String(d.id);
+      readyLayer(layer);
+      void sizeLayer(area).catch(() => undefined);
+    } else {
+      // No layer (it was closed, or hasn't loaded yet): open it for next time
+      void sizeLayer({ width: 1, height: 1 }).catch(() => undefined);
+    }
+  };
+
+  const close = () => {
+    // The drag layer goes with the last panel
+    if (otherPanels() === 0) void closeLayer().catch(() => undefined);
+    void closePanel(panel);
   };
 
   return (
-    <div className="panel">
+    <div className="panel" ref={root}>
       <header className="panel-bar" onPointerDown={begin({ move: true })} title="Drag to move">
         <span className="panel-grip" aria-hidden>
           ⋮⋮
@@ -383,7 +536,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
         <span className="panel-title">{title}</span>
         <span className="panel-actions">
           {actions}
-          <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={() => void closePanel(panel)}>
+          <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={close}>
             <Icon name="close" size={16} />
           </button>
         </span>

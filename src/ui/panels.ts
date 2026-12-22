@@ -1,9 +1,9 @@
 /**
  * Pop-out panels: any page of the extension can float over the map in its
  * own Owlbear popover, which the user drags by its title bar and resizes
- * by its corner. Owlbear moves a popover in place when it's opened again
- * with the same id, so dragging doesn't reload the page. Each panel
- * remembers where it was, and panels left open come back after a reload.
+ * from its edges. Owlbear moves a popover in place when it's opened again
+ * with the same id, so a move doesn't reload the page. Each panel remembers
+ * where it was, and panels left open come back after a reload.
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
@@ -87,10 +87,8 @@ function setOpen(key: PanelKey, open: boolean) {
 
 // Owlbear's popovers are MUI popovers: never bigger than the window less 32 px
 // each way, and kept wholly on the window (moved back if they'd go off it).
-/** How much smaller than the window Owlbear keeps a popover. */
-export const FRAME_GAP = 32;
-/** Panels stay a little smaller than that, so the frame they're dragged in is always bigger than them. */
-export const PANEL_GAP = 40;
+/** How far in from the window's edges the drag layer starts (it can't be bigger than the window less 32 px). */
+export const EDGE = 16;
 
 type Size = { width: number; height: number };
 
@@ -104,11 +102,22 @@ export function onScreen(at: { left: number; top: number }, size: Size, screen: 
   };
 }
 
-/** A panel wholly on the screen at a size Owlbear can show: where Owlbear itself would put it. */
+/** The part of the screen panels can be dragged over: the drag layer, which stays put. */
+export function layerGeom(screen: Size): PanelGeom {
+  return { left: EDGE, top: EDGE, width: Math.max(1, Math.round(screen.width - 2 * EDGE)), height: Math.max(1, Math.round(screen.height - 2 * EDGE)) };
+}
+
+/** A panel at a size Owlbear can show, wholly inside the part of the screen panels can be dragged over. */
 export function clampGeom(g: PanelGeom, screen: Size): PanelGeom {
-  const width = Math.round(clamp(g.width, MIN_WIDTH, Math.max(MIN_WIDTH, screen.width - PANEL_GAP)));
-  const height = Math.round(clamp(g.height, MIN_HEIGHT, Math.max(MIN_HEIGHT, screen.height - PANEL_GAP)));
-  return { ...onScreen(g, { width, height }, screen), width, height };
+  const area = layerGeom(screen);
+  const width = Math.round(clamp(g.width, MIN_WIDTH, Math.max(MIN_WIDTH, area.width)));
+  const height = Math.round(clamp(g.height, MIN_HEIGHT, Math.max(MIN_HEIGHT, area.height)));
+  return {
+    left: Math.round(clamp(g.left, area.left, Math.max(area.left, area.left + area.width - width))),
+    top: Math.round(clamp(g.top, area.top, Math.max(area.top, area.top + area.height - height))),
+    width,
+    height,
+  };
 }
 
 /** The size of Owlbear's window, to keep panels on it (a guess if Owlbear doesn't say). */
@@ -150,44 +159,46 @@ function popover(key: PanelKey, g: PanelGeom) {
     transformOrigin: { horizontal: "LEFT" as const, vertical: "TOP" as const },
     disableClickAway: true,
     marginThreshold: 0,
-    // The panel draws its own background, so the popover can be bigger than
-    // it while it's dragged (see dragFrame) without showing
+    // The panel draws its own background (and hides while a copy of it is dragged)
     hidePaper: true,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Dragging. A panel only hears the pointer over its own frame, and Owlbear
-// moves a frame a moment after it's asked to. So when a drag begins, the
-// frame is made as big as Owlbear allows (see-through around the panel), the
-// panel follows the pointer inside it, and the frame shrinks back around the
-// panel when the drag ends (see Panel.tsx).
+// Dragging. Owlbear changes a popover's size at once but its place a moment
+// later, and a page can't tell where its frame is, so a panel's own frame
+// never moves while it's seen. A see-through layer that stays put at the
+// top-left only grows while a panel is dragged; a copy of the panel follows
+// the pointer in it, and the panel's frame moves under the copy, out of
+// sight (see Panel.tsx).
 // ---------------------------------------------------------------------------
 
-/**
- * The frame a panel is dragged in: as big as Owlbear allows, and placed (it
- * can sit up to 32 px from the top-left corner) to take in the panel where it
- * is. Pulling an edge, it reaches the screen's edge that way (the pointer
- * goes that way); otherwise it's as centred as it can be.
- */
-export function dragFrame(g: PanelGeom, screen: Size, edges: Edges = {}): PanelGeom {
-  const width = Math.max(1, Math.round(screen.width - FRAME_GAP));
-  const height = Math.max(1, Math.round(screen.height - FRAME_GAP));
-  const pick = (start: number, size: number, frame: number, room: number, toStart?: boolean, toEnd?: boolean) => {
-    const lo = Math.max(0, start + size - frame);
-    const hi = Math.max(0, Math.min(room, start));
-    const want = toEnd && !toStart ? room : toStart && !toEnd ? 0 : FRAME_GAP / 2;
-    return Math.round(clamp(want, lo, Math.max(lo, hi)));
-  };
-  return {
-    left: pick(g.left, g.width, width, screen.width - width, edges.l, edges.r),
-    top: pick(g.top, g.height, height, screen.height - height, edges.t, edges.b),
-    width,
-    height,
-  };
+const LAYER_ID = pluginId("panel-layer");
+/** The drag layer's page. */
+export const LAYER_FILE = "drag-layer.html";
+
+/** Open the drag layer, or change its size (it never moves). */
+export async function sizeLayer(size: Size): Promise<void> {
+  await OBR.popover.open({
+    id: LAYER_ID,
+    url: extensionPath(LAYER_FILE),
+    width: Math.max(1, Math.round(size.width)),
+    height: Math.max(1, Math.round(size.height)),
+    anchorReference: "POSITION",
+    anchorPosition: { left: EDGE, top: EDGE },
+    anchorOrigin: { horizontal: "LEFT", vertical: "TOP" },
+    transformOrigin: { horizontal: "LEFT", vertical: "TOP" },
+    disableClickAway: true,
+    marginThreshold: 0,
+    hidePaper: true,
+  });
 }
 
-/** Where a panel being moved can go: anywhere inside the frame it's dragged in. */
+export async function closeLayer(): Promise<void> {
+  await OBR.popover.close(LAYER_ID);
+}
+
+/** Where a panel being moved can go: anywhere inside the drag layer. */
 export function clampMove(g: PanelGeom, f: PanelGeom): PanelGeom {
   return {
     ...g,
@@ -204,10 +215,10 @@ export interface Edges {
   b?: boolean;
 }
 
-/** A panel resized by pulling these edges by (dx, dy) from where they were, kept inside the frame it's dragged in. */
-export function resizeGeom(start: PanelGeom, edges: Edges, dx: number, dy: number, f: PanelGeom, screen: Size): PanelGeom {
-  const maxW = Math.max(MIN_WIDTH, screen.width - PANEL_GAP);
-  const maxH = Math.max(MIN_HEIGHT, screen.height - PANEL_GAP);
+/** A panel resized by pulling these edges by (dx, dy) from where they were, kept inside the drag layer. */
+export function resizeGeom(start: PanelGeom, edges: Edges, dx: number, dy: number, f: PanelGeom): PanelGeom {
+  const maxW = Math.max(MIN_WIDTH, f.width);
+  const maxH = Math.max(MIN_HEIGHT, f.height);
   let left = start.left;
   let top = start.top;
   let right = start.left + start.width;
