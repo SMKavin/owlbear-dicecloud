@@ -18,7 +18,7 @@
  * doesn't jump when the frame grows or shrinks.
  */
 import { PointerEvent as ReactPointerEvent, ReactNode, useEffect, useRef } from "react";
-import { Edges, PanelGeom, PanelKey, clampGeom, clampMove, closePanel, dragFrame, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, screenSize } from "./panels";
+import { Edges, PanelGeom, PanelKey, clampGeom, clampMove, closePanel, dragFrame, onScreen, placePanel, resizeGeom, saveGeom, savedGeom, windowSize } from "./panels";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
 
@@ -143,7 +143,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   const placed = useRef<PanelGeom | null>(null);
   /** The size of Owlbear's window, once it has said. */
   const screen = useRef<{ width: number; height: number } | null>(null);
-  const scr = () => screen.current ?? { width: window.innerWidth + 40, height: window.innerHeight + 40 };
+  const scr = () => screen.current ?? { width: 1280, height: 800 };
   /** A press waiting to hear the window's size before it starts a drag. */
   const waiting = useRef<number | null>(null);
   /** Counts drags, so a finished drag's tidying up doesn't undo a newer one. */
@@ -153,8 +153,10 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   useEffect(() => {
     if (!inOwlbear) return;
     const look = () =>
-      void screenSize()
-        .then((s) => (screen.current = s))
+      void windowSize()
+        .then((s) => {
+          if (s) screen.current = s;
+        })
         .catch(() => undefined);
     look();
     // Owlbear's window may have changed size: look again before the next drag
@@ -325,13 +327,14 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       if (ev.pointerId === press.pointerId) waiting.current = null;
     };
     window.addEventListener("pointerup", up);
-    const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500));
-    void Promise.race([screenSize().catch(() => null), timeout]).then((s) => {
+    const timeout = new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 1500));
+    void Promise.race([windowSize().catch(() => undefined), timeout]).then((s) => {
       window.removeEventListener("pointerup", up);
       if (s) screen.current = s;
       if (waiting.current !== press.pointerId) return;
       waiting.current = null;
-      if (screen.current) startDrag(grab, press);
+      // (Owlbear didn't say: this window's guess will do for now)
+      startDrag(grab, press);
     });
   };
 

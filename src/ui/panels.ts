@@ -111,15 +111,23 @@ export function clampGeom(g: PanelGeom, screen: Size): PanelGeom {
   return { ...onScreen(g, { width, height }, screen), width, height };
 }
 
-/** The size of Owlbear's window, to keep panels on it. */
+/** The size of Owlbear's window, to keep panels on it (a guess if Owlbear doesn't say). */
 export async function screenSize(): Promise<{ width: number; height: number }> {
+  return (await windowSize()) ?? { width: 1280, height: 800 };
+}
+
+/** The size of Owlbear's window as Owlbear says it, once it can (undefined if it doesn't). */
+export async function windowSize(): Promise<{ width: number; height: number } | undefined> {
+  if (!inOwlbear) return undefined;
+  // Asked before Owlbear has connected to the page, it can't answer
+  await whenReady();
   try {
     const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
     if (width > 0 && height > 0) return { width, height };
   } catch {
-    /* fall through */
+    /* Owlbear didn't say */
   }
-  return { width: 1280, height: 800 };
+  return undefined;
 }
 
 /** A first place for a panel: down the right side, clear of Owlbear's tools. */

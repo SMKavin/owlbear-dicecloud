@@ -1448,13 +1448,13 @@ input[type="checkbox"] {
 }
 .log-dice button {
   min-width: 0;
-  padding: 2px 4px;
+  padding: 2px 3px;
   font-size: 11px;
 }
 .log-roll select {
   font-size: 11px;
   padding: 3px 2px;
-  max-width: 128px;
+  max-width: 112px;
 }
 .log-tools {
   margin: 4px 0 6px;
