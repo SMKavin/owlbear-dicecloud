@@ -142,6 +142,19 @@ export function myKeys(): Promise<KeyPair> {
   return cached;
 }
 
+/**
+ * GM: 64 random bytes that only this browser can work out, the same ones each
+ * time for the same text. (Encrypted zeros, with a key made from our own key
+ * pair, which every tab of the browser shares.)
+ */
+export async function ownBytes(text: string, keys?: KeyPair): Promise<Uint8Array> {
+  const mine = keys ?? (await myKeys());
+  const own = await subtle().importKey("jwk", { ...publicJwk(mine.pub.jwk), ext: true }, ALG, true, []);
+  const key = await aesKey(mine.privateKey, own, ["encrypt"]);
+  const iv = (await subtle().digest("SHA-256", new TextEncoder().encode(text))).slice(0, 12);
+  return new Uint8Array(await subtle().encrypt({ name: "AES-GCM", iv }, key, new Uint8Array(64))).slice(0, 64);
+}
+
 /** GM: put this browser's public key where players can find it. */
 export async function publishGmKey() {
   if (!inOwlbear) return;

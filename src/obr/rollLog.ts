@@ -9,9 +9,10 @@
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { Advantage, RollCard, RollEntry, compactCard, jsonBytes, redactCard, summarizeCard } from "../engine/rollCard";
-import { RandomDice } from "../engine/dice";
+import { ByteDice } from "../engine/dice";
+import type { DiceSource } from "../engine/expr";
 import { d20Result } from "../engine/executor";
-import { Envelope, Recipient, gmRecipients, isEnvelope, myKeys, open, seal } from "./sealed";
+import { Envelope, Recipient, gmRecipients, isEnvelope, myKeys, open, ownBytes, seal } from "./sealed";
 import { onStorageKey, readJSON, savedKeys, writeJSON, loadSettings } from "../storage";
 import { inOwlbear, notify, PlayerInfo } from "./env";
 import { HISTORY_CHANNEL, ROLL_CHANNEL } from "./ids";
@@ -28,6 +29,8 @@ const HISTORY_LIMIT = 100;
  * added twice.
  */
 const HISTORY_MARGIN_MS = 10 * 60_000;
+/** With several GMs: how long the others wait for the one who rolls a secret check. */
+const SECRET_ROLL_WAIT_MS = 4000;
 
 function logKey(roomId: string) {
   return `log.${roomId}`;
@@ -127,6 +130,8 @@ function isSealedMessage(x: unknown): x is SealedMessage {
 export interface BlindRequest {
   type: "blind";
   stubId: string;
+  /** With several GMs: the key of the one who rolls it. The others get the result from them. */
+  roller?: string;
   title: string;
   subtitle?: string;
   kind: "check" | "save";
@@ -163,6 +168,19 @@ async function sendSealed(recipients: Recipient[], inner: SealedInner, from: Pla
     const message: SealedMessage = { sealed: 1, to: r.playerId, from: from.id, env: await seal(r, inner) };
     await OBR.broadcast.sendMessage(ROLL_CHANNEL, message, { destination: "REMOTE" });
   }
+}
+
+/** Cards this tab has said something about. (The log is shared with other tabs: a card being new there says nothing about this one.) */
+const told = new Set<string>();
+
+/** Say what a card from the table is, if the player wants to be told: once in each tab. */
+function tell(card: RollCard, me: PlayerInfo, prefix: string, always = false) {
+  // (Of a secret check, a GM gets the result as well)
+  if (told.has(card.id) || (card.stub && me.role === "GM")) return;
+  told.add(card.id);
+  // Their own roll, in the tab behind the one it was made in
+  if (card.player.id === me.id && document.visibilityState !== "visible") return;
+  if (always || loadSettings().notifyRolls) void notify(prefix + notificationText(card));
 }
 
 function notificationText(card: RollCard): string {
@@ -223,7 +241,7 @@ export async function requestBlindRoll(req: Omit<BlindRequest, "type" | "stubId"
     entries: [{ kind: "info", text: "The GM rolls this in secret." }],
     stub: true,
   };
-  await sendSealed(recipients, { ...req, type: "blind", stubId: stub.id }, player);
+  await sendSealed(recipients, { ...req, type: "blind", stubId: stub.id, roller: recipients.length > 1 ? recipients[0].kid : undefined }, player);
   mergeIntoLog(player.roomId, [stub]);
   try {
     await OBR.broadcast.sendMessage(ROLL_CHANNEL, stub, { destination: "REMOTE" });
@@ -234,8 +252,7 @@ export async function requestBlindRoll(req: Omit<BlindRequest, "type" | "stubId"
 }
 
 /** GM: roll a player's secret check here, and keep the result here. */
-function rollBlind(req: BlindRequest): RollCard {
-  const dice = new RandomDice();
+export function rollBlind(req: BlindRequest, dice: DiceSource): RollCard {
   // From another player's browser: only what makes sense
   const extras = (Array.isArray(req.dice) ? req.dice : [])
     .filter((d) => Number.isInteger(d?.size) && d.size > 1 && d.size <= 20)
@@ -395,7 +412,7 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     if (!me) return;
     if (isSealedMessage(data)) {
       // For one GM: anyone else can't read it, and ignores it
-      if (data.to === me.id && me.role === "GM") void receiveSealed(data, me);
+      if (data.to === me.id && me.role === "GM") void receiveSealed(data, me, connectionId);
       return;
     }
     if (isEditMessage(data)) {
@@ -408,11 +425,8 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
     if (!canSee(data, me)) return;
     // It was made just now, whatever its own time says
     const card = cleanCard(data, Number(data.time));
-    const added = mergeIntoLog(me.roomId, [card]);
-    if (added.length && loadSettings().notifyRolls) {
-      const prefix = card.visibility === "gm" ? "(GM only) " : "";
-      void notify(prefix + notificationText(card));
-    }
+    mergeIntoLog(me.roomId, [card]);
+    tell(card, me, card.visibility === "gm" ? "(GM only) " : "");
   });
 
   const sealedAnswered = new Set<string>();
@@ -515,7 +529,7 @@ export function startTableLog(getPlayer: () => PlayerInfo | undefined): () => vo
 }
 
 /** GM: a sealed message for us: a card for our eyes, or a secret check to roll. */
-async function receiveSealed(message: SealedMessage, me: PlayerInfo) {
+async function receiveSealed(message: SealedMessage, me: PlayerInfo, connectionId: string | undefined) {
   let inner: unknown;
   try {
     inner = await open(await myKeys(), message.env);
@@ -525,15 +539,26 @@ async function receiveSealed(message: SealedMessage, me: PlayerInfo) {
   if (!inner || typeof inner !== "object") return;
   const msg = inner as SealedInner;
   if (msg.type === "card" && isCard(msg.card)) {
-    // A card says who made it; it must be whoever sent it
-    if (msg.card.player.id !== message.from) return;
+    // A card says who made it; it must be whoever sent it (or another GM, who rolled a secret check for them)
+    const theirOwn = msg.card.player.id === message.from;
+    if (!theirOwn && !(await senderIsGM(connectionId))) return;
     const card = cleanCard(msg.card, msg.now);
-    const added = mergeIntoLog(me.roomId, [card]);
-    if (added.length && loadSettings().notifyRolls) void notify("(to GM) " + notificationText(card));
-  } else if (isBlindRequest(msg) && msg.player.id === message.from) {
-    const card = rollBlind(msg);
     mergeIntoLog(me.roomId, [card]);
-    void notify("(secret) " + notificationText(card));
+    tell(card, me, theirOwn ? "(to GM) " : "(secret) ", !theirOwn);
+  } else if (isBlindRequest(msg) && msg.player.id === message.from) {
+    const mine = (await myKeys()).pub.kid;
+    const rolled = () => loadLog(me.roomId).some((c) => c.id === msg.stubId && !c.stub);
+    if (msg.roller && msg.roller !== mine) {
+      // Another GM rolls it, and says so in a moment: unless their browser is asleep
+      await new Promise((r) => setTimeout(r, SECRET_ROLL_WAIT_MS));
+      if (rolled()) return;
+    }
+    // Every tab of this browser is asked: they all roll the same
+    const card = rollBlind(msg, new ByteDice(await ownBytes(msg.stubId)));
+    mergeIntoLog(me.roomId, [card]);
+    tell(card, me, "(secret) ", true);
+    const others = (await gmRecipients().catch(() => [])).filter((r) => r.kid !== mine);
+    await sendSealed(others, { type: "card", card: compactCard(card, 9000), now: Date.now() }, me).catch(() => undefined);
   }
 }
 

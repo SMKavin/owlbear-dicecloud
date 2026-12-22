@@ -190,7 +190,7 @@ const SIZERS = [
   { cls: "panel-resize", edges: "rb" },
 ];
 
-export function PanelFrame({ panel, title, actions, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; children: ReactNode }) {
+export function PanelFrame({ panel, title, actions, note, children }: { panel: PanelKey; title: ReactNode; actions?: ReactNode; note?: ReactNode; children: ReactNode }) {
   const root = useRef<HTMLDivElement>(null);
   const drag = useRef<Drag | null>(null);
   /** The panel's frame is on its way to where it was dropped. */
@@ -730,6 +730,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
           </button>
         </span>
       </header>
+      {note}
       <div className="panel-body">{children}</div>
       {inOwlbear
         ? SIZERS.map((s) => <div key={s.cls} className={s.cls} data-edges={s.edges} onPointerDown={begin} title={s.cls === "panel-resize" ? "Drag to resize" : undefined} aria-hidden />)

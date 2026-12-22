@@ -40,6 +40,8 @@ export interface Combatant {
   concentration?: string;
   /** When the DM last set it: a character's sheet wins if it changed later. */
   concAt?: number;
+  /** Came with Owlbear's own tracker ("Add to Initiative"), and leaves with it too. */
+  tracker?: boolean;
 }
 
 /** A character's concentration: from their sheet, unless the DM changed it since. */
@@ -121,7 +123,23 @@ export function emptyCombat(id: string, now = Date.now()): CombatState {
 
 export function readCombat(metadata: Record<string, unknown> | undefined): CombatState | undefined {
   const s = metadata?.[FIGHT_KEY] as CombatState | undefined;
-  return isCombat(s) ? s : undefined;
+  return isCombat(s) ? tidied(s) : undefined;
+}
+
+/**
+ * Puts right what older versions could leave behind: a fight under way with
+ * nobody in it, a turn or an effect of someone who has left.
+ */
+function tidied(s: CombatState): CombatState {
+  const here = new Set(s.combatants.map((c) => c.id));
+  if (!here.size) return s.started || s.round || s.turn || s.effects.length ? { ...s, started: false, round: 0, turn: undefined, effects: [] } : s;
+  const strayTurn = !!s.turn && !here.has(s.turn);
+  const strayEffects = s.effects.some((e) => e.targets.some((t) => !here.has(t)));
+  if (!strayTurn && !strayEffects) return s;
+  const effects = strayEffects
+    ? s.effects.map((e) => ({ ...e, targets: e.targets.filter((t) => here.has(t)) })).filter((e, i) => e.targets.length || !s.effects[i].targets.length)
+    : s.effects;
+  return { ...s, turn: strayTurn ? undefined : s.turn, effects };
 }
 
 export function isCombat(s: unknown): s is CombatState {

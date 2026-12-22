@@ -27,7 +27,7 @@ import { conditionsByToken, setConcentratingMarker } from "./conditions";
 import { updateMarks } from "./tokenMarks";
 import { characterConcentration } from "./combat";
 import { openPanel } from "../ui/panels";
-import { showPage } from "../ui/showPage";
+import { showPage, showPageInSight } from "../ui/showPage";
 import { writeJSON } from "../storage";
 
 export async function setupMonsterMenus() {
@@ -192,7 +192,6 @@ function startWatchers(): () => void {
    * its "Remove from Initiative" takes out what it added.
    */
   let tracked: Set<string> | undefined;
-  const fromTracker = new Set<string>();
   const followTracker = async (items: Item[]) => {
     const now = new Set(items.filter((i) => i.metadata[INITIATIVE_KEY] !== undefined).map((i) => i.id));
     const before = tracked;
@@ -207,16 +206,16 @@ function startWatchers(): () => void {
     const added = items.filter((i) => now.has(i.id) && !before.has(i.id) && i.metadata[IN_FIGHT_KEY] === undefined && (i.layer === "CHARACTER" || i.layer === "MOUNT") && !ownRoll(i));
     if (added.length) {
       const me = await OBR.player.getId();
-      const r = await addTokens(added.map((i) => i.id), { roll: true });
-      for (const c of r?.added ?? []) if (c.tokenId) fromTracker.add(c.tokenId);
+      const r = await addTokens(added.map((i) => i.id), { roll: true, tracker: true });
       if (r?.added.length && added.some((i) => i.lastModifiedUserId === me)) {
         writeJSON("fight.added", { ids: r.added.map((c) => c.id), at: Date.now() });
-        await showPage("fight");
+        await showPageInSight("fight");
       }
     }
-    const gone = items.filter((i) => before.has(i.id) && !now.has(i.id) && fromTracker.has(i.id)).map((i) => i.id);
-    for (const id of gone) fromTracker.delete(id);
-    if (gone.length) await removeTokens(gone);
+    const gone = items.filter((i) => before.has(i.id) && !now.has(i.id)).map((i) => i.id);
+    if (!gone.length) return;
+    const theirs = (await loadCombat())?.combatants.filter((c) => c.tracker && c.tokenId && gone.includes(c.tokenId)) ?? [];
+    if (theirs.length) await removeTokens(theirs.map((c) => c.tokenId!));
   };
 
   /** Tokens' marks: who's in the fight, and AC with what's on them (see tokenMarks.ts). */
@@ -293,7 +292,6 @@ function startWatchers(): () => void {
     lastConc.clear();
     concPrimed = false;
     tracked = undefined;
-    fromTracker.clear();
   };
   const stopScene = watchScene(async (current) => {
     forget();
@@ -308,51 +306,69 @@ function startWatchers(): () => void {
   };
 }
 
+/** The DM's background work in this tab (see startDmBackground). */
+interface DmBackground {
+  stop(): void;
+  /** Leave what one tab does for all to another tab, if there is one. */
+  standBack(): void;
+}
+
 /** The DM's background work, while this browser is the GM's. */
-export function startDmBackground(): () => void {
+function startDmBackground(): DmBackground {
   // So players can send rolls only this browser can read
   void publishGmKey().catch((err) => console.warn("Couldn't publish the GM key", err));
-  let stop: (() => void) | undefined;
+  // Drawn on this tab's own map, so in every tab
+  const stopStats = startMapStats();
+  // What changes the scene, in one tab per room at a time: another tab of this browser takes over when it closes
+  const locks = (globalThis.navigator as Navigator & { locks?: LockManager })?.locks;
   let stopped = false;
-  let release: (() => void) | undefined;
-  const begin = () => {
-    if (stopped) return;
-    const stopStats = startMapStats();
+  /** Ends this tab's turn at it, while it has it. */
+  let endTurn: (() => void) | undefined;
+  const work = (after?: () => void) => {
     const stopWatch = startWatchers();
-    stop = () => {
-      stopStats();
+    endTurn = () => {
+      endTurn = undefined;
       stopWatch();
+      after?.();
     };
   };
-  // One tab per room at a time: another tab of this browser takes over when this one closes
-  const locks = (globalThis.navigator as Navigator & { locks?: LockManager })?.locks;
-  if (locks?.request) {
+  const takeTurn = () => {
+    if (stopped || endTurn) return;
+    if (!locks?.request) return work();
     void locks
-      .request(`dicecloud-sheets-dm-runner:${OBR.room.id}`, () => {
-        begin();
-        return new Promise<void>((resolve) => {
-          release = resolve;
-        });
-      })
-      .catch(() => begin());
-  } else begin();
-  return () => {
-    stopped = true;
-    stop?.();
-    release?.();
+      .request(`dicecloud-sheets-dm-runner:${OBR.room.id}`, () => (stopped ? undefined : new Promise<void>((resolve) => work(resolve))))
+      .catch(() => {
+        // Locks aren't to be had here: without them, then
+        if (!stopped && !endTurn) work();
+      });
+  };
+  takeTurn();
+  return {
+    stop() {
+      stopped = true;
+      stopStats();
+      endTurn?.();
+    },
+    standBack() {
+      if (!endTurn || !locks?.request) return;
+      endTurn();
+      // Next in line again, behind the tab this is for
+      setTimeout(takeTurn, 1000);
+    },
   };
 }
 
-/** Start the DM's side when this player is (or becomes) the GM. */
-export function runWhileGm(getRole: () => PlayerInfo["role"] | undefined): (role: PlayerInfo["role"]) => void {
-  let stop: (() => void) | undefined;
-  const apply = (role: PlayerInfo["role"]) => {
-    if (role === "GM" && !stop) stop = startDmBackground();
-    if (role !== "GM" && stop) {
-      stop();
-      stop = undefined;
-    }
+/** Runs the DM's side while this player is the GM: `role` is told of changes. */
+export function runWhileGm(): { role(role: PlayerInfo["role"]): void; standBack(): void } {
+  let running: DmBackground | undefined;
+  return {
+    role(role) {
+      if (role === "GM") running ??= startDmBackground();
+      else {
+        running?.stop();
+        running = undefined;
+      }
+    },
+    standBack: () => running?.standBack(),
   };
-  apply(getRole() ?? "PLAYER");
-  return apply;
 }

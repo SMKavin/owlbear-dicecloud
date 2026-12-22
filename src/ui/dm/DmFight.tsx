@@ -259,7 +259,7 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
               <HpCell row={row} onApply={(amount, kind) => void act.run(() => changeHp(row.id, amount, kind))} />
               <AcText row={row} />
             </span>
-            <Menu label={<Icon name="more" size={16} />} align="right">
+            <Menu label={<Icon name="more" size={16} />} title={`More for ${row.name}: remove, rename, skip…`} align="right">
               {row.kind === "monster" ? (
                 <button type="button" onClick={onExpand}>
                   {expanded ? "Hide its sheet" : "Show its sheet here"}
@@ -785,7 +785,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
               >
                 {view.started ? "Next turn" : "Start fight"} <Icon name="next" size={16} />
               </button>
-              <Menu label={<Icon name="more" size={18} />} align="right">
+              <Menu label={<Icon name="more" size={18} />} title="More: roll initiative again, pop out, end the fight…" align="right">
                 <button type="button" onClick={() => void run(() => rollInitiative({ reroll: true }))}>
                   Re-roll monsters' initiative
                 </button>

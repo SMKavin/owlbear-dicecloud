@@ -4,6 +4,7 @@
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { writeJSON } from "../storage";
+import { postFrameMessage } from "../obr/frames";
 import { openPanels } from "./panels";
 
 const SHOW = "dicecloudSheetsShow";
@@ -35,4 +36,19 @@ export async function showPage(page: string): Promise<void> {
     /* no way to look */
   }
   if (!(await OBR.action.isOpen().catch(() => false))) await OBR.action.open();
+}
+
+/**
+ * Show a page in the tab the player is looking at. The DM's background work
+ * runs in one tab of this browser, and with the room open twice that may be
+ * the other one.
+ */
+export async function showPageInSight(page: string): Promise<void> {
+  if (document.visibilityState === "visible") return showPage(page);
+  postFrameMessage({ type: "show-page", page, room: OBR.room.id });
+}
+
+/** Background page: another tab's background page asked for a page (see above). */
+export function pageAsked(page: string, room: string) {
+  if (room === OBR.room.id && document.visibilityState === "visible") void showPage(page);
 }

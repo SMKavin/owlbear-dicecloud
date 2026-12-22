@@ -343,6 +343,22 @@ describe("the fight on the scene", () => {
     expect(readCombat({})).toBeUndefined();
     expect(isCombat({ ...s, combatants: "x" })).toBe(false);
   });
+
+  it("puts right what an older version could leave behind", () => {
+    // Everyone taken out in round 1: it went on with nobody
+    const empty = { ...emptyCombat("f9", 0), started: true, round: 1, effects: [effect({ name: "Haste" })] };
+    expect(readCombat({ [FIGHT_KEY]: empty })).toMatchObject({ started: false, round: 0, turn: undefined, effects: [] });
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    startCombat(s);
+    s.effects = [effect({ name: "Bless", targets: ["ann", "gone"] }), effect({ name: "Bane", targets: ["gone"] }), effect({ name: "Hex", targets: [] })];
+    s.turn = "gone";
+    const read = readCombat({ [FIGHT_KEY]: s })!;
+    expect(read.turn).toBeUndefined();
+    // (One the DM never said a target for is still there to be given one)
+    expect(read.effects.map((e) => [e.name, e.targets])).toEqual([["Bless", ["ann"]], ["Hex", []]]);
+    const fine = fight(c("Ann", 20));
+    expect(readCombat({ [FIGHT_KEY]: fine })).toBe(fine);
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -29,6 +29,24 @@ export class RandomDice implements DiceSource {
   }
 }
 
+/** Dice from random bytes, four for each: the same bytes give the same dice. */
+export class ByteDice implements DiceSource {
+  private at = 0;
+  private spare = new RandomDice();
+  constructor(private bytes: Uint8Array) {}
+  roll(number: number, diceSize: number): number[] {
+    const values: number[] = [];
+    for (let i = 0; i < number; i++) {
+      if (this.at + 4 > this.bytes.length) values.push(...this.spare.roll(1, diceSize));
+      else {
+        const [a, b, c, d] = this.bytes.subarray(this.at, (this.at += 4));
+        values.push(Math.floor(((a * 2 ** 24 + b * 2 ** 16 + c * 2 ** 8 + d) / 2 ** 32) * diceSize) + 1);
+      }
+    }
+    return values;
+  }
+}
+
 /** Records every request made, delegating to another source. */
 export class RecordingDice implements DiceSource {
   requests: (DiceRequest & { values: number[] })[] = [];

@@ -12,6 +12,10 @@ import type { RollKeeper } from "./rollKeeper";
 
 /** What the background page offers the other pages of its tab. */
 export interface BackgroundApi {
+  /** The version it's from (see version.ts). Versions before this was added don't say. */
+  build?: number;
+  /** A newer version runs in another tab of this browser. */
+  outdated?(): boolean;
   /** A FrameMessage (as JSON) for this tab only: a roll for this scene's fight, a token to place. */
   handle(message: string): void;
   /** Rolls that are under way (see rollKeeper.ts). */

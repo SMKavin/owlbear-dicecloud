@@ -2711,6 +2711,20 @@ button.add-chip:hover {
   background: var(--paper);
   z-index: 10;
 }
+.outdated-note {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 6px 7px 12px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--primary) 22%, var(--paper));
+  border-bottom: 1px solid var(--line);
+}
+.outdated-note > span {
+  flex: 1;
+}
 .app-nav-pages {
   display: flex;
   flex: 1;
@@ -2855,6 +2869,14 @@ button.add-chip:hover {
 .panel-body > .sheet {
   margin: -6px -8px 0;
   min-height: 100%;
+}
+/* A sheet goes to the panel's edges. (No room above it: its header sticks to
+   the top of the panel's content, and would cover the boxes under it.) */
+.panel-body:has(> .sheet) {
+  padding: 0 0 60px;
+}
+.panel-body:has(> .sheet) > .sheet {
+  margin: 0;
 }
 .panel-body > .log-screen {
   margin: 0 -2px;
@@ -3237,21 +3259,24 @@ select.fr-add {
   flex-direction: column;
   gap: 8px;
 }
+/* From edge to edge of the page. (In a panel it's the scroller itself that has
+   the space around: sticking counts from inside it.) */
 .fight-head {
   position: sticky;
-  top: -8px;
+  top: 0;
   z-index: 6;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 2px 6px;
-  margin-top: -8px;
+  padding: 8px 12px 6px;
+  margin: -8px -10px 0;
   background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
 .panel .fight-head {
   top: -6px;
-  margin-top: -6px;
+  padding: 8px 10px 6px;
+  margin: -6px -8px 0;
 }
 .fight-status {
   flex: 1;

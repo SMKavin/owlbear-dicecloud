@@ -130,13 +130,14 @@ As the GM, the bar across the top of the extension has **Turn order**, **Encount
   - Hidden monsters, monster HP, encounters with their notes and secret effects are kept from players' screens, not locked away. They're in the scene data every browser gets (as with any token hidden with Owlbear's own *Hide*), so a player digging in their browser's developer tools could find them. Nothing in Owlbear or in this extension shows them to players.
 - **If no GM is online,** a roll for the GM stays in your browser (the card says so), and the GM gets it from your browser when they join. Secret checks need the GM in the room.
 - **History:** the log lives in each player's browser. When someone joins, another player's browser sends them the last 100 cards they're allowed to see. If nobody else is in the room, there's no one to send it.
+- **After an update,** reload the room in every tab that's open, players' too: a tab keeps the old version's background part until then. The extension says so at its top when it notices.
 - **The GM's copy of a private sheet** needs the player in the room with the extension on. To let the GM read it straight from DiceCloud instead, share the character with the GM's DiceCloud account (or make it viewable by link) and have the GM sign in.
 
 ## Development
 
 ```bash
 npm install
-npm test          # 319 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, encounters, conditions, what effects do to rolls and AC, rolls whose sheet was closed, panels, rolling from the log, roll privacy
+npm test          # 323 tests: formulas, actions, triggers, effects, spells, sheet model, tracking, table log, adding and editing, DiceCloud live protocol, monsters, turn order, encounters, conditions, what effects do to rolls and AC, rolls whose sheet was closed, panels, rolling from the log, roll privacy
 npm run lint      # ESLint
 npm run build     # outputs dist/ (set BASE_PATH=/repo-name/ when hosting in a sub folder)
 npm run dev       # open http://localhost:5173 to use the sheet outside Owlbear

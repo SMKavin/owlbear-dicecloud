@@ -208,7 +208,7 @@ function EncounterCard({
           </button>
         )}
         <span className={`enc-status ${s.status}`}>{STATUS_LABEL[s.status]}</span>
-        <Menu label={<Icon name="more" size={16} />} align="right">
+        <Menu label={<Icon name="more" size={16} />} title={`More for ${s.enc.name}: rename, notes, delete…`} align="right">
           <button type="button" onClick={() => run(() => showEncounter(id))}>
             Select and show on the map
           </button>

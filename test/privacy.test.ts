@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { generateKeyPair, isEnvelope, open, openBytes, seal, sealBytes } from "../src/obr/sealed";
+import { ByteDice } from "../src/engine/dice";
+import { rollBlind, type BlindRequest } from "../src/obr/rollLog";
+import { generateKeyPair, isEnvelope, open, openBytes, ownBytes, seal, sealBytes } from "../src/obr/sealed";
 import { gunzip, gzip } from "../src/obr/sheetShare";
 import { diceOnly, redactCard, type RollCard } from "../src/engine/rollCard";
 
@@ -53,6 +55,53 @@ describe("sealed messages", () => {
     const b = await seal(gm.pub, { x: 1 });
     expect(a.ct).not.toBe(b.ct);
     expect(a.epk.x).not.toBe(b.epk.x);
+  });
+});
+
+describe("secret checks", () => {
+  const ask = (stubId: string, advantage: -1 | 0 | 1 = 0): BlindRequest => ({
+    type: "blind",
+    stubId,
+    title: "Stealth check",
+    kind: "check",
+    bonus: 3,
+    advantage,
+    dice: [{ size: 4, sign: 1 }],
+    character: { name: "Bob" },
+    player: { id: "p1", name: "Riya" },
+  });
+  const total = (c: RollCard) => c.entries[0].total;
+
+  it("every tab of the GM's browser rolls the same, and nobody else can work it out", async () => {
+    const gm = await generateKeyPair();
+    const other = await generateKeyPair();
+    const roll = async (keys: typeof gm, id: string) => rollBlind(ask(id, 1), new ByteDice(await ownBytes(id, keys)));
+    const ids = Array.from({ length: 30 }, (_, i) => `roll-${i}`);
+    const first = await Promise.all(ids.map((id) => roll(gm, id)));
+    const second = await Promise.all(ids.map((id) => roll(gm, id)));
+    const theirs = await Promise.all(ids.map((id) => roll(other, id)));
+    expect(second.map((c) => c.entries)).toEqual(first.map((c) => c.entries));
+    expect(theirs.map(total)).not.toEqual(first.map(total));
+    // Different checks, different dice
+    expect(new Set(first.map((c) => c.entries[0].breakdown)).size).toBeGreaterThan(20);
+    expect(first[0]).toMatchObject({ id: "roll-0", visibility: "gm", player: { id: "p1" } });
+  });
+
+  it("their dice are fair", async () => {
+    const gm = await generateKeyPair();
+    const counts = new Array(21).fill(0);
+    for (let i = 0; i < 500; i++) for (const v of new ByteDice(await ownBytes(`x${i}`, gm)).roll(16, 20)) counts[v]++;
+    expect(counts[0]).toBe(0);
+    // 8000 dice: 400 of each number, give or take
+    for (let v = 1; v <= 20; v++) expect(Math.abs(counts[v] - 400)).toBeLessThan(110);
+  });
+
+  it("with the bytes used up, the dice go on at random", () => {
+    const dice = new ByteDice(new Uint8Array([255, 255, 255, 255, 0, 0, 0, 0]));
+    const [a, b, ...rest] = dice.roll(40, 6);
+    expect([a, b]).toEqual([6, 1]);
+    expect(rest.every((v) => v >= 1 && v <= 6)).toBe(true);
+    expect(new Set(rest).size).toBeGreaterThan(1);
   });
 });
 

@@ -28,6 +28,8 @@ import { findCombatant, readCombat } from "./dm/combat";
 import { CONC_END_KEY, readFightMessage } from "./dm/fightStore";
 import { FightSync, fromBroadcast, fromScene, sceneChanged } from "./dm/fightSync";
 import { openSheet, restorePanels } from "./ui/panels";
+import { pageAsked } from "./ui/showPage";
+import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
@@ -443,6 +445,7 @@ function onMessage(message: FrameMessage) {
     void handleVitals(characterId, vitals);
   }
   if (message.type === "initiative") void handleInitiative(message.characterId, message.total);
+  if (message.type === "show-page") pageAsked(message.page, message.room);
   if (message.type === "place-token") {
     const { link, image, cells } = message;
     void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
@@ -453,7 +456,11 @@ async function main() {
   await whenReady();
   player = await getPlayer();
   ear.start();
+  /** Another tab of this browser has a newer version. */
+  let outdated = false;
   offerBackground({
+    build: BUILD,
+    outdated: () => outdated,
     handle: (text) => onMessage(JSON.parse(text) as FrameMessage),
     rolls: makeRollKeeper({
       finish: (roll) =>
@@ -472,11 +479,18 @@ async function main() {
   void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
   watchLayer();
   // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
-  const dmRole = runWhileGm(() => player?.role);
+  const dm = runWhileGm();
+  dm.role(player.role);
   OBR.player.onChange((p) => {
     if (player) player = { ...player, name: p.name, color: p.color, role: p.role };
-    dmRole(p.role);
+    dm.role(p.role);
   });
+  // (Announced once this tab is in line for the DM's work: an older one's then goes to it)
+  onNewerVersion(() => {
+    outdated = true;
+    dm.standBack();
+  });
+  announceVersion();
 
   startTableLog(() => player);
   startSheetSharing(() => player);

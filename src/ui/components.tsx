@@ -336,7 +336,7 @@ export function InlineInput({
 }
 
 /** A small drop-down: closes when one of its buttons is used, or on a click elsewhere. */
-export function Menu({ label, children, align }: { label: ReactNode; children: ReactNode; align?: "right" }) {
+export function Menu({ label, title, children, align }: { label: ReactNode; title: string; children: ReactNode; align?: "right" }) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -354,7 +354,9 @@ export function Menu({ label, children, align }: { label: ReactNode; children: R
         if ((e.target as HTMLElement).closest(".menu-list > button") && ref.current) ref.current.open = false;
       }}
     >
-      <summary className="ghost small">{label}</summary>
+      <summary className="ghost small" title={title} aria-label={title}>
+        {label}
+      </summary>
       <div className={`menu-list ${align ?? ""}`}>{children}</div>
     </details>
   );

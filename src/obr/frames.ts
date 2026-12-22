@@ -14,7 +14,11 @@ export type FrameMessage =
   | ({ type: "vitals"; characterId: string; name: string } & Vitals)
   | { type: "initiative"; characterId: string; total: number }
   | { type: "linked"; itemId: string; characterId: string }
-  | ({ type: "place-token" } & PlaceRequest);
+  | ({ type: "place-token" } & PlaceRequest)
+  /** Show this page, in the tab of this room that's in sight. */
+  | { type: "show-page"; page: string; room: string }
+  /** The version a tab runs (see version.ts). */
+  | { type: "build"; build: number };
 
 let channel: BroadcastChannel | undefined;
 

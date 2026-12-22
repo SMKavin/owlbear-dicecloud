@@ -22,6 +22,7 @@ import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { PanelFrame } from "./Panel";
+import { OutdatedNote } from "./OutdatedNote";
 import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
 import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
@@ -206,6 +207,7 @@ function PopoverApp() {
   return (
     <div className="app-shell">
       <AppNav page={page} pages={pages} onPage={(p) => setScreen(p)} badge={badge} />
+      <OutdatedNote />
       <div className="app-page">{body}</div>
     </div>
   );
@@ -277,7 +279,7 @@ function PanelView({ panel }: { panel: string }) {
   }
   else body = <p className="hint">Only the GM can open this.</p>;
   return (
-    <PanelFrame panel={panel} title={title}>
+    <PanelFrame panel={panel} title={title} note={<OutdatedNote />}>
       {body}
     </PanelFrame>
   );

@@ -408,12 +408,13 @@ export async function combatantFor(item: Item, now = Date.now()): Promise<Combat
   return { ...base, kind: "other", name: item.name || "Token" };
 }
 
-/** Put tokens in the fight (starting one if needed). */
-export async function addTokens(tokenIds: string[], opts: { roll?: boolean } = {}): Promise<{ added: Combatant[]; already: number } | undefined> {
+/** Put tokens in the fight (starting one if needed). `tracker`: by way of Owlbear's own tracker. */
+export async function addTokens(tokenIds: string[], opts: { roll?: boolean; tracker?: boolean } = {}): Promise<{ added: Combatant[]; already: number } | undefined> {
   if (!tokenIds.length) return { added: [], already: 0 };
   if (!(await sceneReady())) throw new Error("Open a scene first.");
   const items = await OBR.scene.items.getItems(tokenIds);
   const list = await Promise.all(items.map((i) => combatantFor(i)));
+  if (opts.tracker) for (const c of list) c.tracker = true;
   const settings = await loadDmSettings();
   const r = await changeCombat(
     async (state, ctx) => {
