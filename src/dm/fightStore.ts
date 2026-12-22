@@ -1082,7 +1082,8 @@ export function newKind(c: Combatant, item: Item | undefined): Pick<Combatant, "
   }
   const link = readLink(item.metadata);
   if (link) return c.kind === "character" && c.characterId === link.characterId ? undefined : { kind: "character", monsterId: undefined, characterId: link.characterId, name: link.name || c.name };
-  return c.kind === "other" ? undefined : { kind: "other", monsterId: undefined, characterId: undefined, name: c.name };
+  // Unlinked, it's called what the token is again
+  return c.kind === "other" ? undefined : { kind: "other", monsterId: undefined, characterId: undefined, name: item.name || c.name };
 }
 
 export async function followTokens(items: Item[]) {

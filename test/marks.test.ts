@@ -139,7 +139,7 @@ describe("a combatant follows its token", () => {
     expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc", name: "Orc 1" }, token("x", monster))).toBeUndefined();
     // Renamed on its sheet: the turn order calls it that too
     expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc", name: "Orc" }, token("x", monster))).toMatchObject({ kind: "monster", name: "Orc 1" });
-    expect(newKind({ ...c, kind: "monster", monsterId: "srd:orc" }, token("x", {}))).toMatchObject({ kind: "other" });
+    expect(newKind({ ...c, kind: "character", characterId: "bob", name: "Bob" }, token("x", {}, "Orc"))).toMatchObject({ kind: "other", name: "Orc" });
     // Off the map (another scene, deleted): it stays what it was
     expect(newKind({ ...c, kind: "monster" }, undefined)).toBeUndefined();
   });
