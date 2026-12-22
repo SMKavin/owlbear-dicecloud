@@ -70,7 +70,6 @@ export function MonsterLinkView({ itemId }: { itemId: string }) {
   );
 }
 
-/** A monster token's combat sheet in its own popover. */
 /** The DM's last roll, docked at the bottom of the page it was rolled on. */
 export function LastRollCard() {
   const app = useApp();
@@ -82,6 +81,7 @@ export function LastRollCard() {
   );
 }
 
+/** A monster token's combat sheet in its own popover. */
 export function MonsterSheetView({ tokenId }: { tokenId: string }) {
   const close = () => (inOwlbear ? void OBR.popover.close(pluginId("monster-sheet")) : window.close());
   return (
