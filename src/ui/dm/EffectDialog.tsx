@@ -37,8 +37,11 @@ export function EffectDialog({
   const markerNames = useMarkerConditions();
   const [query, setQuery] = useState(initialName ?? "");
   const [name, setName] = useState(initialName ?? "");
-  const [targets, setTargets] = useState<string[]>(initialTargets);
-  const [source, setSource] = useState<string>(initialSource ?? "");
+  const [chosen, setTargets] = useState<string[]>(initialTargets);
+  const [from, setSource] = useState<string>(initialSource ?? "");
+  // Someone may leave the turn order while this is open
+  const targets = chosen.filter((t) => combatants.some((c) => c.id === t));
+  const source = combatants.some((c) => c.id === from) ? from : "";
   const [concentration, setConcentration] = useState(false);
   const [rounds, setRounds] = useState<number | undefined>(10);
   const [roundsText, setRoundsText] = useState("10");

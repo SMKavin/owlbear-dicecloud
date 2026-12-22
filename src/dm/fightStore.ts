@@ -40,6 +40,7 @@ import {
   previousTurn,
   readCombat,
   removeCombatant,
+  retargetEffect,
   setInitiative,
   startCombat,
 } from "./combat";
@@ -297,7 +298,7 @@ function removeEffectMarkers(state: CombatState, e: Effect, ctx: Ctx) {
     const c = findCombatant(state, t);
     if (!c) continue;
     // Another effect still shows the same marker
-    const keep = e.markers.filter((m) => state.effects.some((o) => o.id !== e.id && o.targets.includes(t) && o.markers?.includes(m)));
+    const keep = e.markers.filter((m) => state.effects.some((o) => o.id !== e.id && !o.secret && o.targets.includes(t) && o.markers?.includes(m)));
     ctx.changeConditions(c, [], e.markers.filter((m) => !keep.includes(m)).map((m) => m.toLowerCase()), true);
   }
 }
@@ -792,8 +793,14 @@ export type NewEffect = Omit<Effect, "id" | "round" | "applied">;
 
 export async function startEffect(effect: NewEffect) {
   return changeCombat((state, ctx) => {
-    const full: Effect = { ...effect, id: newId("e"), round: state.round };
-    const { ended, conditions } = addEffect(state, full, (c) => ctx.concentration(c), (id, cond) => ctx.has(id, cond, state));
+    const { effect: full, ended, conditions } = addEffect(
+      state,
+      { ...effect, id: newId("e"), round: state.round },
+      (c) => ctx.concentration(c),
+      (id, cond) => ctx.has(id, cond, state),
+    );
+    // Taken out of the fight while the DM was filling it in
+    if (!full) throw new Error(`Nobody ${effect.name} would be on is in the turn order any more.`);
     finishEffects(state, ended, conditions.filter((c) => c.remove), ctx, "concentration moved on");
     applyConditions(state, conditions.filter((c) => c.add), ctx);
     addEffectMarkers(state, full, ctx);
@@ -801,7 +808,7 @@ export async function startEffect(effect: NewEffect) {
     if (full.concentration && source && ctx.concentration(source) !== full.name) ctx.setConcentration(source, full.name);
     const names = full.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean);
     ctx.log.push(`${full.name} on ${names.join(", ") || "nobody"}${source ? ` (from ${source.name})` : ""}.`);
-    return state.effects.find((e) => e.id === full.id) ?? full;
+    return full;
   });
 }
 
@@ -826,29 +833,11 @@ export async function extendEffect(id: string, rounds: number) {
 /** Change who an effect is on. */
 export async function setEffectTargets(id: string, targets: string[]) {
   return changeCombat((state, ctx) => {
-    const e = state.effects.find((x) => x.id === id);
+    const { effect: e, gone, conditions } = retargetEffect(state, id, targets, (who, cond) => ctx.has(who, cond, state));
     if (!e) return;
-    const gone = e.targets.filter((t) => !targets.includes(t));
-    const added = targets.filter((t) => !e.targets.includes(t));
-    for (const t of gone) {
-      const c = findCombatant(state, t);
-      const gave = e.applied?.[t] ?? [];
-      if (c) {
-        ctx.changeConditions(c, [], gave);
-        ctx.changeConditions(c, [], (e.markers ?? []).map((m) => m.toLowerCase()), true);
-      }
-      if (e.applied) delete e.applied[t];
-    }
-    for (const t of e.secret ? [] : added) {
-      const c = findCombatant(state, t);
-      if (!c) continue;
-      const add = e.conditions.filter((cond) => !ctx.conditions(c).includes(cond));
-      if (add.length) e.applied = { ...(e.applied ?? {}), [t]: add };
-      ctx.changeConditions(c, add, []);
-    }
-    e.targets = targets;
+    applyConditions(state, conditions, ctx);
+    if (gone.length) removeEffectMarkers(state, { ...e, targets: gone }, ctx);
     addEffectMarkers(state, e, ctx);
-    if (e.on && !targets.includes(e.on) && e.on !== e.source) e.on = targets[0];
   });
 }
 

@@ -18,6 +18,7 @@ import {
   nextTurn,
   previousTurn,
   removeCombatant,
+  retargetEffect,
   setInitiative,
   turnOrder,
 } from "../src/dm/combat";
@@ -110,13 +111,19 @@ function play(seed: number) {
         on.get(id)!.add(c);
         byHand.get(id)!.add(c);
       }
-    } else if (roll < 0.9 && s.effects.length) {
+    } else if (roll < 0.87 && s.effects.length) {
       const e = pick(s.effects);
       steps.push(`end ${e.name}`);
       apply(endEffects(s, [e]));
+    } else if (roll < 0.91 && s.effects.length) {
+      const e = pick(s.effects);
+      const to = [pick(ids), pick(ids), "gone"];
+      steps.push(`${e.name} on ${to.join("+")} instead`);
+      apply(retargetEffect(s, e.id, to, (id, c) => on.get(id)!.has(c)).conditions);
     } else {
-      const targets = [...new Set([pick(ids), pick(ids), pick(ids)])];
-      const source = rnd() < 0.7 ? pick(ids) : undefined;
+      // Now and then someone who has just left
+      const targets = [pick(ids), pick(ids), rnd() < 0.2 ? "gone" : pick(ids)];
+      const source = rnd() < 0.7 ? (rnd() < 0.1 ? "gone" : pick(ids)) : undefined;
       const e: Effect = {
         id: `e${i}`,
         name: `e${i}`,
@@ -132,8 +139,9 @@ function play(seed: number) {
         round: s.round,
       };
       steps.push(`effect ${e.name} on ${targets.join("+")}`);
-      apply(addEffect(s, e, (c) => conc.get(c.id), (id, c) => on.get(id)!.has(c)).conditions);
-      if (e.concentration) conc.set(source!, e.name);
+      const r = addEffect(s, e, (c) => conc.get(c.id), (id, c) => on.get(id)!.has(c));
+      apply(r.conditions);
+      if (r.effect?.concentration) conc.set(r.effect.source!, e.name);
     }
 
     // --- What always holds ---
@@ -146,6 +154,8 @@ function play(seed: number) {
     for (const e of s.effects) {
       expect(e.targets.length, why).toBeGreaterThan(0);
       expect(e.targets.every((t) => here.has(t)), why).toBe(true);
+      expect(new Set(e.targets).size, why).toBe(e.targets.length);
+      expect(Object.keys(e.applied ?? {}).every((t) => e.targets.includes(t)), why).toBe(true);
       expect(!e.source || here.has(e.source), why).toBe(true);
       expect(!e.on || here.has(e.on), why).toBe(true);
       expect(e.turnsLeft === undefined || e.turnsLeft > 0, why).toBe(true);

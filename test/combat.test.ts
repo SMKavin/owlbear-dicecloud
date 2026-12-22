@@ -13,6 +13,7 @@ import {
   giveTurn,
   namesOn,
   removeCombatant,
+  retargetEffect,
   removeEffect,
   sortCombatants,
   startCombat,
@@ -181,6 +182,26 @@ describe("effects", () => {
     expect([bob, cat, ann].map((e) => e.reminders.map((r) => r.who))).toEqual([["bob"], ["cat"], []]);
     // ...but it counts down once a round
     expect(s.effects[0].turnsLeft).toBe(9);
+  });
+
+  it("on somebody who has left isn't started; on some who have, only for the others", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10));
+    expect(addEffect(s, effect({ name: "Bless", targets: ["gone"], source: "ann" }), () => undefined).effect).toBeUndefined();
+    expect(s.effects).toEqual([]);
+    const r = addEffect(s, effect({ name: "Bane", targets: ["gone", "bob", "bob"], source: "gone", on: "gone", concentration: true }), () => undefined);
+    expect(r.effect).toMatchObject({ targets: ["bob"], source: undefined, on: "bob", concentration: false });
+  });
+
+  it("changing who it's on hands a condition over to another effect that gives it", () => {
+    const s = fight(c("Ann", 20), c("Bob", 10), c("Cat", 5));
+    addEffect(s, effect({ name: "Web", targets: ["bob", "cat"], conditions: ["restrained"] }), () => undefined);
+    addEffect(s, effect({ name: "Net", targets: ["bob"], conditions: ["restrained"] }), () => undefined, (id) => id === "bob");
+    const r = retargetEffect(s, "Web", ["ann", "cat"]);
+    expect(r).toMatchObject({ gone: ["bob"], added: ["ann"], conditions: [{ combatant: "ann", add: ["restrained"] }] });
+    expect(removeEffect(s, "Net")).toEqual([{ combatant: "bob", remove: ["restrained"] }]);
+    // On nobody: left as it is
+    expect(retargetEffect(s, "Web", ["gone"]).effect).toBeUndefined();
+    expect(s.effects[0].targets).toEqual(["ann", "cat"]);
   });
 
   it("a secret one doesn't keep a condition another effect gave on the token", () => {

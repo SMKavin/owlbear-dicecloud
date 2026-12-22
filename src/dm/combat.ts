@@ -387,6 +387,18 @@ export function previousTurn(state: CombatState, out?: (c: Combatant) => boolean
 }
 
 /**
+ * Whether another effect gives this combatant the same condition: then it
+ * stays, and that effect takes it away when it ends. (Not a secret one: it
+ * never had it on the token, and mustn't leave it there now.)
+ */
+function takenOver(state: CombatState, target: string, cond: string, notBy?: string): boolean {
+  const other = state.effects.find((o) => o.id !== notBy && !o.secret && o.targets.includes(target) && o.conditions.includes(cond));
+  if (!other) return false;
+  other.applied = { ...(other.applied ?? {}), [target]: [...new Set([...(other.applied?.[target] ?? []), cond])] };
+  return true;
+}
+
+/**
  * Effects that end: remove them, and the conditions they put on their
  * targets, unless another effect still gives the same condition.
  */
@@ -398,13 +410,7 @@ export function endEffects(state: CombatState, ended: Effect[]): ConditionChange
   for (const e of ended) {
     for (const t of e.targets) {
       for (const cond of e.applied?.[t] ?? []) {
-        // (A secret one never had it on the token, and mustn't leave it there now)
-        const other = state.effects.find((o) => !o.secret && o.targets.includes(t) && o.conditions.includes(cond));
-        if (other) {
-          // The other effect takes it over
-          other.applied = { ...(other.applied ?? {}), [t]: [...new Set([...(other.applied?.[t] ?? []), cond])] };
-          continue;
-        }
+        if (takenOver(state, t, cond)) continue;
         if (!changes.has(t)) changes.set(t, new Set());
         changes.get(t)!.add(cond);
       }
@@ -417,17 +423,27 @@ export function endEffects(state: CombatState, ended: Effect[]): ConditionChange
  * Start an effect. A concentration effect replaces whatever its source was
  * concentrating on (and the effects that came with it). `has` says whether
  * a combatant already has a condition, so the effect only takes away what
- * it gave.
+ * it gave. Whoever isn't in the fight (any more) is left out; an effect that
+ * would be on nobody isn't started, and there's no `effect` in the answer.
  */
 export function addEffect(
   state: CombatState,
   effect: Effect,
   concentratingOn: (c: Combatant) => string | undefined,
   has: (combatantId: string, condition: string) => boolean = () => false,
-): { ended: Effect[]; conditions: ConditionChange[] } {
+): { effect?: Effect; ended: Effect[]; conditions: ConditionChange[] } {
   let ended: Effect[] = [];
   let conditions: ConditionChange[] = [];
   const source = findCombatant(state, effect.source);
+  const targets = inFight(state, effect.targets);
+  if (!targets.length) return { ended, conditions };
+  effect = {
+    ...effect,
+    targets,
+    source: source?.id,
+    concentration: effect.concentration && !!source,
+    on: findCombatant(state, effect.on) ? effect.on : (source?.id ?? targets[0]),
+  };
   if (effect.concentration && source && concentratingOn(source)) {
     ended = state.effects.filter((e) => e.concentration && e.source === source.id);
     conditions = endEffects(state, ended);
@@ -442,8 +458,47 @@ export function addEffect(
       conditions.push({ combatant: t, add });
     }
   }
-  state.effects.push({ ...effect, applied });
-  return { ended, conditions };
+  const started: Effect = { ...effect, applied };
+  state.effects.push(started);
+  return { effect: started, ended, conditions };
+}
+
+/** Those of them who are in the fight, each once. */
+function inFight(state: CombatState, ids: readonly string[]): string[] {
+  return [...new Set(ids)].filter((id) => findCombatant(state, id));
+}
+
+/**
+ * Change who an effect is on. Nothing changes when none of them is in the
+ * fight. `gone` and `added` are who it left and who it's new on.
+ */
+export function retargetEffect(
+  state: CombatState,
+  id: string,
+  targets: readonly string[],
+  has: (combatantId: string, condition: string) => boolean = () => false,
+): { effect?: Effect; gone: string[]; added: string[]; conditions: ConditionChange[] } {
+  const e = state.effects.find((x) => x.id === id);
+  const now = inFight(state, targets);
+  if (!e || !now.length) return { gone: [], added: [], conditions: [] };
+  const gone = e.targets.filter((t) => !now.includes(t));
+  const added = now.filter((t) => !e.targets.includes(t));
+  const conditions: ConditionChange[] = [];
+  e.targets = now;
+  for (const t of gone) {
+    const gave = e.applied?.[t] ?? [];
+    if (e.applied) delete e.applied[t];
+    const remove = gave.filter((cond) => !takenOver(state, t, cond, e.id));
+    if (remove.length) conditions.push({ combatant: t, remove });
+  }
+  for (const t of e.secret ? [] : added) {
+    const add = e.conditions.filter((cond) => !has(t, cond));
+    if (!add.length) continue;
+    e.applied = { ...(e.applied ?? {}), [t]: add };
+    conditions.push({ combatant: t, add });
+  }
+  if (e.on && !now.includes(e.on) && e.on !== e.source) e.on = now[0];
+  return { effect: e, gone, added, conditions };
 }
 
 /** Everything that ends when this combatant stops concentrating. */
