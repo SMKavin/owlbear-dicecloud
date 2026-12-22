@@ -12,10 +12,10 @@
  * Pressed, a panel has the layer grow over the screen. Once it has, an exact
  * copy of the panel goes into it, where the panel is, and the panel hides;
  * the copy follows the pointer every frame. When the button comes up, the
- * panel's frame moves under the copy, out of sight, and then changes its
- * size by a pixel: the page sees that change, and Owlbear never applies a
- * change before the move asked for ahead of it, so the frame is surely
- * there. Then the panel shows again and the copy goes.
+ * panel's frame moves under the copy, out of sight, a little smaller than
+ * the panel, and then back to its size: the page sees that change, and
+ * Owlbear never applies a change before the move asked for ahead of it, so
+ * the frame is surely there. Then the panel shows again and the copy goes.
  *
  * The layer is a page of this site, so a panel's page reaches into it
  * directly (and hears the pointer over it) without messages in between.
@@ -217,15 +217,6 @@ const FRAME_WAIT_MS = 2000;
 /** How much smaller the panel's frame is for a moment after it moves, so its page can tell it has moved. */
 const PROBE = 8;
 
-/** Steps of a drag, posted to Owlbear's page (which ignores them) for a while, to see in a real room how long each takes. */
-function trace(step: string, extra: Record<string, unknown> = {}) {
-  try {
-    window.parent.postMessage({ dcsPanelTrace: { step, t: Math.round(performance.timeOrigin + performance.now()), w: window.innerWidth, h: window.innerHeight, ...extra } }, "*");
-  } catch {
-    /* nowhere to post */
-  }
-}
-
 function cursorFor(grab: Grab): string {
   if ("move" in grab) return "grabbing";
   const { l, t, r, b } = grab.edges;
@@ -324,7 +315,6 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     w.document.body.appendChild(copy);
     scrollLike(el, copy);
     d.copy = copy;
-    trace("copy shown", { layer: [w.innerWidth, w.innerHeight] });
     setDragging(w, cursorFor(d.grab));
     // The panel hides once the copy has been on the screen, so it never blinks
     w.requestAnimationFrame(() =>
@@ -369,15 +359,10 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       probe.height = end.height;
       probe.width = end.width - PROBE;
     }
-    trace("settle", { end, probe });
     await place(probe);
-    trace("probe placed");
-    const sawProbe = await sizeIs(probe, FRAME_WAIT_MS);
-    trace("probe seen", { ok: sawProbe });
+    await sizeIs(probe, FRAME_WAIT_MS);
     await place(end);
-    trace("end placed");
-    const sawEnd = await sizeIs(end, FRAME_WAIT_MS);
-    trace("end seen", { ok: sawEnd });
+    await sizeIs(end, FRAME_WAIT_MS);
     saveGeom(panel, end);
     hideCopy(d);
   };
@@ -386,7 +371,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     const d = drag.current;
     if (!d || e.pointerId !== d.pointerId) return;
     // The button came up where the panel didn't hear it
-    if (e.buttons === 0) return finish("buttons up");
+    if (e.buttons === 0) return finish();
     d.seen = Date.now();
     showCopy(d);
     const p = pointerAt(d, e);
@@ -411,13 +396,12 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     if (!d || e.key !== "Escape") return;
     // Put it back where it was
     d.now = d.start;
-    finish("escape");
+    finish();
   };
 
-  const finish = (why = "up") => {
+  const finish = () => {
     const d = drag.current;
     if (!d) return;
-    trace("finish", { why, copy: !!d.copy, moved: d.moved });
     drag.current = null;
     d.stop();
     try {
@@ -436,7 +420,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const d = drag.current;
-      if (d && e.pointerId !== d.pointerId) finish("new press");
+      if (d && e.pointerId !== d.pointerId) finish();
     };
     window.addEventListener("pointerdown", onDown, true);
     return () => window.removeEventListener("pointerdown", onDown, true);
@@ -446,7 +430,7 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
   const begin = (grab: Grab) => (e: ReactPointerEvent<HTMLElement>) => {
     if (!inOwlbear || e.button !== 0) return;
     if ("move" in grab && (e.target as HTMLElement).closest("button, input, select, textarea, a, summary")) return;
-    if (drag.current) finish("new press");
+    if (drag.current) finish();
     const holder = e.currentTarget as HTMLElement;
     try {
       holder.setPointerCapture(e.pointerId);
@@ -504,12 +488,12 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     const onResize = () => showCopy(d);
     const watchdog = window.setInterval(() => {
       if (drag.current !== d) return;
-      if (Date.now() - d.seen > STALE_MS) finish("stale");
+      if (Date.now() - d.seen > STALE_MS) finish();
       else showCopy(d);
     }, 250);
     // A press on the layer means the button came up where neither page heard it
     const onLayerDown = () => {
-      if (drag.current === d) finish("press on the layer");
+      if (drag.current === d) finish();
     };
     for (const w of windows) {
       w.addEventListener("pointermove", onMove);
@@ -531,7 +515,6 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
       layer?.removeEventListener("pointerdown", onLayerDown, true);
     };
     drag.current = d;
-    trace("start", { layer: !!layer, start });
     setDragging(window, cursorFor(grab));
     if (layer) {
       // Grow the layer now: by the time the pointer moves, it's there
