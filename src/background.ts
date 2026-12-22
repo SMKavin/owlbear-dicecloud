@@ -390,6 +390,8 @@ function watchTurns() {
 async function main() {
   await whenReady();
   player = await getPlayer();
+  // Panels that were popped out before a reload come back (first: nothing else needs to be set up for them)
+  void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
   // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
   const dmRole = runWhileGm(() => player?.role);
   OBR.player.onChange((p) => {
@@ -427,8 +429,7 @@ async function main() {
     }
   });
 
-  // Panels that were popped out before a reload come back
-  void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
+
 
   onFrameMessage((message) => {
     if (message.type === "vitals") {

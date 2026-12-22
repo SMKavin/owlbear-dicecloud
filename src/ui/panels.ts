@@ -133,8 +133,9 @@ export async function windowSize(): Promise<{ width: number; height: number } | 
   await whenReady();
   for (let i = 0; i < 6; i++) {
     try {
-      const [width, height] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]);
-      if (width > 0 && height > 0) return { width, height };
+      // (Owlbear may not answer at all yet: don't wait for it forever)
+      const answer = await Promise.race([Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight()]), new Promise<null>((r) => setTimeout(() => r(null), 800))]);
+      if (answer && answer[0] > 0 && answer[1] > 0) return { width: answer[0], height: answer[1] };
     } catch {
       /* not yet */
     }
