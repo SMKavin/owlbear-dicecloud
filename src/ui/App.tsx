@@ -25,6 +25,7 @@ import { PanelFrame } from "./Panel";
 import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
 import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
+import { onShowPage } from "./showPage";
 import type { CharacterStore } from "../sheet/store";
 
 const params = new URLSearchParams(window.location.search);
@@ -81,8 +82,11 @@ function Shell() {
               className="toast-action"
               onClick={() => {
                 const action = app.toast?.action;
+                if (!action) return;
                 app.showToast("Undoing…");
-                action?.run();
+                void Promise.resolve(action.run())
+                  .then(() => app.showToast(action.done ?? "Undone."))
+                  .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
               }}
             >
               {app.toast.action.label}
@@ -152,6 +156,14 @@ function PopoverApp() {
     if ((GM_PAGES as string[]).includes(s)) writeJSON("page", s);
   };
   const fight = useFight();
+  // Asked for from the map: "Add to turn order" on a token shows the turn order
+  useEffect(
+    () =>
+      onShowPage((p) => {
+        if ((GM_PAGES as string[]).includes(p)) setScreenState(p as Page);
+      }),
+    [],
+  );
 
   // Fall back to the first saved character
   useEffect(() => {

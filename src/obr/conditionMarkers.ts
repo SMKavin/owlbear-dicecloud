@@ -55,17 +55,20 @@ function waitFor(match: (r: CmResponse) => boolean, ms: number): { promise: Prom
   };
 }
 
+/** How long an answer holds: a minute while it's there; longer when nobody answered, since asking then takes a while. */
+const holds = (names: string[]) => (names.length ? 60_000 : 300_000);
+
 /**
  * The conditions Condition Markers can show, or undefined when it isn't
- * installed in this room. Asked once a minute at most.
+ * installed in this room.
  */
 export async function markerConditions(): Promise<string[] | undefined> {
   if (!inOwlbear) return undefined;
-  if (available && Date.now() - available.at < 60_000) return available.names.length ? available.names : undefined;
+  if (available && Date.now() - available.at < holds(available.names)) return available.names.length ? available.names : undefined;
   if (checking) return checking;
   checking = (async () => {
     await whenReady();
-    const wait = waitFor((r) => r.action === "getAvailableConditions", 2500);
+    const wait = waitFor((r) => r.action === "getAvailableConditions", 1500);
     try {
       await OBR.broadcast.sendMessage(CM_REQUEST, { action: "getAvailableConditions" }, { destination: "LOCAL" });
     } catch {

@@ -24,7 +24,7 @@ import { Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
 import { TurnBanner } from "../TurnOrder";
 import { ArtDialog, CharacterPicture, useArt } from "../CharacterArt";
 import { type SheetRef, openBigSheet } from "../panels";
-import { AdjustedStat, OnCharacterChips } from "../OnCharacter";
+import { AdjustedStat, OnCharacterChips, OnCharacterContext } from "../OnCharacter";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
@@ -233,6 +233,7 @@ export function SheetView({
           : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}. Click to refresh.`;
 
   return (
+    <OnCharacterContext.Provider value={on}>
     <div className={`sheet sheet-${mode}`}>
       <header className="sheet-head">
         <CharacterPicture store={store} src={art.portrait?.url ?? portrait ?? sheet.picture} onEdit={store.editable ? () => setArtOpen(true) : undefined} />
@@ -507,6 +508,7 @@ export function SheetView({
       {buff ? <EffectDialog store={store} buff={buff} onClose={() => setBuff(undefined)} /> : null}
       {artOpen ? <ArtDialog store={store} onClose={() => setArtOpen(false)} /> : null}
     </div>
+    </OnCharacterContext.Provider>
   );
 }
 

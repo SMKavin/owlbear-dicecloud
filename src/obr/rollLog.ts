@@ -236,7 +236,7 @@ function rollBlind(req: BlindRequest): RollCard {
     },
   ];
   if (req.autoFail) entries.push({ kind: "error", text: "An effect makes this roll fail automatically." });
-  if (typeof req.note === "string" && req.note) entries.push({ kind: "info", text: req.note.slice(0, 400) });
+  if (typeof req.note === "string" && req.note) entries.push({ kind: "info", text: req.note.slice(0, 400), why: true });
   entries.push({ kind: "info", text: `Rolled in secret: ${req.player.name} doesn't know the result.` });
   return { v: 1, id: req.stubId, time: Date.now(), title: req.title, subtitle: req.subtitle, character: req.character, player: req.player, visibility: "gm", entries };
 }

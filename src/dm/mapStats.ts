@@ -8,7 +8,7 @@
  */
 import OBR, { Curve, Image, Item, Text, buildCurve, buildShape, buildText, isImage } from "@owlbear-rodeo/sdk";
 import { pluginId } from "../obr/ids";
-import { statBubblesBarId } from "../obr/bubbles";
+import { readShownAc, statBubblesBarId } from "../obr/bubbles";
 import { MonsterInstance, healthTier, readInstance } from "./instances";
 import { MapStats, loadDmSettings } from "./tokens";
 import { onDm } from "./store";
@@ -54,6 +54,7 @@ export function statItems(token: Image, inst: MonsterInstance, sceneDpi: number)
   const barW = Math.max(box.width - acD * 0.5, 50 * k);
   const barLeft = box.left + (box.width - barW) / 2 + acD * 0.25;
   const barTop = box.top - barH - gap;
+  const ac = readShownAc(token.metadata)?.shown ?? inst.ac;
   const tier = healthTier(inst);
   const portion = inst.maxHp > 0 ? Math.max(0, Math.min(1, inst.hp / inst.maxHp)) : 0;
   const items: Item[] = [];
@@ -147,14 +148,14 @@ export function statItems(token: Image, inst: MonsterInstance, sceneDpi: number)
   items.push(
     base(
       buildText()
-        .plainText(String(inst.ac))
+        .plainText(String(ac))
         .textType("PLAIN")
         .position({ x: acX - acD / 2, y: acY - acD / 2 })
         .width(acD)
         .height(acD)
         .textAlign("CENTER")
         .textAlignVertical("MIDDLE")
-        .fontSize((String(inst.ac).length > 2 ? 11 : 13) * k)
+        .fontSize((String(ac).length > 2 ? 11 : 13) * k)
         .fontWeight(700)
         .fillColor("#ffffff")
         .lineHeight(1)
@@ -171,7 +172,7 @@ export function statItems(token: Image, inst: MonsterInstance, sceneDpi: number)
 /** What a monster's stats look like, to redraw only when it changes. */
 function signature(token: Image, inst: MonsterInstance, dpi: number): string {
   const b = tokenBox(token, dpi);
-  return [inst.hp, inst.maxHp, inst.tempHp, inst.ac, Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height), dpi].join(",");
+  return [inst.hp, inst.maxHp, inst.tempHp, readShownAc(token.metadata)?.shown ?? inst.ac, Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height), dpi].join(",");
 }
 
 /**

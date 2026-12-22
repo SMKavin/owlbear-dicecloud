@@ -9,6 +9,7 @@ import type { Image, Item } from "@owlbear-rodeo/sdk";
 import { HealthTier, healthTier, readInstance } from "./instances";
 import { readBubbleStats } from "../obr/bubbles";
 import { FIGHT_KEY, readLink, readVitals } from "../obr/ids";
+import { acWith, withoutThose } from "../engine/situation";
 
 const isImage = (item: Item): item is Image => item.type === "IMAGE";
 
@@ -85,6 +86,13 @@ export interface CombatState {
   turn?: string;
   combatants: Combatant[];
   effects: Effect[];
+  /**
+   * The initiative roll last looked at on each token (its time, as the
+   * roller's browser gave it). Another one is new: it changes the token's
+   * initiative, or brings it into the fight. The same one never does twice,
+   * so someone the DM removes stays out.
+   */
+  rolls?: Record<string, number>;
   createdAt: number;
   updatedAt: number;
 }
@@ -169,19 +177,14 @@ function isActive(c: Combatant, out?: (c: Combatant) => boolean): boolean {
 
 /**
  * Remove someone from the fight. Their turn passes to the next in line;
- * effects on them alone end, and so do those they concentrate on.
+ * effects on them alone end, and so do those they concentrate on. When the
+ * last one leaves, the fight is back to not having started.
  */
-export function removeCombatant(state: CombatState, id: string): { ended: Effect[]; conditions: ConditionChange[] } {
+export function removeCombatant(state: CombatState, id: string, out?: (c: Combatant) => boolean): { ended: Effect[]; conditions: ConditionChange[]; events?: TurnEvents } {
   const c = findCombatant(state, id);
   if (!c) return { ended: [], conditions: [] };
-  if (state.turn === id) {
-    const order = turnOrder(state);
-    const i = order.findIndex((x) => x.id === id);
-    const after = order.slice(i + 1).find((x) => !x.skip);
-    const wrapped = after ? undefined : order.slice(0, i).find((x) => !x.skip);
-    if (wrapped && state.started) state.round += 1;
-    state.turn = (after ?? wrapped)?.id;
-  }
+  const order = turnOrder(state);
+  const hadTurn = state.started && state.turn === id;
   const ended: Effect[] = [];
   for (const e of [...state.effects]) {
     if (e.source === id && e.concentration) ended.push(e);
@@ -200,8 +203,40 @@ export function removeCombatant(state: CombatState, id: string): { ended: Effect
     if (e.on === id) e.on = e.targets[0];
   }
   state.combatants = state.combatants.filter((x) => x.id !== id);
-  if (!state.combatants.length) state.turn = undefined;
-  return { ended, conditions };
+  if (!state.combatants.length) {
+    state.started = false;
+    state.round = 0;
+    state.turn = undefined;
+    return { ended, conditions };
+  }
+  return { ended, conditions, events: hadTurn ? takeTurnAfter(state, order, order.findIndex((x) => x.id === id), out) : undefined };
+}
+
+/** The turn goes to whoever can act next after this place in the order. */
+function takeTurnAfter(state: CombatState, order: Combatant[], at: number, out?: (c: Combatant) => boolean): TurnEvents {
+  const events: TurnEvents = { ended: [], reminders: [], conditions: [] };
+  state.turn = undefined;
+  for (let k = 1; k < order.length; k++) {
+    const idx = at + k;
+    const c = order[idx % order.length];
+    if (!isActive(c, out)) continue;
+    if (idx >= order.length) {
+      state.round += 1;
+      events.newRound = state.round;
+    }
+    state.turn = c.id;
+    events.started = c.id;
+    countEffects(state, c.id, "start", events);
+    break;
+  }
+  return events;
+}
+
+/** A fight that has started always has someone's turn, if anyone can act (the first to join an empty order gets it). */
+export function giveTurn(state: CombatState, out?: (c: Combatant) => boolean): string | undefined {
+  if (!state.started || findCombatant(state, state.turn)) return undefined;
+  state.turn = turnOrder(state).find((c) => isActive(c, out))?.id;
+  return state.turn;
 }
 
 export function setInitiative(state: CombatState, id: string, value: number | undefined, now = Date.now()) {
@@ -244,19 +279,22 @@ export function placeCombatant(state: CombatState, id: string, index: number) {
   }
 }
 
-function countEffects(state: CombatState, who: string, when: TurnPoint, events: TurnEvents) {
+/** `quiet`: their turn is passed over, so there's nothing to remind the DM of. */
+function countEffects(state: CombatState, who: string, when: TurnPoint, events: TurnEvents, quiet = false) {
   const ended: Effect[] = [];
   for (const e of state.effects) {
+    if (e.when !== when) continue;
     const on = e.on ?? e.source ?? e.targets[0];
-    if (on !== who || e.when !== when) continue;
-    if (e.turnsLeft !== undefined) {
+    if (on === who && e.turnsLeft !== undefined) {
       e.turnsLeft -= 1;
       if (e.turnsLeft <= 0) {
         ended.push(e);
         continue;
       }
     }
-    if (e.remind) events.reminders.push({ effect: e, when, who });
+    // Counted on its targets' turns: each of them saves on their own turn
+    const due = on === who || (!!on && e.targets.includes(on) && e.targets.includes(who));
+    if (e.remind && due && !quiet) events.reminders.push({ effect: e, when, who });
   }
   if (ended.length) {
     events.ended.push(...ended);
@@ -307,6 +345,9 @@ export function nextTurn(state: CombatState, out?: (c: Combatant) => boolean): T
       next = c;
       break;
     }
+    // Passed over (down, or skipped): what counts on their turns still runs out
+    countEffects(state, c.id, "start", events, true);
+    countEffects(state, c.id, "end", events, true);
   }
   // Nobody can act: stay put, but the round still moves on
   state.turn = next?.id ?? current;
@@ -384,7 +425,8 @@ export function addEffect(
     conditions = endEffects(state, ended);
   }
   const applied: Record<string, string[]> = {};
-  for (const t of effect.targets) {
+  // What only the DM should know about doesn't go on tokens, where players would see it
+  for (const t of effect.secret ? [] : effect.targets) {
     const removedNow = new Set(conditions.filter((c) => c.combatant === t).flatMap((c) => c.remove ?? []));
     const add = effect.conditions.filter((cond) => removedNow.has(cond) || !has(t, cond));
     if (add.length) {
@@ -464,7 +506,10 @@ export interface FightRow {
   hp?: number;
   maxHp?: number;
   tempHp?: number;
+  /** With what the fight adds (Haste's +2), and why it isn't the token's own. */
   ac?: number;
+  acOwn?: number;
+  acWhy?: string[];
   conditions: string[];
   /** Players see characters' only. */
   concentration?: string;
@@ -514,6 +559,16 @@ export function effectChips(state: CombatState, id: string, gm: boolean): { effe
     if (target) for (const m of e.markers ?? []) if (!e.conditions.includes(m.toLowerCase())) pictures.add(m.toLowerCase());
   }
   return { effects, pictures };
+}
+
+/**
+ * Names of everything on a combatant that can count for its rolls and AC:
+ * effects, the conditions on it, and (for the DM) secret effects with the
+ * conditions they give, which aren't on its token.
+ */
+export function namesOn(state: CombatState | undefined, id: string | undefined, conditions: readonly string[], secret: boolean): string[] {
+  const effects = state && id ? state.effects.filter((e) => e.targets.includes(id) && (secret || !e.secret)) : [];
+  return [...effects.flatMap((e) => (e.secret ? [e.name, ...e.conditions] : [e.name])), ...conditions];
 }
 
 function imageOf(item: Item | undefined): string | undefined {
@@ -574,8 +629,17 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
         row.maxHp = maxHp;
         row.tempHp = inst?.tempHp ?? bubbles.tempHp ?? vitals?.tempHp;
       }
-      const ac = inst?.ac ?? bubbles.ac ?? vitals?.ac;
-      if (ac !== undefined && (gm || !bubbles.hide)) row.ac = ac;
+      // A character's own AC is its sheet's; Stat Bubbles' for the rest
+      const ac = inst?.ac ?? (link ? vitals?.ac : undefined) ?? bubbles.ac;
+      if (ac !== undefined && (gm || !bubbles.hide)) {
+        const on = namesOn(state, c.id, [...conditions, ...pictures], gm);
+        const now = acWith(withoutThose(on, vitals?.has ?? []), ac, vitals?.dex);
+        row.ac = now.value;
+        if (now.because.length) {
+          row.acOwn = ac;
+          row.acWhy = now.because;
+        }
+      }
     }
     if (concentration && (gm || c.kind !== "monster")) row.concentration = concentration;
     if (link) row.owner = link.ownerId;

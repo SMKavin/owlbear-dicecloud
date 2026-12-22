@@ -6,11 +6,12 @@
  * player is looking at goes to that tab's background page alone.
  */
 import { FRAME_CHANNEL } from "./ids";
+import type { Vitals } from "../sheet/store";
 import type { PlaceRequest } from "./placeToken";
 import { background } from "./tab";
 
 export type FrameMessage =
-  | { type: "vitals"; characterId: string; name: string; hp?: number; maxHp?: number; tempHp?: number; ac?: number }
+  | ({ type: "vitals"; characterId: string; name: string } & Vitals)
   | { type: "initiative"; characterId: string; total: number }
   | { type: "linked"; itemId: string; characterId: string }
   | ({ type: "place-token" } & PlaceRequest);

@@ -47,6 +47,8 @@ export interface RollEntry {
   natural?: number;
   /** Damage or healing already applied to the roller's own sheet. */
   appliedToSelf?: boolean;
+  /** Says what counted for the roll before it ("Bless: +1d4"): shown on small cards too. */
+  why?: boolean;
   /** The GM changed the result. */
   edited?: boolean;
   /** What it was before the GM changed it (kept in the GM's browser only). */

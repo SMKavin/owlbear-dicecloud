@@ -5,7 +5,8 @@
  */
 import OBR, { Item, Image, buildImage, isImage } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
-import { CONDITIONS_KEY, ENCOUNTER_KEY, extensionPath } from "../obr/ids";
+import { showAc } from "../obr/bubbles";
+import { CONDITIONS_KEY, ENCOUNTER_KEY, IN_FIGHT_KEY, extensionPath } from "../obr/ids";
 import { Monster, sizeCells } from "./monster";
 import {
   HpMode,
@@ -69,6 +70,8 @@ export interface DmSettings {
   concentrationMarkers: boolean;
   /** Revealing an encounter also shows its Map Location Key to players. */
   revealLocation: boolean;
+  /** "Add to Initiative" of Owlbear's own Initiative Tracker adds to this turn order too. */
+  followTracker: boolean;
 }
 
 /**
@@ -100,6 +103,7 @@ export const DEFAULT_DM_SETTINGS: DmSettings = {
   placeHidden: true,
   concentrationMarkers: true,
   revealLocation: false,
+  followTracker: true,
 };
 
 export async function loadDmSettings(): Promise<DmSettings> {
@@ -280,7 +284,10 @@ export async function duplicateToken(tokenId: string): Promise<MonsterInstance |
     : { ...structuredClone(source), id: copyId, tokenId: copyId, uid: newUid(), hp: source.maxHp, tempHp: 0, history: [], spent: {}, concentration: undefined };
   const copy = { ...structuredClone(item), id: copyId } as Item;
   copy.position = { x: item.position.x + Math.max(1, monster ? sizeCells(monster.size) : 1) * gridDpi, y: item.position.y };
-  copy.metadata = { ...copy.metadata };
+  // A new one: what's on the other (conditions, its place in the fight) isn't on it
+  const { [CONDITIONS_KEY]: _conditions, [IN_FIGHT_KEY]: _inFight, ...metadata } = copy.metadata;
+  copy.metadata = metadata;
+  showAc(copy.metadata, undefined);
   writeInstance(copy.metadata, inst);
   copy.name = inst.name;
   if (isImage(copy)) copy.text.plainText = inst.name;

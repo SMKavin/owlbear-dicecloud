@@ -35,7 +35,7 @@ import {
 } from "./scope";
 import type { Advantage, RollEntry } from "./rollCard";
 import { signed } from "./format";
-import { type D20Kind, type D20Mods, type Situation, combineAdvantage, d20Mods, describeMods } from "./situation";
+import { type D20Kind, type Situation, combineAdvantage, d20Mods, describeMods, failNote } from "./situation";
 
 export type StateChange =
   /** Damage (positive) or restore (negative) an attribute, or set its value. */
@@ -219,13 +219,13 @@ export class ActionExecutor {
     const values = dice.roll(count, 20);
     const extras = mods.dice.map((d) => ({ ...d, value: dice.roll(1, d.size)[0] }));
     const flat = mods.bonus.map((b) => b.value);
-    return { ...d20Result(values, advantage, roll.bonus, extras, flat), advantage, note: describeMods(mods, own, advantage), fails: failText(mods, roll.kind) };
+    return { ...d20Result(values, advantage, roll.bonus, extras, flat), advantage, note: describeMods(mods, own, advantage), fails: failNote(mods, roll.kind) };
   }
 
   /** After a d20 roll's entry: what the fight did to it. */
   explainD20(r: { note?: string; fails?: string }) {
     if (r.fails) this.entries.push({ kind: "error", text: r.fails });
-    if (r.note) this.entries.push({ kind: "info", text: r.note });
+    if (r.note) this.entries.push({ kind: "info", text: r.note, why: true });
   }
 
   // -------------------------------------------------------------------------
@@ -1063,11 +1063,6 @@ export function abilityOf(prop: { ability?: unknown; variableName?: unknown } | 
   const base = name.replace(/Save$/, "");
   if (ABILITY_NAMES[base]) return base;
   return base === "death" ? "death" : undefined;
-}
-
-function failText(mods: D20Mods, kind: D20Kind): string | undefined {
-  if (!mods.fails.length) return undefined;
-  return `${mods.fails.join(" and ")}: this ${kind === "save" ? "save" : kind} fails, whatever the dice say.`;
 }
 
 /** What's added to a d20 besides its modifier: a die (Bless's d4, Bane's taken off). */

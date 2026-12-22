@@ -5,12 +5,26 @@
  * sheets keep their token's HP there, and monsters keep theirs there too,
  * with Stat Bubbles' "hide" flag so players don't see monster numbers.
  */
-import { BUBBLES_KEY } from "./ids";
+import { BUBBLES_KEY, pluginId } from "./ids";
+
+/** On a token whose AC on the map has the fight's effects in it (Haste's +2): `from` without them, `shown` with. */
+const AC_KEY = pluginId("ac");
+
+export interface ShownAc {
+  from: number;
+  shown: number;
+}
+
+export function readShownAc(metadata: Record<string, unknown> | undefined): ShownAc | undefined {
+  const a = metadata?.[AC_KEY] as ShownAc | undefined;
+  return a && typeof a === "object" && typeof a.from === "number" && typeof a.shown === "number" ? a : undefined;
+}
 
 export interface BubbleStats {
   hp?: number;
   maxHp?: number;
   tempHp?: number;
+  /** Without what the fight adds: the map may show it with that (see ShownAc). */
   ac?: number;
   /** Stat Bubbles hides the numbers from players. */
   hide?: boolean;
@@ -29,7 +43,9 @@ export function readBubbleStats(metadata: Record<string, unknown> | undefined): 
   const hp = num(b["health"]);
   const maxHp = num(b["max health"]);
   const tempHp = num(b["temporary health"]);
-  const ac = num(b["armor class"]);
+  const onMap = num(b["armor class"]);
+  const adjusted = readShownAc(metadata);
+  const ac = adjusted && onMap === adjusted.shown ? adjusted.from : onMap;
   if (hp !== undefined) out.hp = hp;
   if (maxHp !== undefined) out.maxHp = maxHp;
   if (tempHp !== undefined) out.tempHp = tempHp;
@@ -45,9 +61,29 @@ export function writeBubbleStats(metadata: Record<string, unknown>, patch: Bubbl
   if (patch.hp !== undefined) b["health"] = Math.round(patch.hp);
   if (patch.maxHp !== undefined) b["max health"] = Math.round(patch.maxHp);
   if (patch.tempHp !== undefined) b["temporary health"] = Math.round(patch.tempHp);
-  if (patch.ac !== undefined) b["armor class"] = Math.round(patch.ac);
+  if (patch.ac !== undefined) {
+    const from = Math.round(patch.ac);
+    const a = readShownAc(metadata);
+    // What the fight adds stays on top
+    const shown = a ? from + a.shown - a.from : from;
+    if (a) metadata[AC_KEY] = { from, shown };
+    b["armor class"] = shown;
+  }
   if (patch.hide !== undefined) b["hide"] = patch.hide;
   metadata[BUBBLES_KEY] = b;
+}
+
+/** Show this AC on the map in place of the token's own (undefined: its own again). On an Owlbear draft. */
+export function showAc(metadata: Record<string, unknown>, shown: number | undefined) {
+  const from = readBubbleStats(metadata).ac;
+  const b = metadata[BUBBLES_KEY];
+  if (from === undefined || !b || typeof b !== "object") {
+    delete metadata[AC_KEY];
+    return;
+  }
+  if (shown === undefined || shown === from) delete metadata[AC_KEY];
+  else metadata[AC_KEY] = { from, shown };
+  metadata[BUBBLES_KEY] = { ...(b as Record<string, unknown>), "armor class": shown ?? from };
 }
 
 /** The ids Stat Bubbles gives the health bar it draws for a token (in each browser's local items). */

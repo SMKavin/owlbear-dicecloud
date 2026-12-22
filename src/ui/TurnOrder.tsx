@@ -45,7 +45,7 @@ export function Chips({ row, onCondition, onEffect, onConcentration }: { row: Fi
             {e.left !== undefined ? <span className="fr-left"> {e.left}</span> : null}
           </>
         );
-        const title = `${e.name}${e.from ? ` (from ${e.from})` : ""}${e.left !== undefined ? `: ${e.left} round${e.left === 1 ? "" : "s"} left` : ""}${e.secret ? " · only you see it" : ""}`;
+        const title = `${e.name}${e.from ? ` (from ${e.from})` : ""}${e.left !== undefined ? `: ${e.left} round${e.left === 1 ? "" : "s"} left` : ""}.${e.note ? ` ${e.note}` : ""}${e.secret ? " Only you see it." : ""}`;
         return onEffect ? (
           <button key={e.id} type="button" className={`chip effect small ${e.secret ? "secret" : ""}`} title={title} onClick={() => onEffect(e.id)}>
             {label}
@@ -82,6 +82,20 @@ export function HpText({ row }: { row: FightRow }) {
   );
 }
 
+/** Armor Class, with what the fight does to it ("17: 15, Haste +2"). */
+export function AcText({ row }: { row: FightRow }) {
+  if (row.ac === undefined) return null;
+  const changed = row.acOwn !== undefined && !!row.acWhy?.length;
+  return (
+    <span
+      className={`fr-ac ${changed && row.ac !== row.acOwn ? (row.ac > row.acOwn! ? "raised" : "lowered") : ""}`}
+      title={changed ? `Armor Class ${row.ac}: ${row.acOwn} on ${row.kind === "monster" ? "its stat block" : "the sheet"}. ${row.acWhy!.join(", ")}` : "Armor Class"}
+    >
+      🛡 {row.ac}
+    </span>
+  );
+}
+
 function PlayerRow({ row, me }: { row: FightRow; me?: string }) {
   const mine = !!me && row.owner === me;
   return (
@@ -97,7 +111,7 @@ function PlayerRow({ row, me }: { row: FightRow; me?: string }) {
           {row.health && row.kind === "monster" ? <span className={`tag health ${row.health}`}>{HEALTH_LABEL[row.health]}</span> : null}
           <span className="fr-stats">
             <HpText row={row} />
-            {row.ac !== undefined ? <span className="fr-ac" title="Armor Class">🛡 {row.ac}</span> : null}
+            <AcText row={row} />
           </span>
         </span>
         <Chips row={row} />

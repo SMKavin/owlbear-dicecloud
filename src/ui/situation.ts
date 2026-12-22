@@ -3,7 +3,6 @@
  * effects on them and the conditions on their token. The sheet shows it, and
  * its rolls, AC and speed take it into account (engine/situation.ts).
  */
-import { propTitle } from "../dicecloud/normalize";
 import { conditionsByToken } from "../dm/conditionNames";
 import type { FightEffectChip } from "../dm/combat";
 import { effectChips } from "../dm/combat";
@@ -69,12 +68,7 @@ export function situationOf(store: CharacterStore, scene: Pick<SceneSnapshot, "i
   const on = onCharacter(scene, store.id, role);
   if (!on.effects.length && !on.conditions.length) return { ...NOTHING_ON, inFight: on.inFight, tokens: on.tokens };
   const names = uniqueSituation([...on.effects.filter((e) => !e.source).map((e) => e.name), ...on.conditions]);
-  const sheet = store.sheet;
-  // DiceCloud's own effects on the character, and its switches that are on ("Raging")
-  const own = sheet
-    ? [...sheet.buffs.map((b) => propTitle(b)), ...sheet.toggles.filter((t) => t.enabled || (!t.disabled && t.condition?.value)).map((t) => propTitle(t))]
-    : [];
-  const left = withoutThose(names, own);
+  const left = withoutThose(names, store.ownEffects());
   const onSheet = names.filter((n) => !left.includes(n));
   const counted = count ? withoutThose(left, ignoredOn(store.id)) : [];
   return { ...on, counted, onSheet };

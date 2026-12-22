@@ -4,7 +4,9 @@ import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { CORE_ABILITIES, passiveScore, propFromVariable } from "../../sheet/model";
 import { signed } from "../../engine/format";
+import { abilityOf } from "../../engine/executor";
 import { useApp } from "../context";
+import { RollHints } from "../OnCharacter";
 import { Counter, Dialog, Empty, Pips, ProficiencyDot, RollChip, Section } from "../components";
 import { Icon } from "../Icon";
 
@@ -78,11 +80,15 @@ export function MainTab({ store }: { store: CharacterStore }) {
                   <span className="ability-abbr">{abbr(a)}</span>
                   <span className="ability-big">{swap ? a.value : signed(mod)}</span>
                   <span className="ability-small">{swap ? signed(mod) : a.value}</span>
+                  <span className="ability-hints">
+                    <RollHints kind="check" ability={abilityOf(a)} own={Number(a.advantage) || 0} fails={Number(a.fail) > 0} />
+                  </span>
                 </button>
                 {save ? (
                   <button type="button" className="ability-save" onClick={(e) => rollSkillProp(save, e)} title={propTitle(save)}>
                     <ProficiencyDot value={save.proficiency} />
                     <span>Save {signed(Number(save.value) || 0)}</span>
+                    <RollHints kind="save" ability={abilityOf(save)} own={Number(save.advantage) || 0} fails={Number(save.fail) > 0} />
                   </button>
                 ) : null}
               </div>
@@ -238,15 +244,13 @@ export function MainTab({ store }: { store: CharacterStore }) {
 
 function SkillRow({ skill, onRoll }: { skill: DCProp; onRoll: (e: React.MouseEvent) => void }) {
   const ability = skill.ability ? ABBR[skill.ability] ?? skill.ability.slice(0, 3).toUpperCase() : "";
-  const adv = Number(skill.advantage) || 0;
   return (
     <div className="skill-row">
       <ProficiencyDot value={skill.proficiency} />
       <span className="skill-name">
         {propTitle(skill)}
         {ability && skill.skillType !== "save" ? <span className="muted small"> {ability}</span> : null}
-        {adv > 0 ? <span className="adv-badge">ADV</span> : adv < 0 ? <span className="adv-badge dis">DIS</span> : null}
-        {Number(skill.fail) > 0 ? <span className="adv-badge dis">FAIL</span> : null}
+        <RollHints kind={skill.skillType === "save" ? "save" : "check"} ability={abilityOf(skill)} own={Number(skill.advantage) || 0} fails={Number(skill.fail) > 0} />
       </span>
       <RollChip value={Number(skill.value) || 0} onRoll={onRoll} />
     </div>

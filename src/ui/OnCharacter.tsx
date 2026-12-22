@@ -2,8 +2,9 @@
  * On the sheet: what the fight has on the character (Haste for 9 more
  * rounds, Poisoned), what each does, and whether it counts for its rolls.
  */
-import { useState } from "react";
-import { type Adjusted, changesNumbers, situationKey, situationText } from "../engine/situation";
+import { createContext, useContext, useState } from "react";
+import type { Advantage } from "../engine/rollCard";
+import { type Adjusted, type D20Kind, changesNumbers, combineAdvantage, d20Mods, describeMods, failNote, situationKey, situationText } from "../engine/situation";
 import { conditionLabel } from "../dm/conditionNames";
 import { setTokenCondition } from "../dm/conditions";
 import { endEffect } from "../dm/fightStore";
@@ -12,7 +13,10 @@ import type { CharacterStore } from "../sheet/store";
 import { useApp } from "./context";
 import { Dialog } from "./components";
 import { Icon } from "./Icon";
-import { type OnCharacter, ignoredOn, setIgnored } from "./situation";
+import { NOTHING_ON, type OnCharacter, ignoredOn, setIgnored } from "./situation";
+
+/** What's on the sheet's character, worked out once for the whole sheet. */
+export const OnCharacterContext = createContext<OnCharacter>(NOTHING_ON);
 
 const rounds = (n: number) => `${n} round${n === 1 ? "" : "s"} left`;
 
@@ -125,6 +129,36 @@ function OnCharacterDialog({ store, on, shown, onClose }: { store: CharacterStor
         )
       ) : null}
     </Dialog>
+  );
+}
+
+/** Beside a roll: ADV, DIS, +1d4 or FAIL, for the sheet's own advantage and what the fight adds. */
+export function RollHints({ kind, ability, own = 0, fails }: { kind: D20Kind; ability?: string; own?: number; fails?: boolean }) {
+  const on = useContext(OnCharacterContext);
+  const mods = d20Mods(on.counted, { kind, ability });
+  const sheet: Advantage = own > 0 ? 1 : own < 0 ? -1 : 0;
+  const advantage = combineAdvantage(sheet, mods);
+  const why = describeMods({ ...mods, says: [] }, sheet, advantage);
+  const extra = [...mods.dice.map((d) => `${d.sign < 0 ? "−" : "+"}1d${d.size}`), ...mods.bonus.map((b) => `${b.value < 0 ? "−" : "+"}${Math.abs(b.value)}`)].join(" ");
+  if (!advantage && !extra && !fails && !mods.fails.length) return null;
+  return (
+    <>
+      {advantage ? (
+        <span className={`adv-badge ${advantage < 0 ? "dis" : ""}`} title={why}>
+          {advantage > 0 ? "ADV" : "DIS"}
+        </span>
+      ) : null}
+      {extra ? (
+        <span className={`adv-badge extra ${extra.startsWith("−") ? "dis" : ""}`} title={why}>
+          {extra}
+        </span>
+      ) : null}
+      {fails || mods.fails.length ? (
+        <span className="adv-badge dis" title={failNote(mods, kind) ?? "An effect makes it fail"}>
+          FAIL
+        </span>
+      ) : null}
+    </>
   );
 }
 

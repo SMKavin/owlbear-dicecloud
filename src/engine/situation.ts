@@ -318,6 +318,24 @@ export function combineAdvantage(own: Advantage, mods: D20Mods): Advantage {
 
 const names = (list: string[]) => (list.length < 2 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);
 
+/** The same mods under another name for some of them (an effect only the GM knows of). */
+export function renameMods(mods: D20Mods, rename: (name: string) => string): D20Mods {
+  const named = <T extends { name: string }>(list: T[]) => list.map((x) => ({ ...x, name: rename(x.name) }));
+  return {
+    gives: mods.gives.map(rename),
+    takes: mods.takes.map(rename),
+    fails: mods.fails.map(rename),
+    dice: named(mods.dice),
+    bonus: named(mods.bonus),
+    says: named(mods.says),
+  };
+}
+
+/** The sentence for a roll that fails outright. */
+export function failNote(mods: D20Mods, kind: D20Kind): string | undefined {
+  return mods.fails.length ? `${mods.fails.join(" and ")}: this ${kind} fails, whatever the dice say.` : undefined;
+}
+
 /**
  * What the situation did to a roll, for its card: "Bless: +1d4. Poisoned:
  * disadvantage." `own` is the sheet's own advantage, `used` what was rolled.
@@ -334,9 +352,12 @@ export function describeMods(mods: D20Mods, own: Advantage, used: Advantage): st
       const would = [gives.length ? `${names(gives)}: advantage` : "", takes.length ? `${names(takes)}: disadvantage` : ""].filter(Boolean).join(", ");
       parts.push(`${used === 1 ? "Advantage" : "Disadvantage"} as chosen (${would})`);
     } else {
+      // The sheet's own, when the fight is against it
+      if (due === 0 && own === 1 && !gives.length) parts.push("The sheet: advantage");
+      if (due === 0 && own === -1 && !takes.length) parts.push("The sheet: disadvantage");
       if (gives.length) parts.push(`${names(gives)}: advantage`);
       if (takes.length) parts.push(`${names(takes)}: disadvantage`);
-      if (due === 0) parts.push("Advantage and disadvantage cancel out");
+      if (due === 0) parts.push("They cancel out");
     }
   }
   const text = parts.map((p) => `${p}.`).join(" ");

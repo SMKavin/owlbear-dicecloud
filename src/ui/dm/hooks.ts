@@ -6,7 +6,8 @@ import type { Monster } from "../../dm/monster";
 import { MonsterInstance, readInstance, readLegacyLink } from "../../dm/instances";
 import { DEFAULT_DM_SETTINGS, DmSettings, loadDmSettings } from "../../dm/tokens";
 import { dmSet, notifyDm, onDm } from "../../dm/store";
-import { CombatState, FightView, fightView } from "../../dm/combat";
+import { CombatState, FightView, combatantForToken, fightView, namesOn } from "../../dm/combat";
+import { withoutThose } from "../../engine/situation";
 import { conditionsByToken } from "../../dm/conditions";
 import { EncounterSummary, readEncounters, summarizeEncounters } from "../../dm/encounterModel";
 import { LocationKey, locationKeys } from "../../obr/locationKeys";
@@ -77,6 +78,18 @@ export function useConditions(): Map<string, string[]> {
   return useMemo(() => conditionsByToken(scene.items), [scene.items]);
 }
 
+/** What's on a monster's token now, for its rolls and AC: effects in the turn order (secret ones too) and conditions. */
+export function useOnToken(tokenId: string): { on: string[]; secret: string[] } {
+  const scene = useScene();
+  return useMemo(() => {
+    const conditions = conditionsByToken(scene.items).get(tokenId) ?? [];
+    const c = combatantForToken(scene.fight, tokenId);
+    const open = namesOn(scene.fight, c?.id, conditions, false);
+    const on = namesOn(scene.fight, c?.id, conditions, true);
+    return { on, secret: withoutThose(on, open) };
+  }, [scene.items, scene.fight, tokenId]);
+}
+
 export interface SceneMonster {
   token: Item;
   instance?: MonsterInstance;
@@ -99,11 +112,18 @@ export function useSceneMonsters(): { monsters: SceneMonster[]; ready: boolean }
   return { monsters, ready: scene.ready };
 }
 
+/** The settings as last read here, so another part of the page doesn't start from the defaults. */
+let lastSettings: DmSettings | undefined;
+
 export function useDmSettings(): [DmSettings, (s: DmSettings) => void] {
-  const [settings, setSettings] = useState<DmSettings>(DEFAULT_DM_SETTINGS);
+  const [settings, setSettings] = useState<DmSettings>(lastSettings ?? DEFAULT_DM_SETTINGS);
   useEffect(() => {
     let alive = true;
-    const read = () => void loadDmSettings().then((s) => alive && setSettings(s));
+    const read = () =>
+      void loadDmSettings().then((s) => {
+        lastSettings = s;
+        if (alive) setSettings(s);
+      });
     read();
     const stop = onDm("settings", read);
     return () => {
@@ -111,9 +131,14 @@ export function useDmSettings(): [DmSettings, (s: DmSettings) => void] {
       stop();
     };
   }, []);
-  const save = (s: DmSettings) => {
-    setSettings(s);
-    void dmSet("settings", s).then(() => notifyDm("settings"));
+  const save = (next: DmSettings) => {
+    // Only what was changed: another page may have changed something else meanwhile
+    const changed = Object.fromEntries(Object.entries(next).filter(([k, v]) => settings[k as keyof DmSettings] !== v));
+    setSettings(next);
+    lastSettings = next;
+    void loadDmSettings()
+      .then((now) => dmSet("settings", { ...now, ...changed }))
+      .then(() => notifyDm("settings"));
   };
   return [settings, save];
 }

@@ -22,6 +22,8 @@ export const INIT_ROLL_KEY = pluginId("initiative");
 
 /** Scene metadata: the fight on this scene (small: no log, no stat blocks). */
 export const FIGHT_KEY = pluginId("fight");
+/** On a token: it's in the fight, so its menu offers to take it out rather than add it again. */
+export const IN_FIGHT_KEY = pluginId("in-fight");
 /** Broadcast: the fight right after each change, so players see it at once. */
 export const FIGHT_CHANNEL = pluginId("fight");
 /** Scene metadata: this scene's encounters (names, notes, location keys). */
@@ -54,6 +56,13 @@ export interface TokenVitals {
   /** The spell the character is concentrating on, from their sheet, and since when. */
   conc?: string;
   concAt?: number;
+  /** Initiative bonus and advantage (1, -1), so the GM can roll it for them. */
+  init?: number;
+  initAdv?: number;
+  /** Dexterity modifier, for Mage Armor. */
+  dex?: number;
+  /** Effects the sheet's numbers include already (DiceCloud's own Haste), so the turn order doesn't add them again. */
+  has?: string[];
   updatedAt: number;
 }
 

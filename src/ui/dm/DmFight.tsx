@@ -22,6 +22,7 @@ import {
   extendEffect,
   fightersOnMap,
   moveInOrder,
+  removeDown,
   removeFromCombat,
   renameCombatant,
   restoreCombat,
@@ -41,7 +42,7 @@ import { Icon } from "../Icon";
 import { useDmSettings, useEncounters, useFight, useFightLog, useScene, useSelection } from "./hooks";
 import { EffectDialog, NewEffect } from "./EffectDialog";
 import { InstanceSheet } from "./CombatSheet";
-import { Chips, HpText, TokenPicture, nextUp } from "../TurnOrder";
+import { AcText, Chips, HpText, TokenPicture, nextUp } from "../TurnOrder";
 import { LastRollCard } from "./TokenPopovers";
 import { ConditionPicker } from "./ConditionPicker";
 import { HEALTH_LABEL } from "../../dm/instances";
@@ -50,6 +51,7 @@ import { formulaCard } from "../../dm/rolls";
 import { publishCard } from "../../obr/rollLog";
 import { openPanel, openSheet } from "../panels";
 import { readLink } from "../../obr/ids";
+import { readJSON } from "../../storage";
 
 /** "-7", "7" → 7 damage; "+5" → 5 healing. */
 export function parseHpInput(text: string): { amount: number; kind: "damage" | "healing" } | undefined {
@@ -86,7 +88,7 @@ async function focusToken(tokenId: string | undefined) {
   }
 }
 
-function InitCell({ row, onSet }: { row: FightRow; onSet: (v: number | undefined) => void }) {
+function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | undefined) => void; onRoll: () => void }) {
   const [edit, setEdit] = useState(false);
   const [text, setText] = useState("");
   if (edit) {
@@ -111,17 +113,30 @@ function InitCell({ row, onSet }: { row: FightRow; onSet: (v: number | undefined
     );
   }
   return (
-    <button
-      type="button"
-      className={`fr-init ${row.init === undefined ? "missing" : ""}`}
-      title="Change initiative"
-      onClick={() => {
-        setText(row.init === undefined ? "" : String(row.init));
-        setEdit(true);
-      }}
-    >
-      {row.init ?? "–"}
-    </button>
+    <span className="fr-init-cell">
+      <button
+        type="button"
+        className={`fr-init ${row.init === undefined ? "missing" : ""}`}
+        title={row.init === undefined ? "No initiative yet. Click to type it in" : "Change initiative"}
+        onClick={() => {
+          setText(row.init === undefined ? "" : String(row.init));
+          setEdit(true);
+        }}
+      >
+        {row.init ?? "–"}
+      </button>
+      {row.init === undefined ? (
+        <button
+          type="button"
+          className="fr-init-roll"
+          title={row.kind === "character" ? `Roll initiative for ${row.name} (or they roll it on their sheet)` : `Roll initiative for ${row.name}`}
+          aria-label={`Roll initiative for ${row.name}`}
+          onClick={onRoll}
+        >
+          <Icon name="d20" size={14} />
+        </button>
+      ) : null}
+    </span>
   );
 }
 
@@ -175,11 +190,18 @@ interface RowActions {
   openEffect: (opts: { targets?: string[]; source?: string; name?: string }) => void;
   openEffectInfo: (id: string) => void;
   openConcentration: (row: FightRow) => void;
+  /** Out of the turn order, with a way back. */
+  remove: (row: FightRow) => void;
 }
 
-function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; expanded: boolean; onExpand: () => void; act: RowActions; first: boolean; last: boolean }) {
+function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: FightRow; expanded: boolean; onExpand: () => void; act: RowActions; first: boolean; last: boolean; fresh: boolean }) {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(row.name);
+  const shown = useRef<HTMLLIElement>(null);
+  // Just added (from a token's menu, say): bring it into view
+  useEffect(() => {
+    if (fresh) shown.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [fresh]);
   const pct = hpPct(row);
   const revealToken = (visible: boolean) => {
     if (!row.tokenId) return;
@@ -202,14 +224,15 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
   };
   return (
     <li
-      className={`fr dm ${row.turn ? "turn" : ""} ${row.out ? "out" : ""} ${row.hidden ? "hidden" : ""} ${row.skip ? "skipped" : ""} ${expanded ? "expanded" : ""}`}
+      className={`fr dm ${row.turn ? "turn" : ""} ${row.out ? "out" : ""} ${row.hidden ? "hidden" : ""} ${row.skip ? "skipped" : ""} ${expanded ? "expanded" : ""} ${fresh ? "fresh" : ""}`}
       aria-current={row.turn ? "step" : undefined}
+      ref={shown}
     >
       <div className="fr-top">
         <span className="fr-marker" aria-hidden>
           {row.turn ? "▶" : ""}
         </span>
-        <InitCell row={row} onSet={(v) => void act.run(() => setCombatantInitiative(row.id, v))} />
+        <InitCell row={row} onSet={(v) => void act.run(() => setCombatantInitiative(row.id, v))} onRoll={() => void act.run(() => rollInitiative({ ids: [row.id] }))} />
         <button type="button" className="fr-pic-btn" title={row.tokenId ? "Select on the map" : undefined} onClick={() => void focusToken(row.tokenId)} disabled={!row.tokenId}>
           <TokenPicture src={row.image} name={row.name} />
         </button>
@@ -256,11 +279,7 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
             {row.out ? <span className="tag health down">down</span> : row.health && row.health !== "unhurt" ? <span className={`tag health ${row.health}`}>{HEALTH_LABEL[row.health]}</span> : null}
             <span className="fr-stats">
               <HpCell row={row} onApply={(amount, kind) => void act.run(() => changeHp(row.id, amount, kind))} />
-              {row.ac !== undefined ? (
-                <span className="fr-ac" title="Armor Class">
-                  🛡 {row.ac}
-                </span>
-              ) : null}
+              <AcText row={row} />
             </span>
             <Menu label={<Icon name="more" size={16} />} align="right">
               {row.kind === "monster" ? (
@@ -279,10 +298,10 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
                 </button>
               ) : null}
               <button type="button" onClick={() => act.openEffect({ targets: [row.id] })}>
-                Add an effect on {row.name}…
+                Put an effect on {row.name}…
               </button>
               <button type="button" onClick={() => act.openEffect({ source: row.id, name: row.concentration })}>
-                An effect {row.name} casts…
+                {row.name} casts something…
               </button>
               <div className="menu-sep" />
               {!first ? (
@@ -316,8 +335,8 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
               >
                 Rename in the turn order
               </button>
-              <button type="button" className="danger-text" onClick={() => void act.run(() => removeFromCombat(row.id), `${row.name} left the turn order.`)}>
-                Remove from the fight
+              <button type="button" className="danger-text" onClick={() => act.remove(row)}>
+                Remove from the turn order
               </button>
             </Menu>
           </div>
@@ -333,7 +352,10 @@ function DmRow({ row, expanded, onExpand, act, first, last }: { row: FightRow; e
               onEffect={(id) => act.openEffectInfo(id)}
               onConcentration={() => act.openConcentration(row)}
             />
-            <ConditionPicker have={row.conditions} label="+" className="fr-add-condition" onPick={(c) => void act.run(() => toggleCondition(row.id, c, true))} />
+            <ConditionPicker have={row.conditions} label="+ Condition" className="fr-add" onPick={(c) => void act.run(() => toggleCondition(row.id, c, true))} />
+            <button type="button" className="fr-add" onClick={() => act.openEffect({ targets: [row.id] })} title={`Put an effect on ${row.name}: Bless, Haste, Hold Person…`}>
+              + Effect
+            </button>
           </div>
         </div>
       </div>
@@ -422,7 +444,9 @@ function EffectInfo({ effect, state, selected, onClose, act }: { effect: Effect;
           <button type="button" onClick={() => void act.run(() => extendEffect(effect.id, 1))}>
             +1 round
           </button>
-          {targets.join() !== effect.targets.join() ? (
+          {!targets.length ? (
+            <span className="small warn-text">Choose who it's on, or end it.</span>
+          ) : targets.join() !== effect.targets.join() ? (
             <button
               type="button"
               className="primary"
@@ -689,13 +713,22 @@ export function DmFight({ compact }: { compact?: boolean }) {
     run,
     openEffect: (o) =>
       setEffectDialog({
-        targets: o.targets ?? (o.source ? [] : selectedCombatants),
+        targets: o.targets ?? (o.source ? [] : selectedCombatants.length || state?.combatants.length !== 1 ? selectedCombatants : [state.combatants[0].id]),
         source: o.source,
         name: o.name,
       }),
     openEffectInfo: (id) => setEffectInfo(id),
     openConcentration: (row) => setConcRow(row),
+    remove: (row) =>
+      void run(async () => {
+        const r = await removeFromCombat(row.id);
+        if (r?.result.removed.length) {
+          app.showToast(`${row.name} left the turn order.`, "info", { label: "Undo", run: () => restoreCombat(r.result.before), done: `${row.name} is back in the turn order.` });
+        }
+        return r;
+      }),
   };
+  const fresh = useFreshRows(view);
 
   const next = () => {
     setNotices([]);
@@ -708,7 +741,8 @@ export function DmFight({ compact }: { compact?: boolean }) {
       if (before) {
         app.showToast("The fight is over.", "info", {
           label: "Undo",
-          run: () => void restoreCombat(before),
+          run: () => restoreCombat(before),
+          done: "The fight goes on.",
         });
       }
       return undefined;
@@ -734,6 +768,8 @@ export function DmFight({ compact }: { compact?: boolean }) {
   if (!ready) return <Empty>Open a scene to run a fight on it.</Empty>;
 
   const missingInit = state ? state.combatants.filter((c) => c.kind !== "character" && c.initiative === undefined).length : 0;
+  const down = view ? view.rows.filter((r) => r.out).length : 0;
+  const waitingFor = view ? view.rows.filter((r) => r.kind === "character" && r.init === undefined) : [];
   const current = view?.rows.find((r) => r.turn);
   const upNext = view?.started ? nextUp(view) : undefined;
   const info = effectInfo ? state?.effects.find((e) => e.id === effectInfo) : undefined;
@@ -756,7 +792,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
                 <>
                   <span className="fight-round">Round {view.round}</span>
                   <span className="fight-turn">
-                    {current ? `${current.name}'s turn` : "—"}
+                    {current ? `${current.name}'s turn` : <span className="muted small">Nobody can act: everyone is down or skipped</span>}
                     {upNext && upNext.id !== current?.id ? <span className="muted small"> · next: {upNext.name}</span> : null}
                   </span>
                 </>
@@ -801,6 +837,20 @@ export function DmFight({ compact }: { compact?: boolean }) {
                 <button type="button" onClick={() => void openPanel("fight")}>
                   Pop out the turn order
                 </button>
+                {down ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void run(async () => {
+                        const r = await removeDown();
+                        if (r) app.showToast(`${r.result.removed.join(", ")} left the turn order.`, "info", { label: "Undo", run: () => restoreCombat(r.result.before) });
+                        return r;
+                      })
+                    }
+                  >
+                    Take out {down === 1 ? "the monster that's down" : `the ${down} monsters that are down`}
+                  </button>
+                ) : null}
                 <div className="menu-sep" />
                 <button type="button" className="danger-text" onClick={end}>
                   End the fight
@@ -809,6 +859,17 @@ export function DmFight({ compact }: { compact?: boolean }) {
             </div>
           </div>
           <RevealAll view={view} />
+          {waitingFor.length ? (
+            <div className="reveal-bar">
+              <Icon name="hourglass" size={14} />
+              <span className="small">
+                No initiative yet: {waitingFor.map((r) => r.name).join(", ")}. {waitingFor.length === 1 ? "They roll it" : "They each roll it"} with INIT on their sheet, or you can roll it here.
+              </span>
+              <button type="button" className="primary small" onClick={() => void run(() => rollInitiative({ ids: waitingFor.map((r) => r.id) }))}>
+                Roll it
+              </button>
+            </div>
+          ) : null}
           {notices.length ? (
             <div className="fight-notices">
               {notices.map((n, i) => (
@@ -832,6 +893,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
                   act={act}
                   first={i === 0}
                   last={i === view.rows.length - 1}
+                  fresh={fresh.has(r.id)}
                 />
               ))}
             </ol>
@@ -855,8 +917,8 @@ export function DmFight({ compact }: { compact?: boolean }) {
                           {e.secret ? <span className="tag">secret</span> : null}
                         </span>
                         <span className="fe-who muted small">
-                          {from ? `${from} → ` : ""}
-                          {on.join(", ") || "nobody"}
+                          {on.length ? `on ${on.join(", ")}` : <span className="warn-text">on nobody: click to choose</span>}
+                          {from ? ` · from ${from}` : ""}
                         </span>
                         <span className="fe-left small">{e.turnsLeft === undefined ? "∞" : `${e.turnsLeft} rd`}</span>
                       </button>
@@ -897,6 +959,33 @@ export function DmFight({ compact }: { compact?: boolean }) {
       {concRow && state ? <ConcentrationInfo row={concRow} effects={state.effects.filter((e) => e.concentration && e.source === concRow.id)} onClose={() => setConcRow(undefined)} act={act} /> : null}
     </div>
   );
+}
+
+/** Rows added a moment ago, here or from a token's menu, to point them out. */
+function useFreshRows(view: FightView | undefined): Set<string> {
+  const known = useRef<{ fight: string; ids: Set<string> }>();
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const ids = view?.rows.map((r) => r.id).join();
+  useEffect(() => {
+    if (!view) {
+      known.current = undefined;
+      return;
+    }
+    const now = new Set(view.rows.map((r) => r.id));
+    const before = known.current?.fight === view.id ? known.current.ids : undefined;
+    known.current = { fight: view.id, ids: now };
+    // Opened by adding a token: that one is new, though everything is new to this page
+    const added = readJSON<{ ids: string[]; at: number } | null>("fight.added", null);
+    const just = added && Date.now() - added.at < 6000 ? added.ids : [];
+    const next = [...now].filter((id) => (before ? !before.has(id) : just.includes(id)));
+    if (!next.length) return;
+    setFresh(new Set(next));
+    const timer = setTimeout(() => setFresh(new Set()), 2600);
+    return () => clearTimeout(timer);
+    // Only when someone comes or goes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view?.id, ids]);
+  return fresh;
 }
 
 /** While hidden combatants are in the fight, a one-click way to reveal them. */

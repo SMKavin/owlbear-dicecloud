@@ -3,6 +3,7 @@ import { damage, heal, readInstance } from "../dm/instances";
 import { updateInstance } from "../dm/instanceStore";
 import { getMonster } from "../dm/library";
 import { inOwlbear, whenReady } from "./env";
+import { writeBubbleStats } from "./bubbles";
 import {
   BUBBLES_KEY,
   INITIATIVE_KEY,
@@ -58,12 +59,7 @@ export async function linkedTokens(characterId?: string): Promise<Item[]> {
   return characterId ? items.filter((i) => readLink(i.metadata)?.characterId === characterId) : items;
 }
 
-export interface VitalsUpdate {
-  hp?: number;
-  maxHp?: number;
-  tempHp?: number;
-  ac?: number;
-}
+export type VitalsUpdate = Omit<TokenVitals, "updatedAt">;
 
 /**
  * Write HP/AC onto tokens: our own metadata (read by sheets opened from the
@@ -77,16 +73,7 @@ export async function writeVitalsToTokens(items: Item[], vitals: VitalsUpdate, s
     (drafts) => {
       for (const item of drafts) {
         item.metadata[VITALS_KEY] = stored;
-        if (syncBubbles) {
-          const existing = item.metadata[BUBBLES_KEY];
-          const bubbles: Record<string, unknown> =
-            existing && typeof existing === "object" ? { ...(existing as Record<string, unknown>) } : {};
-          if (vitals.hp !== undefined) bubbles["health"] = vitals.hp;
-          if (vitals.maxHp !== undefined) bubbles["max health"] = vitals.maxHp;
-          if (vitals.tempHp !== undefined) bubbles["temporary health"] = vitals.tempHp;
-          if (vitals.ac !== undefined) bubbles["armor class"] = vitals.ac;
-          item.metadata[BUBBLES_KEY] = bubbles;
-        }
+        if (syncBubbles) writeBubbleStats(item.metadata, { hp: vitals.hp, maxHp: vitals.maxHp, tempHp: vitals.tempHp, ac: vitals.ac });
       }
     },
   );

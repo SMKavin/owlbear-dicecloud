@@ -225,7 +225,7 @@ function EntryView({
       );
     case "info":
       return (
-        <div className="entry entry-info">
+        <div className={`entry entry-info ${entry.why ? "why" : ""}`}>
           {entry.label ? <div className="entry-label">{entry.label}</div> : null}
           {entry.text ? <Markdown text={entry.text} className="small" /> : null}
         </div>
@@ -318,7 +318,7 @@ export function RollCardView({
   onEdit?: (index: number, total: number) => void;
 }) {
   if (card.kind === "chat") return <ChatCardView card={card} onClose={onClose} />;
-  const rolled = card.entries.filter((e) => e.kind !== "note" && e.kind !== "info");
+  const rolled = card.entries.filter((e) => e.kind !== "note" && (e.kind !== "info" || e.why));
   const entries = compact && rolled.length && card.kind !== "share" ? rolled : card.entries;
   return (
     <article className={`roll-card ${compact ? "compact" : ""} ${card.kind === "share" ? "share-card" : ""}`} style={{ borderColor: card.player.color }}>

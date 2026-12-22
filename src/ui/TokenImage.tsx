@@ -11,7 +11,8 @@ import { Spinner } from "./components";
 import { inOwlbear, whenReady } from "../obr/env";
 import { pluginId, readLink } from "../obr/ids";
 import { loadCharacters } from "../storage";
-import { findPartyCharacter, onPartyChange, PartyMember } from "../obr/party";
+import { findPartyCharacter, getPartyMembers, onPartyChange, PartyMember } from "../obr/party";
+import { loadArt } from "./CharacterArt";
 
 const VIEW = 240;
 const OUT = 512;
@@ -78,12 +79,17 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 /** The DiceCloud picture of the character a token is linked to, if we know it. */
 function useCharacterPicture(item: Item | undefined): { name?: string; url?: string } {
   const [members, setMembers] = useState<PartyMember[]>([]);
-  useEffect(() => (inOwlbear ? onPartyChange(setMembers) : undefined), []);
+  useEffect(() => {
+    if (!inOwlbear) return;
+    void getPartyMembers().then(setMembers);
+    return onPartyChange(setMembers);
+  }, []);
   const link = item ? readLink(item.metadata) : undefined;
   if (!link) return {};
-  const own = loadCharacters().find((c) => c.id === link.characterId);
+  // The picture the player chose, else DiceCloud's
+  const own = loadArt(link.characterId).portrait?.url || loadCharacters().find((c) => c.id === link.characterId)?.picture;
   const party = findPartyCharacter(members, link.characterId, link.ownerId)?.character;
-  return { name: link.name, url: own?.picture || party?.picture };
+  return { name: link.name, url: own || party?.picture };
 }
 
 export function TokenImageView({ itemId }: { itemId: string }) {
@@ -269,7 +275,7 @@ export function TokenImageView({ itemId }: { itemId: string }) {
             </label>
             {picture.url ? (
               <button type="button" disabled={!!busy} onClick={() => void openCharacterPicture()}>
-                Use {picture.name ?? "the character"}'s DiceCloud picture
+                Use {picture.name ?? "the character"}'s picture
               </button>
             ) : null}
             <button type="button" className="ghost" disabled={!!busy} onClick={() => void pickFromOwlbear()}>

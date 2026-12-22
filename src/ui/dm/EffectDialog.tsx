@@ -67,6 +67,11 @@ export function EffectDialog({
     setRemind(!!p.remind);
     if (p.self && source && !targets.length) setTargets([source]);
   };
+  const chooseSource = (id: string) => {
+    setSource(id);
+    // Shield, Dodge, Rage: on whoever does it
+    if (id && !targets.length && findPreset(picked)?.self) setTargets([id]);
+  };
 
   // A spell someone is concentrating on: start from its preset
   useEffect(() => {
@@ -88,7 +93,9 @@ export function EffectDialog({
   const toggleCondition = (c: string) => setConditions((list) => (list.includes(c) ? list.filter((x) => x !== c) : [...list, c]));
   const markersShown = markers.filter((m) => !markerNames || markerNames.some((n) => n.toLowerCase() === m.toLowerCase()));
 
-  const valid = name.trim() !== "" && (targets.length > 0 || !!source);
+  // An effect on nobody does nothing: it has to be on someone
+  const missing = !name.trim() ? "Choose an effect" : !targets.length ? "Choose who it's on" : undefined;
+  const valid = !missing;
   const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
@@ -115,6 +122,13 @@ export function EffectDialog({
   };
 
   const sourceRow = source ? byId.get(source) : undefined;
+  const targetName = targets[0] ? byId.get(targets[0])?.name : undefined;
+  // What the folded options are set to, when it's more than nothing
+  const extras = [
+    conditions.length ? `gives ${conditions.map((c) => conditionLabel(c)).join(", ")}` : "",
+    remind ? "reminds you to roll a save" : "",
+    secret ? "only you see it" : "",
+  ].filter(Boolean);
 
   return (
     <Dialog
@@ -127,7 +141,7 @@ export function EffectDialog({
             Cancel
           </button>
           <button type="button" className="primary" disabled={!valid || busy} onClick={() => void submit()}>
-            {busy ? "Adding…" : "Add effect"}
+            {busy ? "Adding…" : (missing ?? "Add effect")}
           </button>
         </>
       }
@@ -163,25 +177,8 @@ export function EffectDialog({
       </div>
 
       <div className="ed-grid">
-        <label className="ed-label" htmlFor="ed-source">
-          From
-        </label>
-        <div>
-          <select id="ed-source" value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="">Nobody in particular</option>
-            {combatants.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          {sourceRow?.concentration && concentration && sourceRow.concentration !== name.trim() ? (
-            <div className="hint small">{sourceRow.name} stops concentrating on {sourceRow.concentration}.</div>
-          ) : null}
-        </div>
-
         <span className="ed-label">On</span>
-        <div className="ed-targets">
+        <div className={`ed-targets ${name.trim() && !targets.length ? "wanted" : ""}`} role="group" aria-label="Who it's on">
           {combatants.map((c) => (
             <button key={c.id} type="button" className={`chip ${targets.includes(c.id) ? "on" : ""}`} aria-pressed={targets.includes(c.id)} onClick={() => toggleTarget(c.id)}>
               {c.name}
@@ -191,6 +188,24 @@ export function EffectDialog({
             <button type="button" className="link-btn small" onClick={() => setTargets([...new Set([...targets, ...selectedTargets])])}>
               + the selected tokens
             </button>
+          ) : null}
+          {!targets.length ? <span className="small warn-text">Click everyone it's on.</span> : null}
+        </div>
+
+        <label className="ed-label" htmlFor="ed-source">
+          From
+        </label>
+        <div>
+          <select id="ed-source" value={source} onChange={(e) => chooseSource(e.target.value)}>
+            <option value="">Nobody in particular</option>
+            {combatants.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          {sourceRow?.concentration && concentration && sourceRow.concentration !== name.trim() ? (
+            <div className="hint small">{sourceRow.name} stops concentrating on {sourceRow.concentration}.</div>
           ) : null}
         </div>
 
@@ -225,18 +240,37 @@ export function EffectDialog({
           <span className="muted small">rounds</span>
         </div>
 
+      </div>
+
+      <div className="ed-checks">
+        <label className="check-row" title={source ? undefined : "Choose who it's from first"}>
+          <input type="checkbox" checked={concentration && !!source} disabled={!source} onChange={(e) => setConcentration(e.target.checked)} /> Needs concentration{" "}
+          <span className="muted small">{sourceRow ? `(ends when ${sourceRow.name} stops concentrating)` : "(choose who it's from, and it ends with their concentration)"}</span>
+        </label>
+      </div>
+
+      {/* A ready-made effect fills these in; your own needs them more often */}
+      <details className="ed-more" open={!picked && !!name.trim() ? true : undefined}>
+        <summary>
+          More options <span className="muted small">{extras.join(" · ")}</span>
+        </summary>
+        <div className="ed-grid">
         <span className="ed-label">Counts</span>
         <div className="ed-count small">
-          on{" "}
-          <select value={countOn} onChange={(e) => setCountOn(e.target.value as "source" | "target")} aria-label="Whose turns count it down">
-            <option value="source">{sourceRow ? `${sourceRow.name}'s` : "the source's"} turns</option>
-            <option value="target">its target's turns</option>
-          </select>{" "}
-          at the{" "}
+          <span>at the</span>
           <select value={when} onChange={(e) => setWhen(e.target.value as TurnPoint)} aria-label="When in the turn">
             <option value="start">start</option>
             <option value="end">end</option>
           </select>
+          <span>of</span>
+          {sourceRow ? (
+            <select value={countOn} onChange={(e) => setCountOn(e.target.value as "source" | "target")} aria-label="Whose turns count it down">
+              <option value="source">{sourceRow.name}'s turns</option>
+              <option value="target">{targetName ? `${targetName}'s` : "its target's"} turns</option>
+            </select>
+          ) : (
+            <span>{targetName ? `${targetName}'s` : "its target's"} turns</span>
+          )}
         </div>
 
         <span className="ed-label">Conditions</span>
@@ -248,7 +282,7 @@ export function EffectDialog({
           ))}
         </div>
 
-        {markersShown.length ? (
+        {markersShown.length && !secret ? (
           <>
             <span className="ed-label">Marker</span>
             <div className="small">
@@ -259,20 +293,17 @@ export function EffectDialog({
 
         <span className="ed-label">Note</span>
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What it does (optional)" aria-label="Note" />
-      </div>
-
+        </div>
       <div className="ed-checks">
-        <label className="check-row" title={source ? undefined : "Choose who it's from first"}>
-          <input type="checkbox" checked={concentration} disabled={!source} onChange={(e) => setConcentration(e.target.checked)} /> Needs concentration{" "}
-          <span className="muted small">(ends when {sourceRow ? sourceRow.name : "they"} stop{sourceRow ? "s" : ""} concentrating)</span>
-        </label>
         <label className="check-row">
           <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> Remind me each time it counts down <span className="muted small">(a save to roll)</span>
         </label>
         <label className="check-row">
-          <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it
+          <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it{" "}
+          <span className="muted small">(nothing shows on the map, and players' sheets don't count it)</span>
         </label>
       </div>
+      </details>
     </Dialog>
   );
 }

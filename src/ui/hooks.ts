@@ -38,11 +38,11 @@ export function useVitalsSync(store: CharacterStore | undefined) {
   const last = useRef<string>("");
   useEffect(() => {
     if (!store?.editable || !store.sheet) return;
-    const v = store.vitals();
-    const key = JSON.stringify(v);
+    const vitals = store.vitals();
+    const key = JSON.stringify(vitals);
     if (key === last.current) return;
     last.current = key;
-    postFrameMessage({ type: "vitals", characterId: store.id, name: store.sheet.name, ...v });
+    postFrameMessage({ type: "vitals", characterId: store.id, name: store.sheet.name, ...vitals });
   }, [store, version]);
 }
 

@@ -21,3 +21,13 @@ export function tidyNumber(n: number | undefined, digits = 2): string {
   const rounded = Math.round(n * 10 ** digits) / 10 ** digits;
   return `${rounded}`;
 }
+
+/** "Goblin" → "Goblins", "Harpy" → "Harpies", "Wolf" → "Wolves": enough for creature names. */
+export function plural(name: string): string {
+  const n = name.trim();
+  if (/man$/i.test(n) && !/(?:hu|sha|cai|talis|ger|ro)man$/i.test(n)) return n.replace(/man$/i, (m) => (m[0] === "M" ? "Men" : "men"));
+  if (/(?:wolf|elf|dwarf|thief|calf|half)$/i.test(n)) return n.replace(/i?ef$|f$/i, (m) => (m.length > 1 ? "ieves" : "ves"));
+  if (/[^aeiou\s]y$/i.test(n)) return n.replace(/y$/i, "ies");
+  if (/(?:s|x|z|ch|sh)$/i.test(n)) return `${n}es`;
+  return `${n}s`;
+}

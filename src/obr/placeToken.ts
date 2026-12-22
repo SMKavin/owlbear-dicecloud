@@ -48,7 +48,7 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
   await active?.cancel();
   const previousTool = await OBR.tool.getActiveTool().catch(() => "rodeo.owlbear.tool/move");
   let done = false;
-  let lastMove = 0;
+  /** Where the pointer is, until the copy has been moved there. */
   let pending: { x: number; y: number } | undefined;
   let moving = false;
 
@@ -70,8 +70,9 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
     moving = true;
     try {
       while (pending && !done) {
-        const p = pending;
+        const at = pending;
         pending = undefined;
+        const p = await snap(req, at);
         await OBR.scene.local.updateItems([PREVIEW], (drafts) => {
           for (const d of drafts) {
             d.position = p;
@@ -98,16 +99,8 @@ export async function startPlacing(req: PlaceRequest): Promise<void> {
     preventDrag: { dragging: true },
     onToolMove(_ctx, event) {
       if (done) return;
-      const now = performance.now();
       pending = event.pointerPosition;
-      if (now - lastMove < 30) return;
-      lastMove = now;
-      void snap(req, event.pointerPosition)
-        .then((p) => {
-          pending = p;
-          return movePreview();
-        })
-        .catch(() => undefined);
+      void movePreview();
     },
     async onToolClick(_ctx, event) {
       if (done) return false;

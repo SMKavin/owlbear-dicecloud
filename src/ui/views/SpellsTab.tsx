@@ -8,7 +8,8 @@ import type { SpellCastOptions } from "../../engine/executor";
 import { type ClickKeys, useApp } from "../context";
 import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
-import { actionPreview, resourceInfo, UsesPips } from "./ActionsTab";
+import { actionPreview, attackOwn, resourceInfo, UsesPips } from "./ActionsTab";
+import { RollHints } from "../OnCharacter";
 import { ShareButton } from "../ShareButton";
 import { AddButton, RemoveButton } from "../AddDialog";
 import { activeEffectsOf } from "../../engine/effects";
@@ -191,6 +192,7 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
             </span>
           </div>
           <div className="action-controls">
+            {attack !== undefined ? <RollHints kind="attack" own={attackOwn(spell)} /> : null}
             <UsesPips store={store} prop={spell} />
             <button type="button" className={`use-btn ${attack !== undefined && Number.isFinite(attack) ? "attack" : ""}`} onClick={onCast} title="Cast (shift: advantage, ctrl: disadvantage)">
               {attack !== undefined && Number.isFinite(attack) ? signed(attack) : "Cast"}

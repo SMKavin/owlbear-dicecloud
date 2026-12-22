@@ -16,7 +16,7 @@ import type { DmSettings } from "../../dm/tokens";
 function DmToolsSettings() {
   const [dm, saveDm] = useDmSettings();
   const set = (patch: Partial<DmSettings>) => saveDm({ ...dm, ...patch });
-  const check = (key: "placeHidden" | "groupInitiative" | "concentrationMarkers" | "revealLocation", label: string, hint?: string) => (
+  const check = (key: "placeHidden" | "groupInitiative" | "concentrationMarkers" | "revealLocation" | "followTracker", label: string, hint?: string) => (
     <label className="setting-row">
       <input type="checkbox" checked={!!dm[key]} onChange={(e) => set({ [key]: e.target.checked })} />
       <span>
@@ -46,6 +46,7 @@ function DmToolsSettings() {
       </label>
       {check("placeHidden", "Put new monsters on the map hidden", "Only you see them until you reveal them.")}
       {check("groupInitiative", "Monsters of one kind share an initiative roll")}
+      {check("followTracker", "Owlbear's “Add to Initiative” adds to this turn order too", "For the menu entry of Owlbear's own Initiative Tracker, if that extension is in the room. This turn order's own entry is “Add to turn order”.")}
       {check("concentrationMarkers", "Show Condition Markers' “Concentrating” marker on whoever concentrates", "Needs the Condition Markers extension.")}
       {check("revealLocation", "Revealing an encounter also shares its Map Location Key with players", "Players then see the key's player notes. Needs the Map Location Keys extension.")}
     </Section>
@@ -220,6 +221,11 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
           "use3dDice",
           "Roll 3D dice with Dice+",
           dicePlus === undefined ? "Checking for Dice+…" : dicePlus ? "Dice+ is running in this room." : "Dice+ isn't running in this room, so rolls use the built-in roller.",
+        )}
+        {toggle(
+          "fightEffects",
+          "Count the fight's effects in my sheet's rolls, AC and speed",
+          "Bless adds its d4, Poisoned gives disadvantage, Haste adds 2 to AC. The sheet shows each one, and you can switch any of them off there.",
         )}
         {toggle("notifyRolls", "Show a notification for every roll at the table")}
       </Section>

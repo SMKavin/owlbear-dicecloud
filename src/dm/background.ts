@@ -4,7 +4,10 @@
  * things in step while the DM plays:
  *  - Owlbear's own copies of a monster token become monsters of their own;
  *  - monsters made by older versions move onto their tokens;
- *  - players' initiative rolls join the turn order;
+ *  - players' initiative rolls join the turn order, and so do tokens added
+ *    to Owlbear's own Initiative Tracker;
+ *  - tokens say whether they're in the turn order, and show their AC with
+ *    what's on them;
  *  - effects end when concentration does;
  *  - Condition Markers' "Concentrating" marker follows concentration;
  *  - monster HP and AC are drawn when Stat Bubbles isn't installed.
@@ -12,16 +15,19 @@
  */
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { PlayerInfo, notify } from "../obr/env";
-import { LINK_KEY, extensionPath, pluginId, readLink, readVitals } from "../obr/ids";
+import { INITIATIVE_KEY, IN_FIGHT_KEY, LINK_KEY, extensionPath, pluginId, readLink, readVitals } from "../obr/ids";
 import { MONSTER_KEY, readInstance } from "./instances";
 import { deleteInstance } from "./instanceStore";
 import { duplicateToken, loadDmSettings, migrateLegacy, separateCopies } from "./tokens";
-import { addTokens, loadCombat, reconcileConcentration, takeInitiativeRolls } from "./fightStore";
+import { addTokens, followTokens, loadCombat, reconcileConcentration, removeTokens, takeInitiativeRolls } from "./fightStore";
 import { startMapStats } from "./mapStats";
 import { publishGmKey } from "../obr/sealed";
-import { setConcentratingMarker } from "./conditions";
+import { conditionsByToken, setConcentratingMarker } from "./conditions";
+import { updateMarks } from "./tokenMarks";
 import { characterConcentration } from "./combat";
 import { openPanel } from "../ui/panels";
+import { showPage } from "../ui/showPage";
+import { writeJSON } from "../storage";
 
 export async function setupMonsterMenus() {
   const isMonster = { key: ["metadata", MONSTER_KEY], value: undefined, operator: "!=" as const };
@@ -92,21 +98,41 @@ export async function setupMonsterMenus() {
   });
 }
 
-/** The GM's "Add to turn order" and "Encounter…" on tokens. */
+/** Put tokens in the turn order, and show it. */
+async function addAndShow(tokenIds: string[]) {
+  const r = await addTokens(tokenIds, { roll: true });
+  if (!r) return;
+  if (r.added.length) writeJSON("fight.added", { ids: r.added.map((c) => c.id), at: Date.now() });
+  else void notify("Already in the turn order");
+  await showPage("fight");
+}
+
+/** The GM's "Add to turn order" (or "Remove from turn order") and "Encounter…" on tokens. */
 export async function setupCombatMenu() {
-  const token = { every: [{ key: "layer", value: "CHARACTER", coordinator: "||" as const }, { key: "layer", value: "MOUNT" }] };
+  const fighter = [{ key: "layer", value: "CHARACTER", coordinator: "||" as const }, { key: "layer", value: "MOUNT" }];
   await OBR.contextMenu.create({
     id: pluginId("menu/combat-add"),
-    icons: [{ icon: extensionPath("icons/initiative.svg"), label: "Add to turn order", filter: { roles: ["GM"], ...token } }],
+    icons: [
+      // The first that fits shows: "Remove" only when all the tokens are in it
+      {
+        icon: extensionPath("icons/initiative.svg"),
+        label: "Add to turn order",
+        filter: { roles: ["GM"], every: fighter, some: [{ key: ["metadata", IN_FIGHT_KEY], value: undefined }] },
+      },
+      { icon: extensionPath("icons/initiative-off.svg"), label: "Remove from turn order", filter: { roles: ["GM"], every: fighter } },
+    ],
     async onClick(context) {
+      const ids = context.items.map((i) => i.id);
       try {
-        const r = await addTokens(
-          context.items.map((i) => i.id),
-          { roll: true },
-        );
-        if (!r) return;
-        const names = r.added.map((c) => c.name).join(", ");
-        void notify(r.added.length ? `In the turn order: ${names}${r.already ? ` (${r.already} already in it)` : ""}` : "Already in the turn order");
+        if (context.items.some((i) => i.metadata[IN_FIGHT_KEY] === undefined)) {
+          await addAndShow(ids);
+          return;
+        }
+        const r = await removeTokens(ids);
+        const names = r?.result.removed ?? [];
+        if (names.length) void notify(`${names.join(", ")} left the turn order`);
+        // Marked, but not in it (the fight ended in another browser): the marks are put right
+        else void notify("Not in the turn order any more");
       } catch (err) {
         void notify((err as Error)?.message || String(err), "ERROR");
       }
@@ -159,6 +185,45 @@ function startWatchers(): () => void {
     return out;
   };
 
+  /**
+   * Owlbear's own Initiative Tracker (another extension) has "Add to
+   * Initiative" on tokens too. Using it adds the token here as well, and
+   * its "Remove from Initiative" takes out what it added.
+   */
+  let tracked: Set<string> | undefined;
+  const fromTracker = new Set<string>();
+  const followTracker = async (items: Item[]) => {
+    const now = new Set(items.filter((i) => i.metadata[INITIATIVE_KEY] !== undefined).map((i) => i.id));
+    const before = tracked;
+    tracked = now;
+    // What was there when the scene opened stays as it is
+    if (!before || !(await loadDmSettings()).followTracker) return;
+    const added = items.filter((i) => now.has(i.id) && !before.has(i.id) && i.metadata[IN_FIGHT_KEY] === undefined && (i.layer === "CHARACTER" || i.layer === "MOUNT"));
+    if (added.length) {
+      const me = await OBR.player.getId();
+      const r = await addTokens(added.map((i) => i.id), { roll: true });
+      for (const c of r?.added ?? []) if (c.tokenId) fromTracker.add(c.tokenId);
+      if (r?.added.length && added.some((i) => i.lastModifiedUserId === me)) {
+        writeJSON("fight.added", { ids: r.added.map((c) => c.id), at: Date.now() });
+        await showPage("fight");
+      }
+    }
+    const gone = items.filter((i) => before.has(i.id) && !now.has(i.id) && fromTracker.has(i.id)).map((i) => i.id);
+    for (const id of gone) fromTracker.delete(id);
+    if (gone.length) await removeTokens(gone);
+  };
+
+  /** Tokens' marks: who's in the fight, and AC with what's on them (see tokenMarks.ts). */
+  const refreshMarks = async () => {
+    const [items, state] = await Promise.all([OBR.scene.items.getItems(), loadCombat()]);
+    const conditions = conditionsByToken(items);
+    await updateMarks(
+      items.filter((i) => i.layer === "CHARACTER" || i.layer === "MOUNT" || i.metadata[IN_FIGHT_KEY] !== undefined),
+      state,
+      (id) => conditions.get(id) ?? [],
+    );
+  };
+
   const run = async () => {
     const items = latest;
     latest = undefined;
@@ -169,7 +234,10 @@ function startWatchers(): () => void {
       const moved = await migrateLegacy(items);
       if (moved) void notify(`${moved} monster${moved === 1 ? "" : "s"} from an older version now keep${moved === 1 ? "s" : ""} their HP on the token`);
       await takeInitiativeRolls(items);
+      await followTracker(items);
+      await followTokens(items);
       await reconcileConcentration();
+      await refreshMarks();
       // Condition Markers' "Concentrating" marker, when concentration starts or stops
       const now = await concentrationOf(items);
       if (concPrimed && (await loadDmSettings()).concentrationMarkers) {
@@ -196,6 +264,8 @@ function startWatchers(): () => void {
     stopItems = undefined;
     lastConc.clear();
     concPrimed = false;
+    tracked = undefined;
+    fromTracker.clear();
     if (!ready) return;
     stopItems = OBR.scene.items.onChange(schedule);
     schedule(await OBR.scene.items.getItems());

@@ -226,27 +226,25 @@ function concentrationOf(characterId: string): { conc?: string; concAt?: number 
   return c?.name ? { conc: c.name, concAt: c.since } : {};
 }
 
-async function handleVitals(characterId: string, vitals: { hp?: number; maxHp?: number; tempHp?: number; ac?: number }) {
+const VITAL_KEYS = ["hp", "maxHp", "tempHp", "ac", "conc", "concAt", "init", "initAdv", "dex", "has"] as const;
+
+function sameVitals(a: Partial<TokenVitals>, b: Partial<TokenVitals>): boolean {
+  return VITAL_KEYS.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
+}
+
+async function handleVitals(characterId: string, vitals: Vitals) {
   vitalsCache.set(characterId, vitals);
   schedulePartyPublish();
   const settings = loadSettings();
   const tokens = (await linkedTokens(characterId)).filter(ownsLink);
   if (!tokens.length) return;
-  const full = { ...vitals, ...concentrationOf(characterId) };
+  const full: Omit<TokenVitals, "updatedAt"> = JSON.parse(JSON.stringify({ ...vitals, ...concentrationOf(characterId) }));
   const changed = tokens.filter((t) => {
     const b = readBubbles(t);
-    const meta = t.metadata[VITALS_KEY] as TokenVitals | undefined;
-    return (
-      b.hp !== vitals.hp ||
-      b.tempHp !== vitals.tempHp ||
-      b.maxHp !== vitals.maxHp ||
-      meta?.hp !== vitals.hp ||
-      meta?.ac !== vitals.ac ||
-      meta?.tempHp !== vitals.tempHp ||
-      meta?.maxHp !== vitals.maxHp ||
-      meta?.conc !== full.conc ||
-      meta?.concAt !== full.concAt
-    );
+    const differs = (k: "hp" | "maxHp" | "tempHp") => vitals[k] !== undefined && b[k] !== vitals[k];
+    if (settings.syncBubbles && (differs("hp") || differs("maxHp") || differs("tempHp"))) return true;
+    const { updatedAt: _at, ...meta } = (t.metadata[VITALS_KEY] as TokenVitals | undefined) ?? { updatedAt: 0 };
+    return !sameVitals(meta, full);
   });
   for (const t of tokens) lastSeen.set(t.id, { hp: vitals.hp, tempHp: vitals.tempHp });
   if (!changed.length) return;
@@ -444,8 +442,8 @@ function abandonRoll(ticket: RollTicket) {
 
 function onMessage(message: FrameMessage) {
   if (message.type === "vitals") {
-    const { hp, maxHp, tempHp, ac } = message;
-    void handleVitals(message.characterId, { hp, maxHp, tempHp, ac });
+    const { type: _type, characterId, name: _name, ...vitals } = message;
+    void handleVitals(characterId, vitals);
   }
   if (message.type === "initiative") void handleInitiative(message.characterId, message.total);
   if (message.type === "place-token") {

@@ -11,11 +11,12 @@
  */
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, inOwlbear, whenReady } from "../obr/env";
-import { FIGHT_CHANNEL, FIGHT_KEY, INIT_ROLL_KEY, pluginId, readLink, readVitals } from "../obr/ids";
+import { FIGHT_CHANNEL, FIGHT_KEY, INIT_ROLL_KEY, IN_FIGHT_KEY, pluginId, readLink, readVitals } from "../obr/ids";
 import { publishCard } from "../obr/rollLog";
 import { RandomDice } from "../engine/dice";
 import { d20Result } from "../engine/executor";
-import { jsonBytes, newCardId, type RollCard, type RollEntry } from "../engine/rollCard";
+import { type D20Mods, combineAdvantage, d20Mods, describeMods, noMods, withoutThose } from "../engine/situation";
+import { jsonBytes, newCardId, type Advantage, type RollCard, type RollEntry } from "../engine/rollCard";
 import {
   Combatant,
   CombatState,
@@ -25,12 +26,15 @@ import {
   addCombatants,
   addEffect,
   characterConcentration,
+  combatantForToken,
   concentrationEffects,
   emptyCombat,
   endEffects,
   findCombatant,
+  giveTurn,
   isCombat,
   moveCombatant,
+  namesOn,
   nextTurn,
   placeCombatant,
   previousTurn,
@@ -48,6 +52,7 @@ import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
 import { conditionsByToken, markersByToken, setTokenCondition, setTokenConditions } from "./conditions";
 import { appendFightLog } from "./fightLog";
 import { updateInstance } from "./instanceStore";
+import { updateMarks } from "./tokenMarks";
 
 export { readCombat };
 
@@ -213,8 +218,10 @@ export class Ctx {
     const inst = this.instance(c);
     return !!inst && inst.hp <= 0;
   };
-  /** Write what changed on tokens: monsters and conditions. */
-  async apply() {
+  /** Write what changed on tokens: monsters, conditions, and who's in the fight now (none: it's over). */
+  async apply(state: CombatState | undefined) {
+    const fighters = this.items.filter((i) => i.layer === "CHARACTER" || i.layer === "MOUNT" || i.metadata[IN_FIGHT_KEY] !== undefined);
+    await updateMarks(fighters, state, (id) => this.conds.get(id) ?? []).catch((err) => console.warn("Couldn't mark the tokens in the fight", err));
     if (this.dirty.size) {
       const ids = [...this.dirty];
       const byId = new Map(ids.map((id) => [id, this.instances.get(id)!]));
@@ -256,15 +263,25 @@ export function applyConditions(state: CombatState, changes: ConditionChange[], 
 }
 
 /** Effects ended: their conditions go, and a spell that ran out ends its concentration. */
-function finishEffects(state: CombatState, ended: Effect[], changes: ConditionChange[], ctx: Ctx, why: string) {
+function finishEffects(state: CombatState, ended: Effect[], changes: ConditionChange[], ctx: Ctx, why: string, keepConcentration = false) {
   applyConditions(state, changes, ctx);
   for (const e of ended) {
     ctx.log.push(`${e.name} ended${why ? ` (${why})` : ""}.`);
     removeEffectMarkers(state, e, ctx);
+    if (keepConcentration) continue;
     const source = findCombatant(state, e.source);
     if (e.concentration && source && ctx.concentration(source) === e.name && !concentrationEffects(state, source.id).length) {
       ctx.setConcentration(source, undefined);
     }
+  }
+}
+
+/** Condition Markers pictures of an effect, on those it's on. Not for a secret one: players would see them. */
+function addEffectMarkers(state: CombatState, e: Effect, ctx: Ctx) {
+  if (!e.markers?.length || e.secret) return;
+  for (const t of e.targets) {
+    const c = findCombatant(state, t);
+    if (c) ctx.changeConditions(c, e.markers.map((m) => m.toLowerCase()).filter((m) => !ctx.conditions(c).includes(m)), [], true);
   }
 }
 
@@ -308,6 +325,7 @@ export async function changeCombat<T>(
     }
     const ctx = new Ctx();
     await ctx.load();
+    rememberRolls(state, ctx.items);
     const result = await fn(state, ctx);
     state.rev += 1;
     state.updatedAt = Date.now();
@@ -322,7 +340,7 @@ export async function changeCombat<T>(
         await writeFight(state);
       }
     }
-    await ctx.apply();
+    await ctx.apply(state);
     for (const card of ctx.cards) await postCard(card);
     if (ctx.log.length) await appendFightLog(state.id, state.round, ctx.log).catch(() => undefined);
     return { state, result, notices: ctx.notices };
@@ -342,6 +360,30 @@ async function postCard(card: RollCard) {
 // Who's in the fight
 // ---------------------------------------------------------------------------
 
+/**
+ * Which of the initiative rolls on tokens this fight has looked at: all
+ * there were when it began. (A fight from an older version goes by time.)
+ */
+function rememberRolls(state: CombatState, items: Item[]) {
+  if (state.rolls) return;
+  const fresh = state.rev === 0 && !state.combatants.length;
+  const rolls: Record<string, number> = {};
+  for (const item of items) {
+    const roll = readInitRoll(item.metadata);
+    if (!roll) continue;
+    const c = combatantForToken(state, item.id);
+    if (fresh || roll.t <= (c ? (c.initAt ?? 0) : state.createdAt)) rolls[item.id] = roll.t;
+  }
+  state.rolls = rolls;
+}
+
+/** A roll on a token that this fight hasn't looked at yet. */
+function isNewRoll(state: CombatState, tokenId: string, roll: { t: number }): boolean {
+  if (state.rolls) return state.rolls[tokenId] !== roll.t;
+  const c = combatantForToken(state, tokenId);
+  return roll.t > (c ? (c.initAt ?? 0) : state.createdAt);
+}
+
 /** A combatant for a token: a monster, a linked character, or anyone else. */
 export async function combatantFor(item: Item, now = Date.now()): Promise<Combatant> {
   const base = { id: newId("c"), tokenId: item.id, initBonus: 0, order: 0, conditions: [] as string[] };
@@ -354,7 +396,8 @@ export async function combatantFor(item: Item, now = Date.now()): Promise<Combat
   if (link) {
     const roll = readInitRoll(item.metadata);
     const fresh = roll && now - roll.t < FRESH_ROLL_MS ? roll : undefined;
-    return { ...base, kind: "character", name: link.name || item.name || "Character", characterId: link.characterId, initiative: fresh?.v, initAt: fresh?.t };
+    const initBonus = Number(readVitals(item.metadata)?.init) || 0;
+    return { ...base, kind: "character", name: link.name || item.name || "Character", characterId: link.characterId, initBonus, initiative: fresh?.v, initAt: fresh?.t };
   }
   return { ...base, kind: "other", name: item.name || "Token" };
 }
@@ -374,6 +417,7 @@ export async function addTokens(tokenIds: string[], opts: { roll?: boolean } = {
         const roll = added.filter((c) => c.kind !== "character" && c.initiative === undefined);
         if (roll.length) await rollFor(state, ctx, roll, settings.groupInitiative, settings.rollVisibility);
       }
+      giveTurn(state, ctx.out);
       return { added, already: list.length - added.length };
     },
     { create: true },
@@ -399,20 +443,51 @@ export async function addNamed(name: string, initiative?: number, hidden = false
     (state, ctx) => {
       const [c] = addCombatants(state, [{ id: newId("c"), kind: "other", name: name.trim() || "Lair", initiative, initAt: Date.now(), initBonus: 0, order: 0, conditions: [], hidden }]);
       ctx.log.push(`Added ${c.name}.`);
+      giveTurn(state, ctx.out);
       return c;
     },
     { create: true },
   );
 }
 
+/** Take someone out of the fight. `before` is the fight as it was, to undo with. */
 export async function removeFromCombat(id: string) {
-  return changeCombat((state, ctx) => {
-    const c = findCombatant(state, id);
-    if (!c) return;
-    const { ended, conditions } = removeCombatant(state, id);
-    finishEffects(state, ended, conditions, ctx, `${c.name} left the fight`);
-    ctx.log.push(`${c.name} left the fight.`);
-  });
+  return removeAll((state) => (findCombatant(state, id) ? [id] : []));
+}
+
+/** Take out every monster that's down. */
+export async function removeDown() {
+  return removeAll((state, ctx) => state.combatants.filter((c) => ctx.out(c)).map((c) => c.id));
+}
+
+/** Take these tokens out of the fight. */
+export async function removeTokens(tokenIds: string[]) {
+  return removeAll((state) => state.combatants.filter((c) => c.tokenId && tokenIds.includes(c.tokenId)).map((c) => c.id));
+}
+
+async function removeAll(pick: (state: CombatState, ctx: Ctx) => string[]) {
+  return changeCombat(
+    (state, ctx) => {
+      const before = structuredClone(state);
+      const removed: string[] = [];
+      let turn: TurnEvents | undefined;
+      for (const id of pick(state, ctx)) {
+        const c = findCombatant(state, id);
+        if (!c) continue;
+        const had = state.effects.filter((e) => e.targets.includes(id));
+        const { ended, conditions, events } = removeCombatant(state, id, ctx.out);
+        // Still listed here, so what the fight put on them comes off
+        const listed = { ...state, combatants: [...state.combatants, c] };
+        finishEffects(listed, ended, conditions, ctx, `${c.name} left the fight`, true);
+        for (const e of had) ctx.changeConditions(c, [], (e.markers ?? []).map((m) => m.toLowerCase()), true);
+        ctx.log.push(`${c.name} left the fight.`);
+        removed.push(c.name);
+        if (events) turn = events;
+      }
+      return { before, removed, turn };
+    },
+    { after: async (state, ctx, r) => (r.turn ? onTurn(state, r.turn, ctx) : undefined) },
+  );
 }
 
 export async function setCombatantInitiative(id: string, value: number | undefined) {
@@ -468,9 +543,17 @@ export async function renameCombatant(id: string, name: string) {
 // Initiative rolls
 // ---------------------------------------------------------------------------
 
-export function rollD20(bonus: number, dice = new RandomDice()): { total: number; breakdown: string } {
-  const r = d20Result(dice.roll(1, 20), 0, bonus);
-  return { total: r.total, breakdown: r.breakdown };
+/** A d20 with what the fight does to it, and a line that says what. */
+function rollWith(mods: D20Mods, own: Advantage, bonus: number, dice = new RandomDice()) {
+  const advantage = combineAdvantage(own, mods);
+  const r = d20Result(
+    dice.roll(advantage === 0 ? 1 : 2, 20),
+    advantage,
+    bonus,
+    mods.dice.map((d) => ({ ...d, value: dice.roll(1, d.size)[0] })),
+    mods.bonus.map((b) => b.value),
+  );
+  return { total: r.total, breakdown: r.breakdown, natural: r.natural, advantage, note: describeMods(mods, own, advantage) };
 }
 
 async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: boolean, share: Parameters<typeof cardSharing>[0]): Promise<number> {
@@ -480,10 +563,14 @@ async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: bo
     const groupKey = group && c.kind === "monster" && c.monsterId ? c.monsterId : undefined;
     let r = groupKey ? groups.get(groupKey) : undefined;
     if (!r) {
-      r = rollD20(c.initBonus);
+      // Poisoned, say: disadvantage (a group's one roll is for them all)
+      const mods = groupKey ? noMods() : d20Mods(namesOn(state, c.id, ctx.conditions(c), share === "self"), { kind: "check", ability: "dexterity" });
+      const { note, ...rolled } = rollWith(mods, 0, c.initBonus);
+      r = rolled;
       if (groupKey) groups.set(groupKey, r);
       const name = ctx.instance(c)?.name ?? c.name;
       entries.push({ kind: "check", label: groupKey ? `${name.replace(/\s+\d+$/, "")} (all)` : name, breakdown: r.breakdown, total: r.total });
+      if (note) entries.push({ kind: "info", text: `${name}: ${note}`, why: true });
     }
     setInitiative(state, c.id, r.total);
   }
@@ -503,16 +590,47 @@ async function rollFor(state: CombatState, ctx: Ctx, who: Combatant[], group: bo
   return who.length;
 }
 
+/** Roll for a character, with the bonus its sheet put on its token. Everyone sees it, like the player's own roll. */
+async function rollForCharacter(state: CombatState, ctx: Ctx, c: Combatant): Promise<void> {
+  const token = ctx.token(c);
+  const vitals = token ? readVitals(token.metadata) : undefined;
+  const on = namesOn(state, c.id, ctx.conditions(c), false);
+  const mods = d20Mods(withoutThose(on, vitals?.has ?? []), { kind: "check", ability: "dexterity" });
+  if (vitals?.init !== undefined) c.initBonus = Number(vitals.init) || 0;
+  const { note, advantage, ...r } = rollWith(mods, vitals?.initAdv ? (vitals.initAdv > 0 ? 1 : -1) : 0, c.initBonus);
+  setInitiative(state, c.id, r.total);
+  ctx.log.push(`Rolled initiative for ${c.name}: ${r.total}.`);
+  const player = await getPlayer();
+  ctx.cards.push({
+    v: 1,
+    id: newCardId(),
+    time: Date.now(),
+    title: "Initiative",
+    subtitle: "Rolled by the GM",
+    character: { id: c.characterId, name: c.name },
+    player: { id: player.id, name: player.name, color: player.color },
+    visibility: "public",
+    entries: [
+      { kind: "check", label: advantage === 1 ? "Advantage" : advantage === -1 ? "Disadvantage" : undefined, breakdown: r.breakdown, total: r.total, natural: r.natural, advantage },
+      ...(note ? [{ kind: "info" as const, text: note, why: true }] : []),
+    ],
+  });
+}
+
 /**
  * Roll initiative for monsters (and other tokens) that don't have it yet, or
- * for the given combatants. With group initiative, each kind of monster
- * rolls once. One card for all of them.
+ * for the given combatants, characters included. With group initiative, each
+ * kind of monster rolls once. One card for all of them, and one for each
+ * character.
  */
 export async function rollInitiative(opts: { ids?: string[]; reroll?: boolean } = {}) {
   const settings = await loadDmSettings();
   return changeCombat(async (state, ctx) => {
     const who = state.combatants.filter((c) => (opts.ids ? opts.ids.includes(c.id) : c.kind !== "character" && (opts.reroll || c.initiative === undefined)));
-    return rollFor(state, ctx, who, settings.groupInitiative, settings.rollVisibility);
+    for (const c of who.filter((x) => x.kind === "character")) await rollForCharacter(state, ctx, c);
+    const rest = who.filter((x) => x.kind !== "character");
+    if (rest.length) await rollFor(state, ctx, rest, settings.groupInitiative, settings.rollVisibility);
+    return who.length;
   });
 }
 
@@ -585,41 +703,67 @@ export async function backTurn() {
   });
 }
 
-/** End the fight: effects end with it. Returns the state, for undo. */
+/**
+ * End the fight: its effects end with it, and the conditions and pictures
+ * they gave. What anyone is concentrating on stays (Hex lasts an hour,
+ * fight or no fight). Initiative rolls are used up: the next fight needs
+ * new ones. Returns the state, for undo.
+ */
 export async function endCombat(): Promise<CombatState | undefined> {
   return withLock(async () => {
     if (!(await sceneReady())) return undefined;
     const state = readCombat(await OBR.scene.getMetadata());
+    const ctx = new Ctx();
+    await ctx.load();
     if (!state) {
       await writeFight(undefined);
+      await ctx.apply(undefined);
       return undefined;
     }
     const before = structuredClone(state);
-    const ctx = new Ctx();
-    await ctx.load();
     const ended = [...state.effects];
-    finishEffects(state, ended, endEffects(state, ended), ctx, "the fight ended");
+    finishEffects(state, ended, endEffects(state, ended), ctx, "the fight ended", true);
     await writeFight(undefined, { id: state.id, rev: state.rev + 1 });
     notifyDm("combat");
-    await ctx.apply();
+    await ctx.apply(undefined);
+    await forgetRolls(ctx.items, state).catch((err) => console.warn("Couldn't clear the initiative rolls", err));
     await appendFightLog(state.id, state.round, [...ctx.log, "The fight ended."]).catch(() => undefined);
     return before;
   });
 }
 
-/** Undo ending a fight. Conditions that effects gave come back with them. */
+/** Take the rolls this fight used off the tokens. */
+async function forgetRolls(items: Item[], state: CombatState) {
+  const used = items.filter((i) => i.metadata[INIT_ROLL_KEY] !== undefined && (combatantForToken(state, i.id) || state.rolls?.[i.id] !== undefined));
+  if (!used.length) return;
+  await OBR.scene.items.updateItems(
+    used.map((i) => i.id),
+    (drafts) => {
+      for (const d of drafts) delete d.metadata[INIT_ROLL_KEY];
+    },
+  );
+}
+
+/** Put the fight back as it was (undoing its end, or someone's removal), with what its effects gave. */
 export async function restoreCombat(state: CombatState) {
   return withLock(async () => {
     if (!(await sceneReady())) return;
+    const now = readCombat(await OBR.scene.getMetadata());
     const ctx = new Ctx();
     await ctx.load();
-    for (const e of state.effects) applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add })), ctx);
-    // Past the revision it ended at (see endCombat), so it counts as newer
-    state.rev += 2;
+    state = structuredClone(state);
+    for (const e of state.effects) {
+      applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add: add.filter((x) => !ctx.has(t, x, state)) })), ctx);
+      addEffectMarkers(state, e, ctx);
+    }
+    // Rolls made since then still count as looked at
+    state.rolls = { ...(state.rolls ?? {}), ...(now?.rolls ?? {}) };
+    // Past the revision it ended at, or was changed to since, so it counts as newer
+    state.rev = Math.max(state.rev, now?.id === state.id ? now.rev : 0) + 2;
     state.updatedAt = Date.now();
     await writeFight(state);
     notifyDm("combat");
-    await ctx.apply();
+    await ctx.apply(state);
   });
 }
 
@@ -635,13 +779,7 @@ export async function startEffect(effect: NewEffect) {
     const { ended, conditions } = addEffect(state, full, (c) => ctx.concentration(c), (id, cond) => ctx.has(id, cond, state));
     finishEffects(state, ended, conditions.filter((c) => c.remove), ctx, "concentration moved on");
     applyConditions(state, conditions.filter((c) => c.add), ctx);
-    // Pictures from Condition Markers ("Blessed") on the targets
-    if (full.markers?.length) {
-      for (const t of full.targets) {
-        const c = findCombatant(state, t);
-        if (c) ctx.changeConditions(c, full.markers.map((m) => m.toLowerCase()).filter((m) => !ctx.conditions(c).includes(m)), [], true);
-      }
-    }
+    addEffectMarkers(state, full, ctx);
     const source = findCombatant(state, full.source);
     if (full.concentration && source && ctx.concentration(source) !== full.name) ctx.setConcentration(source, full.name);
     const names = full.targets.map((t) => findCombatant(state, t)?.name).filter(Boolean);
@@ -684,15 +822,15 @@ export async function setEffectTargets(id: string, targets: string[]) {
       }
       if (e.applied) delete e.applied[t];
     }
-    for (const t of added) {
+    for (const t of e.secret ? [] : added) {
       const c = findCombatant(state, t);
       if (!c) continue;
       const add = e.conditions.filter((cond) => !ctx.conditions(c).includes(cond));
       if (add.length) e.applied = { ...(e.applied ?? {}), [t]: add };
       ctx.changeConditions(c, add, []);
-      ctx.changeConditions(c, (e.markers ?? []).map((m) => m.toLowerCase()), [], true);
     }
     e.targets = targets;
+    addEffectMarkers(state, e, ctx);
     if (e.on && !targets.includes(e.on) && e.on !== e.source) e.on = targets[0];
   });
 }
@@ -885,6 +1023,8 @@ export function tokenHp(item: Item): { hp?: number; maxHp?: number; tempHp?: num
 /**
  * A player rolled initiative on their sheet: their token says so. Their
  * character takes the roll, and joins a fight that hasn't got them yet.
+ * Each roll counts once, so someone the DM takes out stays out until they
+ * roll again. A character with several tokens here joins with one.
  */
 export async function takeInitiativeRolls(items: Item[]) {
   const rolls = items
@@ -892,24 +1032,50 @@ export async function takeInitiativeRolls(items: Item[]) {
     .filter((x): x is { item: Item; roll: { v: number; t: number }; link: NonNullable<ReturnType<typeof readLink>> } => !!x.roll && !!x.link);
   if (!rolls.length) return;
   const state = await loadCombat();
-  if (!state) return;
-  const changed = rolls.some(({ item, roll }) => {
-    const c = state.combatants.find((x) => x.tokenId === item.id);
-    return c ? roll.t > (c.initAt ?? 0) : roll.t > state.createdAt;
-  });
-  if (!changed) return;
+  if (!state || !rolls.some(({ item, roll }) => isNewRoll(state, item.id, roll))) return;
   await changeCombat(async (s, ctx) => {
-    for (const { item, roll } of rolls) {
-      let c = s.combatants.find((x) => x.tokenId === item.id);
+    for (const { item, roll, link } of rolls) {
+      if (!isNewRoll(s, item.id, roll)) continue;
+      s.rolls = { ...(s.rolls ?? {}), [item.id]: roll.t };
+      let c = combatantForToken(s, item.id);
       if (!c) {
-        if (roll.t <= s.createdAt) continue;
+        if (s.combatants.some((x) => x.characterId === link.characterId)) continue;
         [c] = addCombatants(s, [await combatantFor(item)]);
         ctx.log.push(`${c.name} joined the fight.`);
       }
-      if (roll.t > (c.initAt ?? 0)) {
-        setInitiative(s, c.id, roll.v, roll.t);
-        ctx.log.push(`${c.name} rolled ${roll.v} for initiative.`);
-      }
+      setInitiative(s, c.id, roll.v);
+      ctx.log.push(`${c.name} rolled ${roll.v} for initiative.`);
+    }
+    giveTurn(s, ctx.out);
+  });
+}
+
+/**
+ * What a combatant is comes from its token, which can change in a fight: a
+ * plain token is linked to a character, or made a monster (or stops being
+ * one). Returns what it should be now, if that's something else.
+ */
+export function newKind(c: Combatant, item: Item | undefined): Pick<Combatant, "kind" | "monsterId" | "characterId" | "name"> | undefined {
+  if (!c.tokenId || !item) return undefined;
+  const inst = readInstance(item);
+  if (inst) return c.kind === "monster" && c.monsterId === inst.monsterId ? undefined : { kind: "monster", monsterId: inst.monsterId, characterId: undefined, name: inst.name || c.name };
+  const link = readLink(item.metadata);
+  if (link) return c.kind === "character" && c.characterId === link.characterId ? undefined : { kind: "character", monsterId: undefined, characterId: link.characterId, name: link.name || c.name };
+  return c.kind === "other" ? undefined : { kind: "other", monsterId: undefined, characterId: undefined, name: c.name };
+}
+
+export async function followTokens(items: Item[]) {
+  const state = await loadCombat();
+  if (!state) return;
+  const byId = new Map(items.map((i) => [i.id, i]));
+  if (!state.combatants.some((c) => c.tokenId && newKind(c, byId.get(c.tokenId)))) return;
+  await changeCombat(async (s, ctx) => {
+    for (const c of s.combatants) {
+      const item = ctx.token(c);
+      const kind = newKind(c, item);
+      if (!kind || !item) continue;
+      const { initBonus } = await combatantFor(item);
+      Object.assign(c, kind, { initBonus });
     }
   });
 }

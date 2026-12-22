@@ -18,6 +18,7 @@ import { ImportDialog, ExportDialog } from "./ImportExport";
 import { CREDITS } from "../../dm/credits";
 import { Markdown } from "../Markdown";
 import { inOwlbear } from "../../obr/env";
+import { plural } from "../../engine/format";
 import OBR from "@owlbear-rodeo/sdk";
 import { LINK_KEY } from "../../obr/ids";
 
@@ -234,7 +235,7 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
         into = e.name;
         pickEncounter(e.id);
       }
-      const what = made.length === 1 ? made[0].name : `${made.length} ${monster.name}s`;
+      const what = made.length === 1 ? made[0].name : `${made.length} ${plural(monster.name)}`;
       app.showToast(`Added ${what} to the map${hidden ? ", hidden from players" : ""}${into ? `, in ${into}` : ""}.`);
     } catch (err) {
       app.showToast((err as Error)?.message || String(err), "error");
@@ -257,7 +258,7 @@ export function MonsterPage({ id, onBack, onEdit }: { id: string; onBack: () => 
   const remove = async () => {
     await deleteCustom(monster.id);
     onBack();
-    app.showToast(`Deleted ${monster.name}.`, "info", { label: "Undo", run: () => void restoreCustom(monster) });
+    app.showToast(`Deleted ${monster.name}.`, "info", { label: "Undo", run: () => restoreCustom(monster), done: `${monster.name} is back.` });
   };
 
   return (

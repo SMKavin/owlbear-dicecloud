@@ -31,10 +31,17 @@ import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
 import { type ClickKeys, useApp } from "../context";
+import { RollHints } from "../OnCharacter";
 import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 import { AddButton, RemoveButton } from "../AddDialog";
+
+/** Advantage DiceCloud gives an attack. */
+export function attackOwn(prop: DCProp): number {
+  const a = prop.attackRoll;
+  return (a?.advantage ? 1 : 0) - (a?.disadvantage ? 1 : 0);
+}
 
 /** Damage, save and roll children shown as a preview on an action. */
 export function actionPreview(
@@ -484,6 +491,7 @@ export function ActionRow({
               ) : null}
             </div>
             <div className="action-controls">
+              {attack !== undefined ? <RollHints kind="attack" own={attackOwn(prop)} /> : null}
               <UsesPips store={store} prop={prop} />
               <button
                 type="button"

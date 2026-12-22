@@ -7,13 +7,14 @@ import { MouseEvent, useEffect, useState } from "react";
 import { advantageFromEvent, useApp } from "../context";
 import { publishCard } from "../../obr/rollLog";
 import type { RollCard } from "../../engine/rollCard";
-import { DAMAGE_TYPES, Monster, MonsterAction, crLabel, hasNonmagicalClause, typeLine } from "../../dm/monster";
+import { acWith } from "../../engine/situation";
+import { DAMAGE_TYPES, Monster, MonsterAction, abilityMod, crLabel, hasNonmagicalClause, typeLine } from "../../dm/monster";
 import { DamageResult, HEALTH_LABEL, MonsterInstance, damage, heal, healthTier, setHp, setTempHp, undoHp } from "../../dm/instances";
-import { saveInstance } from "../../dm/instanceStore";
+import { updateInstance } from "../../dm/instanceStore";
 import { attackCard, checkCard, concentrationCard, damageCard, initiativeCard, saveActionCard, saveCard, skillCard, Roller } from "../../dm/rolls";
 import { cardSharing, renameMonster } from "../../dm/tokens";
 import { StatBlock, StatBlockRolls } from "./StatBlock";
-import { useConditions, useDmSettings, useInstance, useMonster } from "./hooks";
+import { useConditions, useDmSettings, useInstance, useMonster, useOnToken } from "./hooks";
 import { Empty } from "../components";
 import { endConcentrationOn, setConcentrationOn, setInitiativeForToken } from "../../dm/fightStore";
 import { conditionLabel } from "../../dm/conditionNames";
@@ -24,7 +25,8 @@ import { ConditionPicker } from "./ConditionPicker";
 export function useMonsterRolls(inst: MonsterInstance, monster: Monster | null | undefined) {
   const app = useApp();
   const [settings] = useDmSettings();
-  const roller: Roller = { inst, player: app.player, ...cardSharing(settings.rollVisibility) };
+  const { on, secret } = useOnToken(inst.id);
+  const roller: Roller = { inst, player: app.player, ...cardSharing(settings.rollVisibility), situation: on, secret };
   const advantage = (e?: MouseEvent) => {
     const fromEvent = advantageFromEvent(e);
     const adv = fromEvent !== 0 ? fromEvent : app.nextAdvantage;
@@ -60,6 +62,8 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
   const app = useApp();
   const conditions = useConditions().get(inst.id) ?? [];
   const { rolls, post, roller, advantage } = useMonsterRolls(inst, monster);
+  const { on } = useOnToken(inst.id);
+  const ac = acWith(on, inst.ac, monster ? abilityMod(monster.abilities.dex ?? 10) : undefined);
   const [amount, setAmount] = useState("");
   const [type, setType] = useState("");
   const [magical, setMagical] = useState(false);
@@ -69,43 +73,56 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
   const [concentrationDraft, setConcentrationDraft] = useState("");
   useEffect(() => setLast(undefined), [inst.id]);
 
-  const save = (next: MonsterInstance) => void saveInstance(next).catch((err) => app.showToast(String(err), "error"));
+  /** Change the monster as it is on its token now, so two quick changes both count. */
+  const change = (fn: (m: MonsterInstance) => void, after?: () => void) =>
+    void updateInstance(inst.id, fn)
+      .then(() => after?.())
+      .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
   const value = Math.floor(Number(amount));
   const valid = amount.trim() !== "" && Number.isFinite(value) && value >= 0;
 
   const applyDamage = () => {
     if (!valid) return;
-    const next = structuredClone(inst);
-    const r: DamageResult = damage(next, monster ?? undefined, value, type || undefined, magical);
-    const why = r.reason === "immune" ? " (immune)" : r.reason === "resistant" ? ` (resistant, from ${value})` : r.reason === "vulnerable" ? ` (vulnerable, from ${value})` : "";
-    const temp = r.absorbed ? `, ${r.absorbed} from temporary HP` : "";
-    setLast({ text: `Took ${r.dealt}${type ? " " + type : ""} damage${why}${temp}.${r.dropped ? " Down!" : ""}`, dc: r.concentrationDc });
-    save(next);
+    let r: DamageResult | undefined;
+    change(
+      (m) => {
+        r = damage(m, monster ?? undefined, value, type || undefined, magical);
+      },
+      () => {
+        if (!r) return;
+        const why = r.reason === "immune" ? " (immune)" : r.reason === "resistant" ? ` (resistant, from ${value})` : r.reason === "vulnerable" ? ` (vulnerable, from ${value})` : "";
+        const temp = r.absorbed ? `, ${r.absorbed} from temporary HP` : "";
+        setLast({ text: `Took ${r.dealt}${type ? " " + type : ""} damage${why}${temp}.${r.dropped ? " Down!" : ""}`, dc: r.concentrationDc });
+      },
+    );
     setAmount("");
   };
   const applyHeal = () => {
     if (!valid) return;
-    const next = structuredClone(inst);
-    heal(next, value);
-    setLast({ text: `Healed ${next.hp - inst.hp}.` });
-    save(next);
+    let healed = 0;
+    change(
+      (m) => {
+        const before = m.hp;
+        heal(m, value);
+        healed = m.hp - before;
+      },
+      () => setLast({ text: `Healed ${healed}.` }),
+    );
     setAmount("");
   };
   const applyTemp = () => {
     if (!valid) return;
-    const next = structuredClone(inst);
-    setTempHp(next, value);
-    setLast({ text: `${next.tempHp} temporary HP.` });
-    save(next);
+    let temp = 0;
+    change(
+      (m) => {
+        setTempHp(m, value);
+        temp = m.tempHp;
+      },
+      () => setLast({ text: `${temp} temporary HP.` }),
+    );
     setAmount("");
   };
-  const undo = () => {
-    const next = structuredClone(inst);
-    if (undoHp(next)) {
-      setLast({ text: "Undone." });
-      save(next);
-    }
-  };
+  const undo = () => change((m) => void undoHp(m), () => setLast({ text: "Undone." }));
 
   const rollConcentration = (dc: number, e?: MouseEvent) => {
     if (!inst.concentration) return;
@@ -126,28 +143,25 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
     void setTokenCondition(inst.id, c, !conditions.includes(c)).catch((err) => app.showToast(String(err), "error"));
   };
 
-  const spend = (action: MonsterAction, delta: number) => {
-    const spent = { ...(inst.spent ?? {}) };
-    spent[action.name] = Math.max(0, (spent[action.name] ?? 0) + delta);
-    if (!spent[action.name]) delete spent[action.name];
-    save({ ...inst, spent });
-  };
+  const spend = (action: MonsterAction, delta: number) =>
+    change((m) => {
+      const spent = { ...(m.spent ?? {}) };
+      spent[action.name] = Math.max(0, (spent[action.name] ?? 0) + delta);
+      if (!spent[action.name]) delete spent[action.name];
+      m.spent = spent;
+    });
 
   const finishEdit = () => {
     const text = draft.trim();
     if (editing === "name" && text && text !== inst.name) void renameMonster(inst, text);
     if (editing === "ac") {
       const n = Number(text);
-      if (Number.isFinite(n) && n >= 0) save({ ...inst, ac: Math.round(n) });
+      if (text && Number.isFinite(n) && n >= 0) change((m) => void (m.ac = Math.round(n)));
     }
     if (editing === "hp") {
       // "12" sets HP; "12/30" sets both
       const m = text.match(/^(\d+)\s*(?:\/\s*(\d+))?$/);
-      if (m) {
-        const next = structuredClone(inst);
-        setHp(next, Number(m[1]), m[2] ? Number(m[2]) : undefined);
-        save(next);
-      }
+      if (m) change((x) => setHp(x, Number(m[1]), m[2] ? Number(m[2]) : undefined));
     }
     setEditing(undefined);
   };
@@ -192,7 +206,12 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
       </div>
 
       <div className="cs-vitals">
-        <button type="button" className="cs-box" title="Change AC" onClick={() => startEdit("ac")}>
+        <button
+          type="button"
+          className={`cs-box ${ac.value > inst.ac ? "raised" : ac.value < inst.ac ? "lowered" : ""}`}
+          title={ac.because.length ? `AC ${ac.value} now: ${inst.ac} of its own. ${ac.because.join(", ")}. Click to change its own` : "Change AC"}
+          onClick={() => startEdit("ac")}
+        >
           <span className="cs-box-k">AC</span>
           {editing === "ac" ? (
             <input
@@ -207,7 +226,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
               aria-label="Armor Class"
             />
           ) : (
-            <span className="cs-box-v">{inst.ac}</span>
+            <span className="cs-box-v">{ac.value}</span>
           )}
         </button>
         <button type="button" className={`cs-box cs-hp ${tier}`} title="Set HP (type 12 or 12/30)" onClick={() => startEdit("hp")}>
@@ -339,7 +358,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
                 className={`pip ${i < legendary - (inst.legendaryUsed ?? 0) ? "filled" : ""}`}
                 onClick={() => {
                   const left = legendary - (inst.legendaryUsed ?? 0);
-                  save({ ...inst, legendaryUsed: Math.max(0, Math.min(legendary, (inst.legendaryUsed ?? 0) + (i < left ? 1 : -1))) });
+                  change((m) => void (m.legendaryUsed = Math.max(0, Math.min(legendary, (m.legendaryUsed ?? 0) + (i < left ? 1 : -1)))));
                 }}
               />
             ))}
@@ -355,7 +374,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
                 className={`pip ${i < resistances - (inst.legendaryResistanceUsed ?? 0) ? "filled" : ""}`}
                 onClick={() => {
                   const left = resistances - (inst.legendaryResistanceUsed ?? 0);
-                  save({ ...inst, legendaryResistanceUsed: Math.max(0, Math.min(resistances, (inst.legendaryResistanceUsed ?? 0) + (i < left ? 1 : -1))) });
+                  change((m) => void (m.legendaryResistanceUsed = Math.max(0, Math.min(resistances, (m.legendaryResistanceUsed ?? 0) + (i < left ? 1 : -1)))));
                 }}
               />
             ))}

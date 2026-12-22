@@ -11,7 +11,8 @@ import { Dialog, Empty, Menu } from "../components";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { inOwlbear } from "../../obr/env";
-import { onPartyChange } from "../../obr/party";
+import { type PartyMember, getPartyMembers, onPartyChange } from "../../obr/party";
+import { plural } from "../../engine/format";
 import { HEALTH_LABEL, MonsterInstance, healthTier, readInstance } from "../../dm/instances";
 import { getMonster } from "../../dm/library";
 import { Monster, monsterXp } from "../../dm/monster";
@@ -52,10 +53,17 @@ function usePartyLevels(): [number[], (levels: number[] | undefined) => void, bo
   });
   useEffect(() => {
     if (!inOwlbear) return;
-    return onPartyChange((members) => {
-      const levels = members.filter((m) => m.role !== "GM").flatMap((m) => (m.info?.characters ?? []).map((c) => levelFromSummary(c.summary)).filter((n): n is number => !!n));
-      setFromParty(levels);
-    });
+    let alive = true;
+    const read = (members: PartyMember[]) => {
+      if (!alive) return;
+      setFromParty(members.filter((m) => m.role !== "GM").flatMap((m) => (m.info?.characters ?? []).map((c) => levelFromSummary(c.summary)).filter((n): n is number => !!n)));
+    };
+    void getPartyMembers().then(read);
+    const stop = onPartyChange(read);
+    return () => {
+      alive = false;
+      stop();
+    };
   }, []);
   const set = (levels: number[] | undefined) => {
     setManual(levels);
@@ -111,7 +119,7 @@ function crowd(members: Item[], instances: Map<string, MonsterInstance>): string
     const name = inst ? inst.monsterName || inst.name.replace(/\s+\d+$/, "") : m.name || "Token";
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  return [...counts].map(([n, k]) => (k > 1 ? `${k} ${n}${/s$/i.test(n) ? "" : "s"}` : n)).join(", ");
+  return [...counts].map(([n, k]) => (k > 1 ? `${k} ${plural(n)}` : n)).join(", ");
 }
 
 function MemberRow({ item, inst, conditions, onRemove }: { item: Item; inst?: MonsterInstance; conditions: string[]; onRemove: () => void }) {
@@ -332,9 +340,10 @@ function EncounterCard({
       <div className="enc-actions">
         {s.status === "fighting" ? (
           <span className="small muted enc-fighting">
-            <Icon name="swords" size={14} /> {s.inFight} in the turn order
+            <Icon name="swords" size={14} /> {s.inFight === s.members.length ? "In the turn order" : `${s.inFight} of ${s.members.length} in the turn order`}
           </span>
-        ) : (
+        ) : null}
+        {s.status === "fighting" && s.inFight === s.members.length ? null : (
           <button
             type="button"
             className="primary"
@@ -345,7 +354,7 @@ function EncounterCard({
             }, `${s.enc.name} is in the turn order, initiative rolled.${s.hidden ? " Reveal it when the players see it." : ""}`)}
             title="Put them in the turn order and roll their initiative"
           >
-            <Icon name="swords" size={14} /> Add to fight
+            <Icon name="swords" size={14} /> {s.inFight ? "Add the rest" : "Add to fight"}
           </button>
         )}
         {!revealed && s.members.length ? (

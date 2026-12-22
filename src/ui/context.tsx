@@ -29,7 +29,9 @@ interface ChoiceState {
 /** A button on a toast, such as Undo. */
 export interface ToastAction {
   label: string;
-  run: () => void;
+  run: () => void | Promise<unknown>;
+  /** Said once it's done. */
+  done?: string;
 }
 
 /** The keys held while clicking: shift for advantage, ctrl (or cmd, alt) for disadvantage. */

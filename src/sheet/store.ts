@@ -11,6 +11,7 @@ import { descendants, normalizeCharacter, propTitle } from "../dicecloud/normali
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
 import type { StateChange } from "../engine/executor";
 import type { PropView } from "../engine/scope";
+import { changesNumbers, situationKey } from "../engine/situation";
 import { background } from "../obr/tab";
 import {
   Account,
@@ -59,6 +60,10 @@ export interface Vitals {
   maxHp?: number;
   tempHp?: number;
   ac?: number;
+  init?: number;
+  initAdv?: number;
+  dex?: number;
+  has?: string[];
 }
 
 type Listener = () => void;
@@ -939,14 +944,28 @@ export class CharacterStore {
     this.saveState();
   }
 
+  /** Effects on the character in DiceCloud itself: its buffs, and its switches that are on ("Raging"). */
+  ownEffects(): string[] {
+    const sheet = this.sheet;
+    if (!sheet) return [];
+    const on = sheet.toggles.filter((t) => t.enabled || (!t.disabled && t.condition?.value));
+    return [...sheet.buffs, ...on].map((p) => propTitle(p));
+  }
+
   vitals(): Vitals {
     const sheet = this.sheet;
     if (!sheet) return {};
+    const dex = Number(sheet.abilities.find((a) => a.variableName === "dexterity")?.modifier);
+    const has = [...new Set(this.ownEffects().filter(changesNumbers).map(situationKey))].sort();
     return {
       hp: sheet.hp ? Number(sheet.hp.value) || 0 : undefined,
       maxHp: sheet.hp ? Number(sheet.hp.total) || 0 : undefined,
       tempHp: sheet.tempHp ? Number(sheet.tempHp.value) || 0 : undefined,
       ac: sheet.ac,
+      init: sheet.initiative?.bonus,
+      initAdv: sheet.initiative?.advantage || undefined,
+      dex: Number.isFinite(dex) ? dex : undefined,
+      has: has.length ? has : undefined,
     };
   }
 
