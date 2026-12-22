@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import { useApp } from "./context";
-import { Avatar, Dialog } from "./components";
+import { Avatar, Dialog, Overlay } from "./components";
 import { Icon } from "./Icon";
 import { inOwlbear } from "../obr/env";
 import { tellBackground } from "../obr/frames";
@@ -280,29 +280,31 @@ export function PictureViewer({ src, name, onClose, onEdit }: { src: string; nam
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   return (
-    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={`${name}'s picture`} onClick={(e) => (e.target as HTMLElement).closest("img, button") || onClose()}>
-      <div className="picture-viewer-bar">
-        <span className="picture-viewer-name">{name}</span>
-        {onEdit ? (
-          <button
-            type="button"
-            className="ghost small"
-            onClick={() => {
-              onClose();
-              onEdit();
-            }}
-          >
-            <Icon name="edit" size={14} /> Change
+    <Overlay>
+      <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={`${name}'s picture`} onClick={(e) => (e.target as HTMLElement).closest("img, button") || onClose()}>
+        <div className="picture-viewer-bar">
+          <span className="picture-viewer-name">{name}</span>
+          {onEdit ? (
+            <button
+              type="button"
+              className="ghost small"
+              onClick={() => {
+                onClose();
+                onEdit();
+              }}
+            >
+              <Icon name="edit" size={14} /> Change
+            </button>
+          ) : null}
+          <button ref={button} type="button" className="icon-btn picture-viewer-close" onClick={onClose} aria-label="Close the picture" title="Close (Esc)">
+            <Icon name="close" size={20} />
           </button>
-        ) : null}
-        <button ref={button} type="button" className="icon-btn picture-viewer-close" onClick={onClose} aria-label="Close the picture" title="Close (Esc)">
-          <Icon name="close" size={20} />
-        </button>
+        </div>
+        <div className="picture-viewer-img">
+          <img src={src} alt={`${name}'s picture`} referrerPolicy="no-referrer" draggable={false} />
+        </div>
       </div>
-      <div className="picture-viewer-img">
-        <img src={src} alt={`${name}'s picture`} referrerPolicy="no-referrer" draggable={false} />
-      </div>
-    </div>
+    </Overlay>
   );
 }
 

@@ -484,8 +484,11 @@ export function PanelFrame({ panel, title, actions, children }: { panel: PanelKe
     const onResize = () => showCopy(d);
     const watchdog = window.setInterval(() => {
       if (drag.current !== d) return;
-      if (Date.now() - d.seen > STALE_MS) finish();
-      else showCopy(d);
+      if (Date.now() - d.seen > STALE_MS) {
+        // Gone who knows where: the map back at once
+        hover.current.on = false;
+        finish();
+      } else showCopy(d);
     }, 250);
     for (const w of windows) {
       w.addEventListener("pointermove", onMove);

@@ -1,4 +1,5 @@
 import { Children, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { signed } from "../engine/format";
 
@@ -167,6 +168,17 @@ export function Collapsible({
   );
 }
 
+/**
+ * Whatever covers the page (dialogs, the whole picture) goes at the end of
+ * the page, not where it's opened from: inside a header that stays in place,
+ * it would lie under the row of pages, its close button out of reach. In a
+ * panel it's part of the panel, whose title bar stays free.
+ */
+export function Overlay({ children }: { children: ReactNode }) {
+  const [host] = useState(() => document.querySelector(".panel") ?? document.body);
+  return createPortal(children, host);
+}
+
 export function Dialog({
   title,
   children,
@@ -204,16 +216,18 @@ export function Dialog({
     (field ?? root.querySelector<HTMLElement>("button"))?.focus();
   }, []);
   return (
-    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`dialog ${className ?? ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
-        <div className="dialog-head">
-          <h2>{title}</h2>
-          <IconButton icon="close" label="Close" onClick={onClose} />
+    <Overlay>
+      <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+        <div className={`dialog ${className ?? ""}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+          <div className="dialog-head">
+            <h2>{title}</h2>
+            <IconButton icon="close" label="Close" onClick={onClose} />
+          </div>
+          <div className="dialog-body">{children}</div>
+          {actions ? <div className="dialog-actions">{actions}</div> : null}
         </div>
-        <div className="dialog-body">{children}</div>
-        {actions ? <div className="dialog-actions">{actions}</div> : null}
       </div>
-    </div>
+    </Overlay>
   );
 }
 

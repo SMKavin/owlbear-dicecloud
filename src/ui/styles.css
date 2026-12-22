@@ -2896,7 +2896,6 @@ button.add-chip:hover {
 }
 /* Whatever opens inside a panel leaves its title bar free, to move or close it */
 .panel .dialog-backdrop,
-.panel ~ .dialog-backdrop,
 .panel .picture-viewer {
   top: 35px;
 }

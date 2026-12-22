@@ -70,6 +70,7 @@ function ListEditor({ title, list, onChange }: { title: string; list: MonsterAct
               <label>
                 To hit
                 <input
+                  type="number"
                   className="me-num"
                   value={atk?.toHit ?? ""}
                   onChange={(e) => {
