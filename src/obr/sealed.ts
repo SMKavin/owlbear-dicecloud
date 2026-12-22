@@ -76,24 +76,39 @@ function aesKey(privateKey: CryptoKey, publicKey: CryptoKey, usage: KeyUsage[]) 
   return subtle().deriveKey({ name: "ECDH", public: publicKey }, privateKey, { name: "AES-GCM", length: 256 }, false, usage);
 }
 
-/** Encrypt something for one key. */
-export async function seal(to: PublicKeyInfo, data: unknown): Promise<Envelope> {
+/** Encrypt some bytes for one key. */
+export async function sealBytes(to: PublicKeyInfo, bytes: Uint8Array<ArrayBuffer>): Promise<Envelope> {
   const recipient = await subtle().importKey("jwk", { ...publicJwk(to.jwk), ext: true }, ALG, true, []);
   const eph = (await subtle().generateKey(ALG, true, ["deriveKey"])) as CryptoKeyPair;
   const key = await aesKey(eph.privateKey, recipient, ["encrypt"]);
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
-  const ct = await subtle().encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(to.kid) }, key, new TextEncoder().encode(JSON.stringify(data)));
+  const ct = await subtle().encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(to.kid) }, key, bytes);
   return { v: 1, kid: to.kid, epk: publicJwk(await subtle().exportKey("jwk", eph.publicKey)), iv: b64(iv), ct: b64(ct) };
 }
 
 /** Decrypt an envelope with our key; undefined if it isn't ours or was tampered with. */
-export async function open(keys: KeyPair, env: Envelope): Promise<unknown> {
+export async function openBytes(keys: KeyPair, env: Envelope): Promise<Uint8Array<ArrayBuffer> | undefined> {
   if (!env || env.v !== 1 || env.kid !== keys.pub.kid) return undefined;
   try {
     const epk = await subtle().importKey("jwk", { ...publicJwk(env.epk), ext: true }, ALG, true, []);
     const key = await aesKey(keys.privateKey, epk, ["decrypt"]);
-    const plain = await subtle().decrypt({ name: "AES-GCM", iv: unb64(env.iv), additionalData: new TextEncoder().encode(env.kid) }, key, unb64(env.ct));
-    return JSON.parse(new TextDecoder().decode(plain));
+    return new Uint8Array(await subtle().decrypt({ name: "AES-GCM", iv: unb64(env.iv), additionalData: new TextEncoder().encode(env.kid) }, key, unb64(env.ct)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Encrypt something for one key. */
+export async function seal(to: PublicKeyInfo, data: unknown): Promise<Envelope> {
+  return sealBytes(to, new TextEncoder().encode(JSON.stringify(data)));
+}
+
+/** What's in an envelope sealed for our key. */
+export async function open(keys: KeyPair, env: Envelope): Promise<unknown> {
+  const bytes = await openBytes(keys, env);
+  if (!bytes) return undefined;
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return undefined;
   }
@@ -137,7 +152,8 @@ export async function publishGmKey() {
   await OBR.player.setMetadata({ [GM_KEY]: keys.pub });
 }
 
-function readKey(metadata: Record<string, unknown> | undefined): PublicKeyInfo | undefined {
+/** The public key a GM's browser put in its player metadata. */
+export function readKey(metadata: Record<string, unknown> | undefined): PublicKeyInfo | undefined {
   const k = metadata?.[GM_KEY] as PublicKeyInfo | undefined;
   return k && typeof k.kid === "string" && k.jwk && typeof k.jwk.x === "string" && typeof k.jwk.y === "string" ? k : undefined;
 }

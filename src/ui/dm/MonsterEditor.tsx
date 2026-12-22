@@ -1,5 +1,5 @@
 /** Making or changing one of your monsters: a form, or the JSON itself. */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ABILITIES,
   ABILITY_NAMES,
@@ -29,6 +29,50 @@ function numOrUndef(v: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/**
+ * A number, typed freely: an empty box or a lone "-" are fine on the way to
+ * one. One that's needed goes back to what it was when it's left empty.
+ */
+function NumField({
+  value,
+  onChange,
+  needed,
+  placeholder,
+  title,
+  label,
+}: {
+  value: number | undefined;
+  onChange: (n: number | undefined) => void;
+  needed?: boolean;
+  placeholder?: string;
+  title?: string;
+  label?: string;
+}) {
+  const shown = value === undefined ? "" : String(value);
+  const [text, setText] = useState(shown);
+  // Changed somewhere else (in the JSON, or by removing the one above it)
+  useEffect(() => {
+    setText((t) => (numOrUndef(t) === value ? t : shown));
+  }, [value, shown]);
+  return (
+    <input
+      className="me-num"
+      value={text}
+      placeholder={placeholder}
+      title={title}
+      aria-label={label}
+      onChange={(e) => {
+        const typed = e.target.value.replace("−", "-");
+        if (!/^[+-]?\d*$/.test(typed.trim())) return;
+        setText(typed);
+        const n = numOrUndef(typed);
+        if (n !== undefined || (!needed && typed.trim() === "")) onChange(n);
+      }}
+      onBlur={() => setText(shown)}
+    />
+  );
+}
+
 /** "stealth +5, perception 3" ↔ {stealth: 5, perception: 3} */
 function skillsToText(skills: Monster["skills"]): string {
   return Object.entries(skills ?? {})
@@ -50,6 +94,9 @@ function textToSkills(text: string): { skills: Record<string, number>; bad: stri
   return { skills, bad };
 }
 
+/** The usual choices, and the one it has when that's another. */
+const choices = (usual: number[], has?: number) => (has === undefined || usual.includes(has) ? usual : [...usual, has]);
+
 function ListEditor({ title, list, onChange }: { title: string; list: MonsterAction[]; onChange: (list: MonsterAction[]) => void }) {
   const update = (i: number, patch: Partial<MonsterAction>) => onChange(list.map((a, j) => (j === i ? { ...a, ...patch } : a)));
   return (
@@ -69,16 +116,13 @@ function ListEditor({ title, list, onChange }: { title: string; list: MonsterAct
             <div className="me-row small">
               <label>
                 To hit
-                <input
-                  type="number"
-                  className="me-num"
-                  value={atk?.toHit ?? ""}
-                  onChange={(e) => {
-                    const toHit = numOrUndef(e.target.value);
+                <NumField
+                  value={atk?.toHit}
+                  onChange={(toHit) => {
                     const next = { ...(atk ?? { damage: [] }), toHit };
                     update(i, { attacks: toHit === undefined && !next.damage.length ? undefined : [next, ...(a.attacks?.slice(1) ?? [])] });
                   }}
-                  aria-label="To hit"
+                  label="To hit"
                 />
               </label>
               <label>
@@ -121,12 +165,16 @@ function ListEditor({ title, list, onChange }: { title: string; list: MonsterAct
                 aria-label="Uses"
               >
                 <option value="">at will</option>
-                <option value="r6">Recharge 6</option>
-                <option value="r5">Recharge 5–6</option>
-                <option value="r4">Recharge 4–6</option>
-                <option value="d1">1/Day</option>
-                <option value="d2">2/Day</option>
-                <option value="d3">3/Day</option>
+                {choices([6, 5, 4], a.uses?.recharge).map((n) => (
+                  <option key={`r${n}`} value={`r${n}`}>
+                    Recharge {n === 6 ? "6" : `${n}–6`}
+                  </option>
+                ))}
+                {choices([1, 2, 3], a.uses?.perDay).map((n) => (
+                  <option key={`d${n}`} value={`d${n}`}>
+                    {n}/Day
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -288,7 +336,7 @@ export function MonsterEditor({ monster, onCancel, onSaved }: { monster: Monster
           <div className="me-row">
             <label>
               AC
-              <input className="me-num" inputMode="numeric" value={draft.ac} onChange={(e) => set({ ac: Number(e.target.value) || 0 })} />
+              <NumField needed value={draft.ac} onChange={(ac) => set({ ac: ac! })} />
             </label>
             <label className="me-grow">
               AC note
@@ -298,7 +346,7 @@ export function MonsterEditor({ monster, onCancel, onSaved }: { monster: Monster
           <div className="me-row">
             <label>
               HP
-              <input className="me-num" inputMode="numeric" value={draft.hp} onChange={(e) => set({ hp: Number(e.target.value) || 0 })} />
+              <NumField needed value={draft.hp} onChange={(hp) => set({ hp: hp! })} />
             </label>
             <label className="me-grow">
               Hit dice
@@ -306,14 +354,14 @@ export function MonsterEditor({ monster, onCancel, onSaved }: { monster: Monster
             </label>
             <label>
               Initiative
-              <input className="me-num" placeholder="Dex" value={draft.initiative ?? ""} onChange={(e) => set({ initiative: numOrUndef(e.target.value) })} />
+              <NumField placeholder="Dex" value={draft.initiative} onChange={(initiative) => set({ initiative })} />
             </label>
           </div>
           <div className="me-row">
             {(["walk", "fly", "swim", "climb", "burrow"] as const).map((k) => (
               <label key={k}>
                 {cap(k)}
-                <input className="me-num" value={draft.speed[k] ?? ""} onChange={(e) => set({ speed: { ...draft.speed, [k]: numOrUndef(e.target.value) } })} />
+                <NumField value={draft.speed[k]} onChange={(n) => set({ speed: { ...draft.speed, [k]: n } })} />
               </label>
             ))}
           </div>
@@ -321,15 +369,13 @@ export function MonsterEditor({ monster, onCancel, onSaved }: { monster: Monster
             {ABILITIES.map((a) => (
               <label key={a} title={ABILITY_NAMES[a]}>
                 {a.toUpperCase()}
-                <input className="me-num" inputMode="numeric" value={ab[a]} onChange={(e) => set({ abilities: { ...ab, [a]: Number(e.target.value) || 0 } })} />
-                <input
-                  className="me-num"
+                <NumField needed value={ab[a]} onChange={(n) => set({ abilities: { ...ab, [a]: n! } })} />
+                <NumField
                   placeholder="save"
                   title={`${ABILITY_NAMES[a]} save bonus, if proficient`}
-                  value={draft.saves?.[a] ?? ""}
-                  onChange={(e) => {
+                  value={draft.saves?.[a]}
+                  onChange={(v) => {
                     const saves = { ...(draft.saves ?? {}) };
-                    const v = numOrUndef(e.target.value);
                     if (v === undefined) delete saves[a];
                     else saves[a] = v;
                     set({ saves });
@@ -365,7 +411,7 @@ export function MonsterEditor({ monster, onCancel, onSaved }: { monster: Monster
             {(["darkvision", "blindsight", "tremorsense", "truesight"] as const).map((k) => (
               <label key={k}>
                 {cap(k)}
-                <input className="me-num" value={draft.senses?.[k] ?? ""} onChange={(e) => set({ senses: { ...(draft.senses ?? {}), [k]: numOrUndef(e.target.value) } })} />
+                <NumField value={draft.senses?.[k]} onChange={(n) => set({ senses: { ...(draft.senses ?? {}), [k]: n } })} />
               </label>
             ))}
           </div>

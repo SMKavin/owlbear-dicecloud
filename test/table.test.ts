@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { applyHpChange, describeApplied } from "../src/obr/tokens";
 import { canSee } from "../src/obr/rollLog";
 import { fitParty, type PartyInfo } from "../src/obr/party";
-import { gunzipBase64, gzipBase64, trimForSharing } from "../src/obr/sheetShare";
+import { gunzip, gzip, trimForSharing } from "../src/obr/sheetShare";
 import { normalizeCharacter } from "../src/dicecloud/normalize";
 import type { ApiCreatureResponse } from "../src/dicecloud/types";
 import type { RollCard } from "../src/engine/rollCard";
@@ -125,8 +125,8 @@ describe("the GM's copy of a sheet", () => {
 
   it("survives compression", async () => {
     const text = JSON.stringify(trimForSharing(raw, CREATURE));
-    const packed = await gzipBase64(text);
-    expect(await gunzipBase64(packed)).toBe(text);
+    const packed = await gzip(text);
+    expect(await gunzip(packed)).toBe(text);
   });
 });
 

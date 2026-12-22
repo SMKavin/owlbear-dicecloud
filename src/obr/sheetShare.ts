@@ -3,8 +3,9 @@
  * (a private character the GM's DiceCloud account can't read).
  *
  * The GM's browser asks over a broadcast; the owner's browser checks that the
- * asker is the room's GM and sends the copy of the character it keeps,
- * trimmed and gzipped, in pieces under Owlbear's 16 kB message limit.
+ * asker is the room's GM and sends the copy of the character it keeps:
+ * trimmed, gzipped, encrypted for that GM's browser (a broadcast reaches
+ * every player's), in pieces under Owlbear's 16 kB message limit.
  */
 import OBR from "@owlbear-rodeo/sdk";
 import type { ApiCreatureResponse } from "../dicecloud/types";
@@ -13,6 +14,7 @@ import type { PlayerInfo } from "./env";
 import { SHEET_CHANNEL, STATE_CHANNEL } from "./ids";
 import type { LocalState } from "../sheet/state";
 import { jsonBytes } from "../engine/rollCard";
+import { Envelope, myKeys, openBytes, readKey, sealBytes } from "./sealed";
 
 /** Characters of base64 per message (the rest of the message is small). */
 const PART_CHARS = 12_000;
@@ -20,7 +22,8 @@ const PART_CHARS = 12_000;
 const MAX_PARTS = 40;
 
 type SheetMessage =
-  | { type: "request"; requestId: string; characterId: string; owner: string; from: string }
+  /** `sealed`: it can read an encrypted copy (versions before that can't, and don't get one). */
+  | { type: "request"; requestId: string; characterId: string; owner: string; from: string; sealed?: true }
   | {
       type: "part";
       requestId: string;
@@ -30,6 +33,8 @@ type SheetMessage =
       part: number;
       of: number;
       fetchedAt: number;
+      /** What it's encrypted with; the pieces of `data` make up its text. */
+      env: Omit<Envelope, "ct">;
       data: string;
     }
   | { type: "unavailable"; requestId: string; to: string; responder: string; reason: string };
@@ -63,20 +68,16 @@ export function canCompress(): boolean {
   return typeof CompressionStream === "function" && typeof DecompressionStream === "function";
 }
 
-export async function gzipBase64(text: string): Promise<string> {
-  const stream = new Response(text).body!.pipeThrough(new CompressionStream("gzip"));
-  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
+async function bytesOf(stream: ReadableStream): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-export async function gunzipBase64(base64: string): Promise<string> {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  const stream = new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).text();
+export async function gzip(text: string): Promise<Uint8Array<ArrayBuffer>> {
+  return bytesOf(new Response(text).body!.pipeThrough(new CompressionStream("gzip")));
+}
+
+export async function gunzip(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  return new TextDecoder().decode(await bytesOf(new Response(bytes).body!.pipeThrough(new DecompressionStream("gzip"))));
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -106,7 +107,7 @@ async function playerForConnection(connectionId: string | undefined) {
 /** Background script: answer the GM's requests for this player's sheets. */
 export function startSheetSharing(getPlayer: () => PlayerInfo | undefined): () => void {
   const served = new Set<string>();
-  const cache = new Map<string, { fetchedAt: number; parts: string[] }>();
+  const cache = new Map<string, { fetchedAt: number; bytes: Uint8Array<ArrayBuffer> }>();
   return OBR.broadcast.onMessage(SHEET_CHANNEL, ({ data, connectionId }) => {
     const message = data as SheetMessage;
     const me = getPlayer();
@@ -121,19 +122,21 @@ export function startSheetSharing(getPlayer: () => PlayerInfo | undefined): () =
       const asker = await playerForConnection(connectionId);
       if (!asker || asker.role !== "GM" || asker.id !== message.from) return;
       if (!canCompress()) return unavailable("Their browser can't send the sheet (it's too old).");
+      if (!message.sealed) return unavailable("Reload the page to get the extension's new version, then open it again.");
+      const key = readKey(asker.metadata);
+      if (!key) return unavailable("Your browser hasn't got a key yet, so it can't be sent to you alone. Reload the page and try again.");
       const snap = await loadSnapshot(message.characterId);
       if (!snap) return unavailable("Their browser hasn't loaded the character yet. Ask them to open it.");
       let entry = cache.get(message.characterId);
       if (!entry || entry.fetchedAt !== snap.fetchedAt) {
-        const text = JSON.stringify(trimForSharing(snap.data, message.characterId));
-        const base64 = await gzipBase64(text);
-        const parts: string[] = [];
-        for (let i = 0; i < base64.length; i += PART_CHARS) parts.push(base64.slice(i, i + PART_CHARS));
-        entry = { fetchedAt: snap.fetchedAt, parts };
+        entry = { fetchedAt: snap.fetchedAt, bytes: await gzip(JSON.stringify(trimForSharing(snap.data, message.characterId))) };
         cache.set(message.characterId, entry);
       }
-      if (entry.parts.length > MAX_PARTS) return unavailable("The character is too big to send through Owlbear.");
-      for (let i = 0; i < entry.parts.length; i++) {
+      const { ct, ...env } = await sealBytes(key, entry.bytes);
+      const parts: string[] = [];
+      for (let i = 0; i < ct.length; i += PART_CHARS) parts.push(ct.slice(i, i + PART_CHARS));
+      if (parts.length > MAX_PARTS) return unavailable("The character is too big to send through Owlbear.");
+      for (let i = 0; i < parts.length; i++) {
         await send({
           type: "part",
           requestId: message.requestId,
@@ -141,9 +144,10 @@ export function startSheetSharing(getPlayer: () => PlayerInfo | undefined): () =
           responder: me.id,
           characterId: message.characterId,
           part: i,
-          of: entry.parts.length,
+          of: parts.length,
           fetchedAt: entry.fetchedAt,
-          data: entry.parts[i],
+          env,
+          data: parts[i],
         });
         await sleep(60);
       }
@@ -163,8 +167,8 @@ export function requestSharedSheet(
 ): Promise<{ data: ApiCreatureResponse; fetchedAt: number }> {
   const requestId = `${me.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   return new Promise((resolve, reject) => {
-    const parts: string[] = [];
-    let received = 0;
+    // By key: with the room open twice, both of the owner's tabs answer
+    const copies = new Map<string, string[]>();
     let timer: ReturnType<typeof setTimeout>;
     let stop: () => void = () => undefined;
     const finish = (fn: () => void) => {
@@ -190,20 +194,26 @@ export function requestSharedSheet(
       const of = Number(message.of);
       const part = Number(message.part);
       if (!(of > 0 && of <= MAX_PARTS && part >= 0 && part < of) || typeof message.data !== "string") return;
-      arm();
-      if (parts[part] === undefined) {
-        parts[part] = message.data;
-        received += 1;
+      // (Versions before this one sent it unencrypted)
+      if (!message.env || typeof message.env.iv !== "string") {
+        finish(() => reject(new Error("They have an older version of the extension. Ask them to reload the page, then try again.")));
+        return;
       }
-      if (received < of) return;
+      arm();
+      const parts = copies.get(message.env.iv) ?? [];
+      copies.set(message.env.iv, parts);
+      parts[part] = message.data;
+      if (parts.length < of || parts.filter((p) => p !== undefined).length < of) return;
       finish(() => {
-        gunzipBase64(parts.slice(0, of).join(""))
-          .then((text) => resolve({ data: JSON.parse(text) as ApiCreatureResponse, fetchedAt: Number(message.fetchedAt) || Date.now() }))
-          .catch(() => reject(new Error("The sheet arrived damaged. Try again.")));
+        void (async () => {
+          const bytes = await openBytes(await myKeys(), { ...message.env, ct: parts.slice(0, of).join("") });
+          if (!bytes) throw new Error("not ours");
+          resolve({ data: JSON.parse(await gunzip(bytes)) as ApiCreatureResponse, fetchedAt: Number(message.fetchedAt) || Date.now() });
+        })().catch(() => reject(new Error("The sheet arrived damaged. Try again.")));
       });
     });
     arm();
-    const request: SheetMessage = { type: "request", requestId, characterId, owner: ownerId, from: me.id };
+    const request: SheetMessage = { type: "request", requestId, characterId, owner: ownerId, from: me.id, sealed: true };
     OBR.broadcast.sendMessage(SHEET_CHANNEL, request, { destination: "REMOTE" }).catch((err) =>
       finish(() => reject(err instanceof Error ? err : new Error(String(err)))),
     );

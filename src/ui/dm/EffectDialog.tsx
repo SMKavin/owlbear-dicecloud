@@ -239,7 +239,6 @@ export function EffectDialog({
           />
           <span className="muted small">rounds</span>
         </div>
-
       </div>
 
       <div className="ed-checks">
@@ -250,59 +249,59 @@ export function EffectDialog({
       </div>
 
       {/* A ready-made effect fills these in; your own needs them more often */}
-      <details className="ed-more" open={!picked && !!name.trim() ? true : undefined}>
+      <details className="ed-more" open={query.trim() && !results.length ? true : undefined}>
         <summary>
-          More options <span className="muted small">{extras.join(" · ")}</span>
+          More options <span className="muted small">{extras.length ? extras.join(" · ") : "conditions, a save to remember, a note, only you see it"}</span>
         </summary>
         <div className="ed-grid">
-        <span className="ed-label">Counts</span>
-        <div className="ed-count small">
-          <span>at the</span>
-          <select value={when} onChange={(e) => setWhen(e.target.value as TurnPoint)} aria-label="When in the turn">
-            <option value="start">start</option>
-            <option value="end">end</option>
-          </select>
-          <span>of</span>
-          {sourceRow ? (
-            <select value={countOn} onChange={(e) => setCountOn(e.target.value as "source" | "target")} aria-label="Whose turns count it down">
-              <option value="source">{sourceRow.name}'s turns</option>
-              <option value="target">{targetName ? `${targetName}'s` : "its target's"} turns</option>
+          <span className="ed-label">Counts</span>
+          <div className="ed-count small">
+            <span>at the</span>
+            <select value={when} onChange={(e) => setWhen(e.target.value as TurnPoint)} aria-label="When in the turn">
+              <option value="start">start</option>
+              <option value="end">end</option>
             </select>
-          ) : (
-            <span>{targetName ? `${targetName}'s` : "its target's"} turns</span>
-          )}
-        </div>
+            <span>of</span>
+            {sourceRow ? (
+              <select value={countOn} onChange={(e) => setCountOn(e.target.value as "source" | "target")} aria-label="Whose turns count it down">
+                <option value="source">{sourceRow.name}'s turns</option>
+                <option value="target">{targetName ? `${targetName}'s` : "its target's"} turns</option>
+              </select>
+            ) : (
+              <span>{targetName ? `${targetName}'s` : "its target's"} turns</span>
+            )}
+          </div>
 
-        <span className="ed-label">Conditions</span>
-        <div className="ed-conditions">
-          {BASIC_CONDITIONS.map((c) => (
-            <button key={c} type="button" className={`chip small ${conditions.includes(c) ? "on condition" : ""}`} aria-pressed={conditions.includes(c)} onClick={() => toggleCondition(c)}>
-              {conditionLabel(c)}
-            </button>
-          ))}
-        </div>
+          <span className="ed-label">Conditions</span>
+          <div className="ed-conditions">
+            {BASIC_CONDITIONS.map((c) => (
+              <button key={c} type="button" className={`chip small ${conditions.includes(c) ? "on condition" : ""}`} aria-pressed={conditions.includes(c)} onClick={() => toggleCondition(c)}>
+                {conditionLabel(c)}
+              </button>
+            ))}
+          </div>
 
-        {markersShown.length && !secret ? (
-          <>
-            <span className="ed-label">Marker</span>
-            <div className="small">
-              {markersShown.join(", ")} <span className="muted">(Condition Markers shows it on the map while it lasts)</span>
-            </div>
-          </>
-        ) : null}
+          {markersShown.length && !secret ? (
+            <>
+              <span className="ed-label">Marker</span>
+              <div className="small">
+                {markersShown.join(", ")} <span className="muted">(Condition Markers shows it on the map while it lasts)</span>
+              </div>
+            </>
+          ) : null}
 
-        <span className="ed-label">Note</span>
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What it does (optional)" aria-label="Note" />
+          <span className="ed-label">Note</span>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What it does (optional)" aria-label="Note" />
         </div>
-      <div className="ed-checks">
-        <label className="check-row">
-          <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> Remind me each time it counts down <span className="muted small">(a save to roll)</span>
-        </label>
-        <label className="check-row">
-          <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it{" "}
-          <span className="muted small">(nothing shows on the map, and players' sheets don't count it)</span>
-        </label>
-      </div>
+        <div className="ed-checks">
+          <label className="check-row">
+            <input type="checkbox" checked={remind} onChange={(e) => setRemind(e.target.checked)} /> Remind me each time it counts down <span className="muted small">(a save to roll)</span>
+          </label>
+          <label className="check-row">
+            <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} /> Only I see it{" "}
+            <span className="muted small">(nothing shows on the map, and players' sheets don't count it)</span>
+          </label>
+        </div>
       </details>
     </Dialog>
   );

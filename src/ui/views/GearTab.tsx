@@ -120,7 +120,7 @@ export function GearTab({ store }: { store: CharacterStore }) {
             </span>
           }
         >
-          {items.length ? items.filter((i) => !coinIds.has(i._id)).map((i) => <ItemRow key={i._id} store={store} item={i} depth={0} />) : <Empty>Empty</Empty>}
+          {items.length ? items.filter((i) => !coinIds.has(i._id)).map((i) => <ItemRow key={i._id} store={store} item={i} />) : <Empty>Empty</Empty>}
         </Section>
       ))}
 

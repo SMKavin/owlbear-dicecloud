@@ -514,14 +514,7 @@ export function RemoveButton({ store, prop, noun, onRemoved }: { store: Characte
     try {
       await store.removeProp(prop);
       onRemoved?.();
-      app.showToast(`Removed ${title}.`, "info", {
-        label: "Undo",
-        run: () =>
-          void store
-            .restoreProp(prop._id, title)
-            .then(() => app.showToast(`${title} is back.`))
-            .catch((err) => app.showToast((err as Error)?.message || String(err), "error")),
-      });
+      app.showToast(`Removed ${title}.`, "info", { label: "Undo", run: () => store.restoreProp(prop._id, title), done: `${title} is back.` });
     } catch (err) {
       app.showToast((err as Error)?.message || String(err), "error");
       setBusy(false);

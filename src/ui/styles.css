@@ -194,6 +194,16 @@ select {
 select {
   width: auto;
 }
+/* A box with no type is a text box too. (:where: any class of its own comes first) */
+:where(input:not([type])) {
+  font: inherit;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 8px;
+  min-width: 0;
+}
 input[type="search"],
 textarea {
   font: inherit;
@@ -2966,7 +2976,8 @@ button.add-chip:hover {
 .fr-init,
 .fr-init-input {
   flex: none;
-  width: 30px;
+  width: 34px;
+  padding: 4px 1px;
   text-align: center;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
