@@ -19,7 +19,7 @@ import { INITIATIVE_KEY, IN_FIGHT_KEY, LINK_KEY, extensionPath, pluginId, readLi
 import { MONSTER_KEY, readInstance } from "./instances";
 import { deleteInstance } from "./instanceStore";
 import { duplicateToken, loadDmSettings, migrateLegacy, separateCopies } from "./tokens";
-import { addTokens, followTokens, loadCombat, reconcileConcentration, removeTokens, takeInitiativeRolls } from "./fightStore";
+import { addTokens, followTokens, loadCombat, readInitRoll, reconcileConcentration, removeTokens, takeInitiativeRolls } from "./fightStore";
 import { startMapStats } from "./mapStats";
 import { watchScene } from "../obr/scene";
 import { publishGmKey } from "../obr/sealed";
@@ -199,7 +199,12 @@ function startWatchers(): () => void {
     tracked = now;
     // What was there when the scene opened stays as it is
     if (!before || !(await loadDmSettings()).followTracker) return;
-    const added = items.filter((i) => now.has(i.id) && !before.has(i.id) && i.metadata[IN_FIGHT_KEY] === undefined && (i.layer === "CHARACTER" || i.layer === "MOUNT"));
+    // An initiative roll this extension sent to the tracker (a setting) isn't somebody using its menu
+    const ownRoll = (i: Item) => {
+      const roll = readInitRoll(i.metadata);
+      return !!roll && String((i.metadata[INITIATIVE_KEY] as { count?: unknown } | undefined)?.count) === String(roll.v);
+    };
+    const added = items.filter((i) => now.has(i.id) && !before.has(i.id) && i.metadata[IN_FIGHT_KEY] === undefined && (i.layer === "CHARACTER" || i.layer === "MOUNT") && !ownRoll(i));
     if (added.length) {
       const me = await OBR.player.getId();
       const r = await addTokens(added.map((i) => i.id), { roll: true });
