@@ -1,0 +1,23 @@
+<!doctype html>
+<!--
+  The see-through layer a pop-out panel is dragged over. It stays put at the
+  top-left of Owlbear's window and only grows (while a panel is dragged) and
+  shrinks. The panel's page puts a copy of the panel in it and moves the copy
+  (see src/ui/Panel.tsx); this page itself does nothing.
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>DiceCloud Sheets: drag layer</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <body></body>
+</html>

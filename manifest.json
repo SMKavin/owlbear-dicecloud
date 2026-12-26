@@ -1,0 +1,16 @@
+{
+  "name": "DiceCloud Sheets",
+  "version": "1.0.0",
+  "manifest_version": 1,
+  "author": "DiceCloud Sheets for Owlbear",
+  "description": "Use your DiceCloud character sheet in Owlbear Rodeo: roll checks, attacks and spells, track HP, slots and resources.",
+  "icon": "/owlbear-dicecloud/icon.svg",
+  "background_url": "/owlbear-dicecloud/background.html",
+  "action": {
+    "title": "DiceCloud Sheet",
+    "icon": "/owlbear-dicecloud/icon.svg",
+    "popover": "/owlbear-dicecloud/index.html",
+    "width": 440,
+    "height": 780
+  }
+}
