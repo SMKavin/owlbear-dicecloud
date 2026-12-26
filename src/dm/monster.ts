@@ -209,6 +209,9 @@ export function initiativeBonus(m: Monster): number {
   return typeof m.initiative === "number" ? m.initiative : abilityMod(m.abilities.dex ?? 10);
 }
 
+/** Legendary actions it has a round. */
+export const legendaryPerRound = (m: Pick<Monster, "legendaryActions" | "legendaryCount"> | null | undefined): number => m?.legendaryCount ?? (m?.legendaryActions?.length ? 3 : 0);
+
 export function passivePerception(m: Monster): number {
   return m.senses?.passivePerception ?? 10 + skillBonus(m, "perception");
 }

@@ -35,6 +35,9 @@ class Table {
   me: FakePlayer = { id: "gm", name: "Gina", color: "#f00", role: "GM", connectionId: "conn-gm", metadata: {}, selection: [] };
   others: FakePlayer[] = [];
   notices: string[] = [];
+  local: Item[] = [];
+  scale = { raw: "5ft", parsed: { multiplier: 5, unit: "ft", digits: 0 } };
+  measurement = "CHEBYSHEV";
   /** Every broadcast sent from here. */
   sent: { channel: string; data: any; destination: string }[] = [];
   /** How often items were written. */
@@ -54,6 +57,9 @@ class Table {
     this.me = { id: "gm", name: "Gina", color: "#f00", role: "GM", connectionId: "conn-gm", metadata: {}, selection: [] };
     this.others = [];
     this.notices = [];
+    this.local = [];
+    this.scale = { raw: "5ft", parsed: { multiplier: 5, unit: "ft", digits: 0 } };
+    this.measurement = "CHEBYSHEV";
     this.sent = [];
     this.writes = 0;
   }
@@ -206,6 +212,18 @@ class Table {
         },
         onChange: (l: Listener<Item[]>) => this.listen(this.onItems, l),
       },
+      /** Squares of 100, 5 feet each. */
+      grid: {
+        getDpi: async () => 100,
+        getScale: async () => this.scale,
+        getMeasurement: async () => this.measurement,
+      },
+      /** What only this browser sees. */
+      local: {
+        getItems: async (what?: unknown) => copy(typeof what === "function" ? this.local.filter(what as (i: Item) => boolean) : this.local),
+        addItems: async (items: Item[]) => void (this.local = [...this.local, ...copy(items)]),
+        deleteItems: async (ids: string[]) => void (this.local = this.local.filter((i) => !ids.includes(i.id))),
+      },
     },
   };
 }
@@ -215,4 +233,24 @@ export const isImage = (i: { type: string }) => i.type === "IMAGE";
 export const buildImage = () => {
   throw new Error("Not in tests");
 };
+/** Drawings: whatever they're told, as it was told. */
+const drawing = (type: string) => () => {
+  const item: Record<string, unknown> = { type, id: `${type}-${Math.random()}`, metadata: {}, visible: true };
+  const b: Record<string, unknown> = new Proxy(
+    {},
+    {
+      get: (_, k) =>
+        k === "build"
+          ? () => ({ ...item })
+          : (v: unknown) => {
+              item[String(k)] = v;
+              return b;
+            },
+    },
+  );
+  return b;
+};
+export const buildShape = drawing("SHAPE");
+export const buildCurve = drawing("CURVE");
+export const buildText = drawing("TEXT");
 export default table.obr;

@@ -6,10 +6,12 @@
 import { useSyncExternalStore } from "react";
 import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
+import { readRules } from "../obr/openCalls";
 import { watchScene } from "../obr/scene";
 import { FIGHT_CHANNEL } from "../obr/ids";
 import { type CombatState, readCombat } from "../dm/combat";
 import { readFightMessage } from "../dm/fightStore";
+import { followTableRules } from "../sheet/store";
 import { FightSync, fromBroadcast, fromScene, sceneChanged } from "../dm/fightSync";
 
 export interface SceneSnapshot {
@@ -28,6 +30,8 @@ export interface SceneSnapshot {
 
 let snapshot: SceneSnapshot = { ready: false, loaded: !inOwlbear, items: [], metadata: {} };
 const listeners = new Set<() => void>();
+// A sheet does what this table does at 0 hit points
+followTableRules(() => readRules(snapshot.metadata).at0);
 let started = false;
 /** Which fight copy is newest: see fightSync. */
 let sync: FightSync = {};

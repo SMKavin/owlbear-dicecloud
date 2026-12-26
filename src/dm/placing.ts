@@ -12,6 +12,7 @@ import { type PartyMember, getPartyMembers } from "../obr/party";
 import { concOf, findDef, heldBy, paramsOf, titleOf } from "../rules";
 import { type OwnEffect, newEffectId, ownFrom } from "../sheet/ownEffects";
 import { loadCharacters } from "../storage";
+import type { Made } from "./calls";
 import { type CombatState, type NewEffect, effectFrom } from "./combat";
 import { endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, startEffects, tellSheet, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
@@ -21,8 +22,18 @@ export interface Put {
   on: string[];
   /** Who it isn't on, and why. */
   off: string[];
-  /** Takes it back. */
-  undo: (() => Promise<unknown>)[];
+  /** Where it went, to take it back. */
+  made: Made[];
+}
+
+/** Take an effect back from where it was put: it was a mistake, so nothing follows on it. */
+export async function takeBack(made: readonly Made[]): Promise<void> {
+  for (const m of made) {
+    if (m.on === "fight") await endEffect(m.id, true);
+    else if (m.on === "monster") await endMonsterEffects(m.token, [m.id]);
+    else if (m.token) await tellSheet(m.token, { end: [m.id] });
+    else if (m.player) await ask(m.player, { op: "sheet", character: m.character, note: { end: [m.id] } }).catch(() => undefined);
+  }
 }
 
 /** An effect for combatants, as somebody told it. */
@@ -48,14 +59,14 @@ export function effectsOf(cast: Cast, who: { targets: string[]; source?: string 
   return cast.countOn === "target" ? who.targets.map((t) => ({ ...effect, targets: [t], on: t })) : [effect];
 }
 
-/** Which of the targets the fight itself keeps it on. Someone who isn't in it can't be the source of anything there. */
-export function inTheFight(state: CombatState | undefined, cast: Pick<Cast, "source" | "targets">): { fighting: string[]; alone: Whose[]; source?: string } {
+/** Which of the targets the fight itself keeps it on. Someone who isn't in it can't be the source of anything there (what only the DM sees is in it all the same, from nobody). */
+export function inTheFight(state: CombatState | undefined, cast: Pick<Cast, "source" | "targets" | "secret">): { fighting: string[]; alone: Whose[]; source?: string } {
   const source = state && cast.source ? whoIs(state, cast.source)?.id : undefined;
   const fighting: string[] = [];
   const alone: Whose[] = [];
   for (const t of cast.targets) {
     const c = state && whoIs(state, t);
-    if (c && (source || !cast.source)) fighting.push(c.id);
+    if (c && (source || !cast.source || cast.secret)) fighting.push(c.id);
     else alone.push(t);
   }
   return { fighting, alone, source };
@@ -69,31 +80,36 @@ export function ownerOf(character: string, items: readonly Item[], members: read
   return link?.ownerId ?? members.find((m) => m.info?.characters.some((c) => c.id === character))?.id;
 }
 
-/** Put it on one creature that keeps its own effects. Returns why it couldn't be, or how to take it back. */
-async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Promise<string | (() => Promise<unknown>)> {
+/** Put it on one creature that keeps its own effects. Returns why it couldn't be, or where it went. */
+async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Promise<string | Made> {
   const name = target.name ?? "It";
+  // A sheet is its player's, and a token everybody's
+  if (cast.secret) return `${name} isn't in the turn order: only there can you have one that nobody else sees`;
   const token = items.find((i) => (target.token ? i.id === target.token : !!target.character && readLink(i.metadata)?.characterId === target.character));
   const self = sameCreature(cast.source, target);
+  // (A sheet doesn't tell its player the name of somebody who's still hidden)
+  const by = items.find((i) => !!cast.source?.token && i.id === cast.source.token)?.visible === false ? undefined : cast.source?.name;
   // From nobody in particular: then nobody concentrates on it either
-  const effect: OwnEffect = { ...ownFrom(cast.source ? cast : { ...cast, conc: false }, self || !cast.source ? undefined : { id: cast.source.character, name: cast.source.name ?? "someone" }), id: newEffectId(), at: Date.now() };
+  const effect: OwnEffect = { ...ownFrom(cast.source ? cast : { ...cast, conc: false }, self || !cast.source ? undefined : { id: cast.source.character, name: by ?? "someone" }), id: newEffectId(), at: Date.now() };
+  if (effect.conc && effect.by?.id && cast.since) effect.since = cast.since;
   if (token && readInstance(token)) {
     await giveMonster(token.id, [effect]);
     if (self && effect.conc) await setConcentrationOn(token.id, heldBy(cast.name));
-    return () => endMonsterEffects(token.id, [effect.id]);
+    return { on: "monster", token: token.id, id: effect.id };
   }
   const character = target.character ?? readLink(token?.metadata)?.characterId;
   if (!character) return `${name} isn't in the turn order: add it there first`;
   if (token) {
     // Its player's browser takes it from there, now or when they're back
     await tellSheet(token.id, { add: [effect] });
-    return () => tellSheet(token.id, { end: [effect.id] });
+    return { on: "sheet", token: token.id, character, id: effect.id };
   }
   const owner = ownerOf(character, items, await getPartyMembers()) ?? (loadCharacters().some((c) => c.id === character) ? await OBR.player.getId() : undefined);
   const away = `${name}'s player isn't here, and there's no token of theirs on this map`;
   if (!owner) return away;
   try {
     const answer = await ask(owner, { op: "sheet", character, note: { add: [effect] } });
-    return answer.ok ? () => ask(owner, { op: "sheet", character, note: { end: [effect.id] } }) : `${name}: ${answer.text ?? "it couldn't be put on the sheet"}`;
+    return answer.ok ? { on: "sheet", character, player: owner, id: effect.id } : `${name}: ${answer.text ?? "it couldn't be put on the sheet"}`;
   } catch (err) {
     if (err instanceof NoAnswer) return away;
     throw err;
@@ -102,7 +118,7 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
 
 /** Put an effect on creatures. */
 export async function putEffect(cast: Cast): Promise<Put> {
-  const out: Put = { on: [], off: [], undo: [] };
+  const out: Put = { on: [], off: [], made: [] };
   if (!inOwlbear) throw new Error("This works in an Owlbear room.");
   await whenReady();
   const state = await loadCombat();
@@ -111,7 +127,7 @@ export async function putEffect(cast: Cast): Promise<Put> {
     const r = await startEffects(effectsOf(cast, { targets: fighting, source }), cast.since);
     const names = new Map(r?.state.combatants.map((c) => [c.id, c.name]));
     for (const e of r?.result ?? []) {
-      out.undo.push(() => endEffect(e.id, true));
+      out.made.push({ on: "fight", id: e.id });
       out.on.push(...e.targets.map((t) => names.get(t) ?? "someone"));
     }
   }
@@ -121,7 +137,7 @@ export async function putEffect(cast: Cast): Promise<Put> {
       const done = await putAlone(cast, t, items);
       if (typeof done === "string") out.off.push(done);
       else {
-        out.undo.push(done);
+        out.made.push(done);
         out.on.push(t.name ?? "someone");
       }
     }

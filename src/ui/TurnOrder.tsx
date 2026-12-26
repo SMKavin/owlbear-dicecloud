@@ -8,6 +8,7 @@ import { useApp } from "./context";
 import { useFight } from "./dm/hooks";
 import { useScene } from "./sceneStore";
 import { readLink } from "../obr/ids";
+import { readRules } from "../obr/openCalls";
 import { HEALTH_LABEL } from "../dm/instances";
 import type { CombatState, FightRow, FightView } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
@@ -18,6 +19,7 @@ import type { Holder } from "./effects/change";
 import { useCreatures } from "./effects/creatures";
 import { EffectInfo } from "./effects/EffectInfo";
 import { EffectWindow } from "./effects/EffectWindow";
+import { endMyTurn, noteReaction } from "./effects/reaction";
 import { Todos } from "./effects/Todos";
 
 export function Chips({ row, onCondition, onEffect, onConcentration }: { row: FightRow; onCondition?: (c: string) => void; onEffect?: (id: string) => void; onConcentration?: () => void }) {
@@ -59,9 +61,15 @@ export function Chips({ row, onCondition, onEffect, onConcentration }: { row: Fi
 
 /** What everyone at the table should know about someone, before its chips: it can't act, attacks against it have advantage. */
 export function RowHints({ row }: { row: FightRow }) {
-  const { against, cantAct } = row;
+  const { against, cantAct, dying } = row;
+  const [made, failed] = dying ?? [0, 0];
   return (
     <>
+      {dying ? (
+        <span className={`chip small dying ${failed >= 3 ? "dead" : made >= 3 ? "stable" : ""}`} title={failed >= 3 ? "Three failed death saves" : made >= 3 ? "At 0 hit points, and stable: no more death saves unless it's hurt" : `At 0 hit points. Death saves: ${made} made, ${failed} failed`}>
+          {failed >= 3 ? "dead" : made >= 3 ? "stable" : `dying: ${made} ✓ ${failed} ✗`}
+        </span>
+      ) : null}
       {cantAct ? (
         <span className="chip small cant" title={`${cantAct}: can't take actions`}>
           can't act
@@ -74,6 +82,29 @@ export function RowHints({ row }: { row: FightRow }) {
       ) : null}
     </>
   );
+}
+
+/** Whether it still has its reaction. `change`: for whoever may say so. */
+export function Reaction({ row, started, change }: { row: FightRow; started: boolean; change?: (used: boolean) => void }) {
+  const { reactions } = readRules(useScene().metadata);
+  if (!reactions || !started) return null;
+  if (row.reacted) {
+    const title = `${row.name}'s reaction is used, until ${row.name}'s next turn starts`;
+    return change ? (
+      <button type="button" className="chip small reacted" title={`${title}. Click to give it back`} onClick={() => change(false)}>
+        reaction used <span aria-hidden>×</span>
+      </button>
+    ) : (
+      <span className="chip small reacted" title={title}>
+        reaction used
+      </span>
+    );
+  }
+  return change && row.health !== "down" ? (
+    <button type="button" className="fr-add" title={`${row.name} used its reaction (an opportunity attack, Shield): it has none until its next turn starts`} onClick={() => change(true)}>
+      Reaction
+    </button>
+  ) : null;
 }
 
 export function HpText({ row }: { row: FightRow }) {
@@ -101,7 +132,7 @@ export function AcText({ row }: { row: FightRow }) {
   );
 }
 
-function PlayerRow({ row, me, onEffect, onAdd, children }: { row: FightRow; me?: string; onEffect: (id: string) => void; onAdd?: () => void; children?: ReactNode }) {
+function PlayerRow({ row, me, started, onEffect, onAdd, onReaction, children }: { row: FightRow; me?: string; started: boolean; onEffect: (id: string) => void; onAdd?: () => void; onReaction?: (used: boolean) => void; children?: ReactNode }) {
   const mine = !!me && row.owner === me;
   return (
     <li className={`fr ${row.turn ? "turn" : ""} ${row.health === "down" ? "out" : ""} ${mine ? "mine" : ""}`} aria-current={row.turn ? "step" : undefined}>
@@ -127,6 +158,7 @@ function PlayerRow({ row, me, onEffect, onAdd, children }: { row: FightRow; me?:
               + Effect
             </button>
           ) : null}
+          <Reaction row={row} started={started} change={onReaction} />
         </span>
         {children}
       </span>
@@ -142,6 +174,31 @@ export function holderOf(row: FightRow, state: CombatState | undefined): Holder 
 /** Who acts after the current turn, among those this viewer sees. */
 export function nextUp(view: FightView): FightRow | undefined {
   return view.next ? view.rows.find((r) => r.id === view.next) : undefined;
+}
+
+/** On the player's own turn: over to the next, if the GM lets players do that. */
+export function EndTurn({ view }: { view: FightView }) {
+  const { player, showToast } = useApp();
+  const { endTurn } = readRules(useScene().metadata);
+  const [busy, setBusy] = useState(false);
+  const current = view.started ? view.rows.find((r) => r.turn) : undefined;
+  if (!endTurn || !current || !player.id || current.owner !== player.id) return null;
+  return (
+    <button
+      type="button"
+      className="primary small end-turn"
+      disabled={busy}
+      title={`${current.name} is done: the next in the turn order is up`}
+      onClick={() => {
+        setBusy(true);
+        void endMyTurn({ combatant: current.id })
+          .catch((err) => showToast((err as Error)?.message || String(err), "error"))
+          .finally(() => setBusy(false));
+      }}
+    >
+      End turn
+    </button>
+  );
 }
 
 /** The rows of the player's own characters. */
@@ -174,9 +231,10 @@ export function FightHeadline({ view, me, mineTokens }: { view: FightView; me?: 
 
 /** Players' turn order. */
 export function PlayerFight() {
-  const { player } = useApp();
+  const { player, showToast } = useApp();
   const { state, view, ready, loaded } = useFight();
   const creatures = useCreatures();
+  const tell = (what: Promise<unknown>) => void what.catch((err) => showToast((err as Error)?.message || String(err), "error"));
   const [info, setInfo] = useState<{ row: string; effect: string }>();
   const [adding, setAdding] = useState<string>();
   const names = useMemo(() => new Map(view?.rows.map((r) => [r.id, r.name])), [view]);
@@ -193,13 +251,22 @@ export function PlayerFight() {
           <FightHeadline view={view} me={player.id} />
         </div>
         {mineNext ? <div className="pf-next">You're next ({next!.name})</div> : next && !next.turn ? <div className="muted small">Next: {next.name}</div> : null}
+        <EndTurn view={view} />
       </div>
       {view.rows.length ? (
         <ol className="fr-list">
           {view.rows.map((r) => {
             const mine = !!player.id && r.owner === player.id;
             return (
-              <PlayerRow key={r.id} row={r} me={player.id} onEffect={(id) => setInfo({ row: r.id, effect: id })} onAdd={mine ? () => setAdding(r.id) : undefined}>
+              <PlayerRow
+                key={r.id}
+                row={r}
+                me={player.id}
+                started={view.started}
+                onEffect={(id) => setInfo({ row: r.id, effect: id })}
+                onAdd={mine ? () => setAdding(r.id) : undefined}
+                onReaction={mine ? (used) => tell(noteReaction({ combatant: r.id }, used, player.role)) : undefined}
+              >
                 {mine ? <Todos state={state} only={r.id} names={names} /> : null}
               </PlayerRow>
             );
@@ -219,7 +286,7 @@ export function PlayerFight() {
  * the turn order, and rolls initiative while the character hasn't any.
  */
 export function TurnBanner({ onOpen, characterId, onRoll }: { onOpen?: () => void; characterId?: string; onRoll?: (e: MouseEvent) => void }) {
-  const { player } = useApp();
+  const { player, showToast } = useApp();
   const { items } = useScene();
   const { view } = useFight();
   if (!view || !view.rows.length) return null;
@@ -230,6 +297,7 @@ export function TurnBanner({ onOpen, characterId, onRoll }: { onOpen?: () => voi
   // This sheet's character: does it still need to roll?
   const tokens = characterId ? items.filter((i) => readLink(i.metadata)?.characterId === characterId).map((i) => i.id) : undefined;
   const here = tokens ? view.rows.filter((r) => r.tokenId && tokens.includes(r.tokenId)) : [];
+  const own = here.find((r) => r.owner === player.id);
   const toRoll = !!onRoll && (here.length ? here.some((r) => r.init === undefined) : !view.started && !!tokens?.length);
   return (
     <div className={`turn-banner ${mine ? "mine" : ""} ${mineNext ? "soon" : ""}`}>
@@ -245,6 +313,14 @@ export function TurnBanner({ onOpen, characterId, onRoll }: { onOpen?: () => voi
           Roll initiative
         </button>
       ) : null}
+      {own && !toRoll ? (
+        <Reaction
+          row={own}
+          started={view.started}
+          change={(used) => void noteReaction({ combatant: own.id }, used, player.role).catch((err) => showToast((err as Error)?.message || String(err), "error"))}
+        />
+      ) : null}
+      {mine ? <EndTurn view={view} /> : null}
     </div>
   );
 }

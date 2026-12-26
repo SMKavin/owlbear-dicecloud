@@ -10,6 +10,7 @@ import OBR, { Curve, Image, Item, Text, buildCurve, buildShape, buildText, isIma
 import { pluginId } from "../obr/ids";
 import { readShownAc, statBubblesBarId } from "../obr/bubbles";
 import { watchScene } from "../obr/scene";
+import { tokenBox } from "../obr/tokenBox";
 import { MonsterInstance, healthTier, readInstance } from "./instances";
 import { MapStats, loadDmSettings } from "./tokens";
 import { onDm } from "./store";
@@ -33,16 +34,6 @@ export function roundedRect(width: number, height: number, radius: number, steps
   corner(r, height - r, Math.PI / 2);
   corner(r, r, Math.PI);
   return pts;
-}
-
-/** A token's box on the map (unrotated), from its image size, grid and scale. */
-export function tokenBox(item: Image, sceneDpi: number): { left: number; top: number; width: number; height: number } {
-  const k = sceneDpi / (item.grid.dpi || sceneDpi);
-  const width = Math.abs(item.image.width * k * (item.scale.x || 1));
-  const height = Math.abs(item.image.height * k * (item.scale.y || 1));
-  const left = item.position.x - item.grid.offset.x * k * Math.abs(item.scale.x || 1);
-  const top = item.position.y - item.grid.offset.y * k * Math.abs(item.scale.y || 1);
-  return { left, top, width, height };
 }
 
 /** The items that show one monster's HP and AC. */

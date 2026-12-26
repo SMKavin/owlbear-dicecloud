@@ -51,7 +51,7 @@ export function editOf(item: Pick<Item, "id" | "metadata">): TokenEdit | undefin
   return was && differ(was, now) ? { token: item.id, at: was.at, was, now } : undefined;
 }
 
-const KEYS = ["hp", "maxHp", "ownMax", "tempHp", "quiet", "ac", "acFrom", "armored", "conc", "concAt", "init", "initAdv", "dex", "has", "fx", "def", "saves", "mods", "dc", "cast", "lvl", "cls"] as const satisfies readonly (keyof Vitals)[];
+const KEYS = ["hp", "maxHp", "ownMax", "tempHp", "quiet", "ac", "acFrom", "armored", "conc", "concAt", "ds", "init", "initAdv", "dex", "has", "fx", "def", "saves", "mods", "skills", "passive", "dc", "cast", "lvl", "cls"] as const satisfies readonly (keyof Vitals)[];
 
 const same = (a: Partial<TokenVitals>, b: Partial<TokenVitals>) => KEYS.every((k) => JSON.stringify(a[k]) === JSON.stringify(b[k]));
 

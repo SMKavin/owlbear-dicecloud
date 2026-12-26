@@ -125,6 +125,12 @@ export interface Settings {
   fightEffects: boolean;
   /** After a spell or feature is used, put its effect on somebody: on the character by itself, or asking who it's on. */
   placeEffects: boolean;
+  /** A small window on the map when there's something to roll. */
+  rollPrompts: boolean;
+  /** Tell this player when it's their turn, and when they're next. */
+  turnNotices: boolean;
+  /** Move this player's map to whoever's turn it is. */
+  followTurn: boolean;
   dicecloudUrl: string;
 }
 
@@ -138,6 +144,9 @@ export const DEFAULT_SETTINGS: Settings = {
   preparedOnly: false,
   fightEffects: true,
   placeEffects: true,
+  rollPrompts: true,
+  turnNotices: true,
+  followTurn: false,
   dicecloudUrl: "https://dicecloud.com",
 };
 

@@ -3,10 +3,13 @@ import { onToken, readCombat } from "../dm/combat";
 import { conditionsByToken } from "../dm/conditionNames";
 import { damage, heal, readInstance } from "../dm/instances";
 import { updateInstance } from "../dm/instanceStore";
+import { struckAtZero } from "../dm/atZero";
 import { getMonster } from "../dm/library";
 import { type Situation, cannot, damageTaken } from "../engine/situation";
 import { inOwlbear, whenReady } from "./env";
 import { writeBubbleStats } from "./bubbles";
+import { leaveNote, newNoteId } from "./inbox";
+import { readRules } from "./openCalls";
 import {
   BUBBLES_KEY,
   INITIATIVE_KEY,
@@ -162,6 +165,8 @@ export interface AppliedChange {
   skipped?: string;
   /** "resistant", "immune", "concentration: DC 12"… */
   note?: string;
+  /** Death saves a character failed because of it. */
+  struck?: number;
 }
 
 /**
@@ -177,7 +182,7 @@ export async function applyToSelected(amount: number, kind: "damage" | "healing"
 }
 
 /** The same for these tokens. What's on each (Stoneskin, a rage on the sheet) counts for what it resists. */
-export async function applyToTokens(ids: string[], amount: number, kind: "damage" | "healing", damageType?: string, magical = false): Promise<AppliedChange[]> {
+export async function applyToTokens(ids: string[], amount: number, kind: "damage" | "healing", damageType?: string, magical = false, crit = false, more = false): Promise<AppliedChange[]> {
   if (!(await sceneReady())) throw new Error("Open a scene first.");
   const [items, all, metadata] = await Promise.all([OBR.scene.items.getItems(ids), OBR.scene.items.getItems(), OBR.scene.getMetadata()]);
   const fight = readCombat(metadata);
@@ -185,13 +190,14 @@ export async function applyToTokens(ids: string[], amount: number, kind: "damage
   const onIt = (item: Item) => onToken(fight, item, conditions.get(item.id) ?? [], true);
   /** Characters and plain tokens: what to take off (or give), and where to say how it went. */
   const plans = new Map<string, { amount: number; note?: string; at: number }>();
+  const { at0 } = readRules(metadata);
   const results: AppliedChange[] = [];
   for (const item of items) {
     const name = item.name || "Token";
     // A monster: its resistances count
     const inst = readInstance(item);
     if (inst) {
-      results.push(await applyToMonster(item.id, inst.monsterId, name, amount, kind, damageType, onIt(item), magical));
+      results.push(await applyToMonster(item.id, inst.monsterId, name, amount, kind, damageType, onIt(item), magical, crit));
       continue;
     }
     const b = readBubbles(item);
@@ -224,14 +230,16 @@ export async function applyToTokens(ids: string[], amount: number, kind: "damage
         bubbles["health"] = next.hp;
         if (temp) bubbles["temporary health"] = next.tempHp;
         item.metadata[BUBBLES_KEY] = bubbles;
-        results[plan.at] = { name: results[plan.at].name, before: b.hp, after: next.hp, tempBefore: b.tempHp, tempAfter: temp ? next.tempHp : undefined, note: plan.note };
+        const struck = kind === "damage" && at0 && !more && readLink(item.metadata) ? struckAtZero(b, plan.amount, crit) : undefined;
+        if (struck) leaveNote(item.metadata, { id: newNoteId(), t: Date.now(), struck: struck.note });
+        results[plan.at] = { name: results[plan.at].name, before: b.hp, after: next.hp, tempBefore: b.tempHp, tempAfter: temp ? next.tempHp : undefined, note: [plan.note, struck?.text].filter(Boolean).join("; ") || undefined, struck: struck?.failed };
       }
     });
   }
   return results;
 }
 
-async function applyToMonster(tokenId: string, monsterId: string, name: string, amount: number, kind: "damage" | "healing", damageType: string | undefined, on: Situation, magical: boolean): Promise<AppliedChange> {
+async function applyToMonster(tokenId: string, monsterId: string, name: string, amount: number, kind: "damage" | "healing", damageType: string | undefined, on: Situation, magical: boolean, crit: boolean): Promise<AppliedChange> {
   const barred = kind === "healing" ? cannot(on, "heal") : [];
   if (barred.length) return { name, skipped: `it can't regain hit points (${barred.join(", ")})` };
   const monster = await getMonster(monsterId).catch(() => undefined);
@@ -241,8 +249,10 @@ async function applyToMonster(tokenId: string, monsterId: string, name: string, 
     const tempBefore = inst.tempHp;
     const notes: string[] = [];
     if (kind === "damage") {
-      const r = damage(inst, monster, amount, damageType, magical, on);
+      const rose = inst.rises;
+      const r = damage(inst, monster, amount, damageType, magical, on, crit);
       if (r.reason) notes.push(r.because ?? r.reason);
+      if (rose && !inst.rises) notes.push("it won't get up again");
       if (r.concentrationDc) notes.push(`concentration save DC ${r.concentrationDc}`);
     } else heal(inst, amount);
     out = {

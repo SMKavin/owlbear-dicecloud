@@ -11,6 +11,7 @@
 import OBR from "@owlbear-rodeo/sdk";
 import type { DiceRequest, DiceRoller, RollMeta } from "../engine/dice";
 import type { Advantage, RollCard, Visibility } from "../engine/rollCard";
+import type { AttackTarget } from "../engine/executor";
 import type { Situation } from "../engine/situation";
 import type { RollJob } from "../sheet/rollJobs";
 import type { LocalState } from "../sheet/state";
@@ -26,6 +27,8 @@ export interface RollTicket {
   visibility: Visibility;
   /** What was on the character. */
   situation: Situation;
+  /** Who its attacks were aimed at. */
+  target?: AttackTarget;
   /** The character is the player's own: its sheet changes with the roll. */
   editable: boolean;
   /** Someone else's character: its state as the page had it. */

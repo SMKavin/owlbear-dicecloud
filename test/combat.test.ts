@@ -438,6 +438,23 @@ describe("what players see", () => {
     expect(v.hiddenCount).toBe(0);
   });
 
+  it("doesn't tell players whose a hidden creature's spell is, nor who else a spell is on that they can't see", () => {
+    const { s, tokens } = make();
+    startCombat(s);
+    addEffect(s, effect({ name: "Hold Person", targets: ["ann"], source: "lurker" }));
+    addEffect(s, effect({ name: "Bless", targets: ["ann", "lurker"], source: "ann", concentration: true }));
+    const chips = (role: "GM" | "PLAYER") => viewOf(s, role, tokens).rows.find((r) => r.name === "Ann")!.effects.map((e) => [e.name, e.from, e.onto]);
+    expect(chips("GM")).toEqual([
+      ["Hold Person", "Lurker", undefined],
+      ["Bless", "Ann", "Lurker"],
+    ]);
+    expect(chips("PLAYER")).toEqual([
+      ["Hold Person", undefined, undefined],
+      ["Bless", "Ann", undefined],
+    ]);
+    expect(JSON.stringify(viewOf(s, "PLAYER", tokens))).not.toMatch(/Lurker/);
+  });
+
   it("shows the GM everything, marking what players can't see", () => {
     const { s, tokens } = make();
     startCombat(s);

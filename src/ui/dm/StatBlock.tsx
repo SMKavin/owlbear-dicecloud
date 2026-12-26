@@ -2,7 +2,7 @@
  * A monster's stat block. With roll handlers (the combat sheet) every bonus,
  * attack and damage figure is a button that rolls it.
  */
-import { type MouseEvent, useMemo } from "react";
+import { type MouseEvent, type ReactNode, useMemo } from "react";
 import { type ActionUse, usesOf } from "../../dm/actionEffects";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
@@ -128,7 +128,7 @@ export function ActionEntry({ action, by, rolls, uses, brief }: { action: Monste
               key={i}
               type="button"
               className="roll-chip use"
-              title={u.damageOnly ? "Choose who it's on, roll their saves, and take it off their hit points" : "Choose who it's on: their saves are rolled, and whoever fails has it"}
+              title={u.damageOnly ? "Choose who it's on: once they've saved, it comes off their hit points" : "Choose who it's on: once they've saved, whoever failed has it"}
               onClick={() => rolls.use!(action, u)}
             >
               <Icon name="sparkle" size={12} /> {u.label}…
@@ -159,6 +159,7 @@ export function StatBlock({
   sourceName,
   showHeader = true,
   brief,
+  aim,
 }: {
   monster: Monster;
   rolls?: StatBlockRolls;
@@ -167,6 +168,8 @@ export function StatBlock({
   showHeader?: boolean;
   /** Long descriptions fold away (for pop-out panels). */
   brief?: boolean;
+  /** Over its actions: who they're aimed at. */
+  aim?: ReactNode;
 }) {
   const skills = Object.entries(m.skills ?? {});
   const defenses: [string, string][] = [
@@ -276,6 +279,7 @@ export function StatBlock({
               {title}
               {key === "legendaryActions" && m.legendaryCount ? <span className="muted small"> ({m.legendaryCount} a round)</span> : null}
             </h3>
+            {key === "actions" ? aim : null}
             {list.map((a, i) => (
               <ActionEntry key={`${a.name}-${i}`} action={a} by={m.name} rolls={rolls} uses={uses} brief={brief} />
             ))}

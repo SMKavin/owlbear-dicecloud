@@ -12,6 +12,8 @@ import { ordinal } from "../engine/format";
 import type { Advantage } from "../engine/rollCard";
 import type { AttackKind } from "../rules";
 import { ACTION_TYPE_LABELS, propFromVariable, spellSlotLevel } from "./model";
+import { skillNamed } from "./numbers";
+import type { DeathSaveCount } from "./state";
 import type { CharacterStore } from "./store";
 
 export type RollJob =
@@ -28,10 +30,10 @@ export type RollJob =
   /** The Constitution save damage asks for while concentrating. */
   | { kind: "concentration"; dc: number; name: string }
   /** A save (or a check) against an effect on the character. */
-  | { kind: "against"; ability: string; check?: boolean; dc?: number; name: string; adv?: 1 | -1 }
+  | { kind: "against"; ability: string; check?: boolean; dc?: number; name: string; adv?: 1 | -1; /** A check with this skill: "sleight of hand". */ skill?: string; /** ...or this one, if it's better. */ or?: string; /** The DM asked for it: it isn't against anything. */ plain?: boolean }
   | { kind: "formula"; formula: string }
   /** Added to a roll made a moment ago (Guidance's 1d4, Hex's damage), or a spell's dice the sheet doesn't have. */
-  | { kind: "extra"; title: string; subtitle?: string; parts: ExtraPart[] }
+  | { kind: "extra"; title: string; subtitle?: string; parts: ExtraPart[]; /** It's known already who it's for. */ aimed?: boolean }
   | { kind: "rest"; rest: "shortRest" | "longRest" };
 
 export interface ExtraPart {
@@ -154,32 +156,9 @@ export function planRoll(store: CharacterStore, job: RollJob): PlannedRoll | und
   }
 }
 
-export interface DeathSaveCount {
-  successes: number;
-  failures: number;
-  maxSuccesses: number;
-  maxFailures: number;
-}
-
 /** Death saves so far: DiceCloud's own count if the character tracks them there, else the one kept here. */
-export function deathSaves(store: CharacterStore): DeathSaveCount {
-  const own = store.sheet?.deathSaves;
-  if (!own) return { ...store.state.deathSaves, maxSuccesses: 3, maxFailures: 3 };
-  return {
-    successes: Number(own.successes.value) || 0,
-    failures: Number(own.failures.value) || 0,
-    maxSuccesses: Number(own.successes.total) || 3,
-    maxFailures: Number(own.failures.total) || 3,
-  };
-}
-
-export function setDeathSaves(store: CharacterStore, successes: number, failures: number) {
-  const own = store.sheet?.deathSaves;
-  if (!own) return store.setDeathSaves(successes, failures);
-  const now = deathSaves(store);
-  if (successes !== now.successes) store.setAttributeValue(own.successes._id, successes);
-  if (failures !== now.failures) store.setAttributeValue(own.failures._id, failures);
-}
+export const deathSaves = (store: CharacterStore): DeathSaveCount => store.deathCount();
+export const setDeathSaves = (store: CharacterStore, successes: number, failures: number) => store.setDeathCount(successes, failures);
 
 function planDeathSave(store: CharacterStore): PlannedRoll {
   const action = store.sheet?.deathSaves?.action;
@@ -293,22 +272,31 @@ async function runExtra(exec: ActionExecutor, title: string, parts: readonly Ext
 
 function planAgainst(store: CharacterStore, job: Extract<RollJob, { kind: "against" }>): PlannedRoll {
   const sheet = store.sheet!;
-  const word = job.ability.replace(/^./, (c) => c.toUpperCase());
+  const cap = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+  const first = job.skill ? skillNamed(sheet, job.skill) : undefined;
+  const other = job.or ? skillNamed(sheet, job.or) : undefined;
+  const better = !!other && (Number(other.value) || 0) > (Number(first?.value) || 0);
+  const skill = better ? other : first;
+  const words = job.skill ? `${cap(better ? job.or! : job.skill)} check` : `${cap(job.ability)} ${job.check ? "check" : "save"}`;
   const save = job.check ? undefined : sheet.saves.find((p) => p.variableName === `${job.ability}Save` || p.ability === job.ability);
   const ability = sheet.abilities.find((p) => p.variableName === job.ability);
   return {
-    title: job.name,
-    subtitle: `${job.dc !== undefined ? `DC ${job.dc} ` : ""}${word} ${job.check ? "check" : "save"}`,
+    title: job.plain ? words : job.name,
+    subtitle: job.plain ? `The GM asked for it${job.dc !== undefined ? `, DC ${job.dc}` : ""}` : `${job.dc !== undefined ? `DC ${job.dc} ` : ""}${words}`,
     run: async (exec, chosen) => {
       const adv = chosen || job.adv || 0;
-      if (save) await rollSkill(exec, save, adv);
+      if (skill) await rollSkill(exec, skill, adv);
+      else if (save) await rollSkill(exec, save, adv);
       else if (ability) await rollAbilityCheck(exec, ability, adv);
-      else await rollFormula(exec, "1d20", `${word} ${job.check ? "check" : "save"}`);
+      else await rollFormula(exec, "1d20", words);
       const entry = exec.entries.find((x) => x.kind === "save" || x.kind === "check" || x.kind === "roll");
-      if (!entry || typeof entry.total !== "number" || job.dc === undefined) return;
+      if (!entry || typeof entry.total !== "number") return;
+      const fails = exec.entries.some((x) => x.kind === "error" && /\bfails?\b/.test(x.text ?? ""));
+      if (fails) entry.success = false;
+      if (job.dc === undefined) return;
       entry.dc = job.dc;
-      entry.success = entry.total >= job.dc && !exec.entries.some((x) => x.kind === "error" && /\bfails?\b/.test(x.text ?? ""));
-      exec.entries.push({ kind: entry.success ? "info" : "error", text: entry.success ? `Shakes off ${job.name}` : `${job.name} goes on` });
+      entry.success = entry.total >= job.dc && !fails;
+      if (!job.plain) exec.entries.push({ kind: entry.success ? "info" : "error", text: job.or ? (entry.success ? `Held out against ${job.name}` : `${job.name} works`) : entry.success ? `Saved against ${job.name}` : `Failed against ${job.name}` });
     },
   };
 }

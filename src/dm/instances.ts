@@ -15,13 +15,23 @@ import type { Situation } from "../engine/situation";
 import type { OwnEffect } from "../sheet/ownEffects";
 import { CONDITIONS_KEY, pluginId } from "../obr/ids";
 import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
+import { traitsOf } from "./traits";
 
 export const MONSTER_KEY = pluginId("monster");
+
+/** A blow, as it landed: how much, of what kind, and whether it was a critical hit. */
+export interface Blow {
+  n: number;
+  t?: string;
+  c?: boolean;
+}
 
 export interface HpChange {
   at: number;
   label: string;
   before: { hp: number; tempHp: number };
+  /** It was damage. */
+  d?: Blow;
 }
 
 export interface MonsterInstance {
@@ -51,6 +61,10 @@ export interface MonsterInstance {
   spent?: Record<string, number>;
   legendaryUsed?: number;
   legendaryResistanceUsed?: number;
+  /** Kinds of damage it took since its last turn: fire stops a troll's regeneration. */
+  took?: string[];
+  /** At 0 hit points, but it gets up again on its turn: it isn't out of the fight yet. */
+  rises?: boolean;
   notes?: string;
   /** The token it's on (same as id). */
   tokenId?: string;
@@ -80,6 +94,8 @@ interface MonsterRecord {
   sp?: Record<string, number>;
   lg?: number;
   lr?: number;
+  tk?: string[];
+  ri?: 1;
   notes?: string;
   h?: HpChange[];
   /** Backup of the HP and AC, used if the Stat Bubbles fields are removed. */
@@ -143,6 +159,8 @@ export function readInstance(item: Pick<Item, "id" | "metadata" | "visible">): M
     spent: r.sp,
     legendaryUsed: r.lg,
     legendaryResistanceUsed: r.lr,
+    took: Array.isArray(r.tk) && r.tk.length ? r.tk : undefined,
+    rises: r.ri ? true : undefined,
     notes: r.notes,
     tokenId: item.id,
     history: r.h,
@@ -186,6 +204,8 @@ function toRecord(inst: MonsterInstance): MonsterRecord {
   if (inst.spent && Object.keys(inst.spent).length) r.sp = inst.spent;
   if (inst.legendaryUsed) r.lg = inst.legendaryUsed;
   if (inst.legendaryResistanceUsed) r.lr = inst.legendaryResistanceUsed;
+  if (inst.took?.length) r.tk = inst.took;
+  if (inst.rises && inst.hp <= 0) r.ri = 1;
   if (inst.notes) r.notes = inst.notes.slice(0, 2000);
   if (inst.history?.length) r.h = inst.history.slice(-HISTORY_KEEP);
   return r;
@@ -248,8 +268,8 @@ export function nextNumber(monsterId: string, existing: Pick<MonsterInstance, "m
   return max + 1;
 }
 
-function remember(inst: MonsterInstance, label: string) {
-  const history = [...(inst.history ?? []), { at: Date.now(), label, before: { hp: inst.hp, tempHp: inst.tempHp } }];
+function remember(inst: MonsterInstance, label: string, d?: Blow) {
+  const history = [...(inst.history ?? []), { at: Date.now(), label, before: { hp: inst.hp, tempHp: inst.tempHp }, ...(d ? { d } : {}) }];
   inst.history = history.slice(-HISTORY_KEEP);
 }
 
@@ -266,10 +286,13 @@ export interface DamageResult {
   dropped: boolean;
 }
 
-/** `on`: what's on it, which can make it resist (Stoneskin). */
-export function damage(inst: MonsterInstance, monster: Monster | undefined, amount: number, type?: string, magical = false, on: Situation = []): DamageResult {
+/** `on`: what's on it, which can make it resist (Stoneskin). `crit`: from a critical hit. */
+export function damage(inst: MonsterInstance, monster: Monster | undefined, amount: number, type?: string, magical = false, on: Situation = [], crit = false): DamageResult {
   const adjusted = adjustDamage(monster, amount, type, magical, on);
-  remember(inst, `${adjusted.amount} ${type ?? ""} damage`.replace(/\s+/g, " ").trim());
+  remember(inst, `${adjusted.amount} ${type ?? ""} damage`.replace(/\s+/g, " ").trim(), { n: adjusted.amount, ...(type ? { t: type } : {}), ...(crit ? { c: true } : {}) });
+  if (type && adjusted.amount > 0 && !inst.took?.includes(type)) inst.took = [...(inst.took ?? []), type];
+  // Fire on a troll that's down: it stays down
+  if (inst.rises && type && adjusted.amount > 0 && traitsOf(monster).regeneration?.unless.includes(type)) delete inst.rises;
   const absorbed = Math.min(inst.tempHp, adjusted.amount);
   inst.tempHp -= absorbed;
   const before = inst.hp;
@@ -301,7 +324,23 @@ export function undoHp(inst: MonsterInstance): boolean {
   if (!last) return false;
   inst.hp = last.before.hp;
   inst.tempHp = last.before.tempHp;
+  if (last.d?.t) neverTook(inst, [last.d.t]);
   return true;
+}
+
+/** That damage was taken back: as if it never was, unless another blow was of the same kind. */
+export function neverTook(inst: MonsterInstance, kinds: readonly string[]) {
+  const rest = inst.took?.filter((k) => !kinds.includes(k));
+  inst.took = rest?.length ? rest : undefined;
+}
+
+/** The blow it took last, all of its kinds of damage together (a flaming sword's fire comes with its steel). */
+export function lastBlow(inst: Pick<MonsterInstance, "history">, now = Date.now()): { n: number; types: string[]; crit: boolean } | undefined {
+  const all = inst.history ?? [];
+  const last = all[all.length - 1];
+  if (!last?.d || now - last.at > 6000) return undefined;
+  const parts = all.filter((h) => h.d && last.at - h.at < 400).map((h) => h.d!);
+  return { n: parts.reduce((s, d) => s + d.n, 0), types: parts.flatMap((d) => (d.t && d.n > 0 ? [d.t] : [])), crit: parts.some((d) => !!d.c) };
 }
 
 export type HealthTier = "unhurt" | "hurt" | "bloodied" | "down";

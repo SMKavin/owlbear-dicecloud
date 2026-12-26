@@ -3,9 +3,13 @@
  * be the fight's (the GM's browser changes that), or the creature's own (on
  * its player's sheet, or on the monster).
  */
+import OBR from "@owlbear-rodeo/sdk";
 import type { FightEffectChip } from "../../dm/combat";
-import { changeEffect, endEffect, endMonsterEffects, freeFrom, setMonsterEffect, tellSheet, tryToEnd } from "../../dm/fightStore";
+import { changeEffect, endEffect, endMonsterEffects, freeFrom, giveMonster, putBack, setMonsterEffect, tellSheet, tryToEnd } from "../../dm/fightStore";
+import { readInstance } from "../../dm/instances";
 import { NoAnswer, THE_GM, type Whose, ask } from "../../obr/ask";
+import { inOwlbear } from "../../obr/env";
+import { readVitals } from "../../obr/ids";
 import type { SheetNote } from "../../obr/inbox";
 import { titleOf } from "../../rules";
 import type { CharacterStore } from "../../sheet/store";
@@ -45,17 +49,39 @@ async function toSheet(holder: Holder, from: From, note: Omit<SheetNote, "id" | 
   }
 }
 
-/** End it: for the one it's shown on, or for everyone it's on. */
-export async function endShown(chip: FightEffectChip, holder: Holder, from: From, all = true): Promise<void> {
+/** Puts it back as it was. */
+export type Undo = () => Promise<unknown>;
+
+/** An effect a creature keeps itself, as its token has it. */
+const keptOn = async (holder: Holder, id: string) => {
+  if (!holder.token || !inOwlbear) return undefined;
+  const [item] = await OBR.scene.items.getItems([holder.token]);
+  return item && (readInstance(item)?.fx ?? readVitals(item.metadata)?.fx)?.find((e) => e.id === id);
+};
+
+/** End it: for the one it's shown on, or for everyone it's on. Returns how to undo that, where it can be. */
+export async function endShown(chip: FightEffectChip, holder: Holder, from: From, all = true): Promise<Undo | undefined> {
   const store = ownSheet(chip, from);
-  if (store) return void store.endEffects([chip.id]);
-  if (chip.sheet) {
-    if (holder.monster && holder.token) return void (await endMonsterEffects(holder.token, [chip.id]));
-    return toSheet(holder, from, { end: [chip.id] });
+  if (store) {
+    const undo = store.removeEffects([chip.id]);
+    return undo && (async () => undo());
   }
-  if (from.role !== "GM") return void (await askGm({ op: "end", effect: chip.id, who: holder, all }));
+  if (chip.sheet) {
+    const was = await keptOn(holder, chip.id);
+    if (holder.monster && holder.token) {
+      await endMonsterEffects(holder.token, [chip.id]);
+      return was && (() => giveMonster(holder.token!, [was]));
+    }
+    await toSheet(holder, from, { end: [chip.id] });
+    return was && (() => toSheet(holder, from, { add: [was] }));
+  }
+  if (from.role !== "GM") {
+    await askGm({ op: "end", effect: chip.id, who: holder, all });
+    return () => askGm({ op: "back", effect: chip.id });
+  }
   if (all || !holder.combatant) await endEffect(chip.id);
   else await freeFrom(chip.id, holder.combatant, "removed");
+  return () => putBack(chip.id);
 }
 
 /** Change how long it lasts (null: until it's removed), or its choice. */

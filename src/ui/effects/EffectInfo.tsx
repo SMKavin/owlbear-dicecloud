@@ -87,9 +87,6 @@ export function EffectInfo({
     counted ? `counted at the ${effect!.when} of ${counted}'s turns` : "",
   ].filter(Boolean);
 
-  const less = stepOf((chip.left ?? 1) - 1);
-  const more = stepOf(chip.left ?? 1);
-
   const act = (fn: () => Promise<unknown>, close = true) => {
     setBusy(true);
     void fn()
@@ -97,6 +94,14 @@ export function EffectInfo({
       .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
       .finally(() => setBusy(false));
   };
+  const end = (all: boolean) =>
+    act(async () => {
+      const undo = await endShown(chip, holder, from, all);
+      app.showToast(`${chip.name} is over${others && !all ? ` for ${name}` : ""}.`, "info", undo && { label: "Undo", run: async () => void (await undo()), done: `${chip.name} is back.` });
+    });
+  const less = stepOf((chip.left ?? 1) - 1);
+  const more = stepOf(chip.left ?? 1);
+
   const rollWay = async (e: ClickKeys) => {
     if (!way) return;
     // The sheet's own roll, with its dice and everything on it; the GM's for monsters
@@ -126,11 +131,11 @@ export function EffectInfo({
       actions={
         canEnd ? (
           <>
-            <button type="button" className="danger" disabled={busy} onClick={() => act(() => endShown(chip, holder, from, forAll))}>
+            <button type="button" className="danger" disabled={busy} onClick={() => end(forAll)}>
               {chip.mine && chip.concentration ? "Stop concentrating" : others ? (forAll ? "End it for everyone" : `End it for ${name}`) : "End it"}
             </button>
             {others && forAll ? (
-              <button type="button" disabled={busy} onClick={() => act(() => endShown(chip, holder, from, false))}>
+              <button type="button" disabled={busy} onClick={() => end(false)}>
                 Only for {name}
               </button>
             ) : null}

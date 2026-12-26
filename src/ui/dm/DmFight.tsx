@@ -27,6 +27,7 @@ import {
   rollInitiative,
   setCombatantInitiative,
   setEntryHidden,
+  setReaction,
   stopConcentrating,
   toggleCondition,
   toggleSkip,
@@ -37,11 +38,16 @@ import { Dialog, Empty, InlineInput, Menu, Spinner, TokenPicture } from "../comp
 import { Icon } from "../Icon";
 import { useDmSettings, useEncounters, useFight, useFightLog, useScene, useSelection } from "./hooks";
 import { InstanceSheet } from "./CombatSheet";
-import { AcText, Chips, HpText, RowHints, holderOf, nextUp } from "../TurnOrder";
+import { AcText, Chips, HpText, Reaction, RowHints, holderOf, nextUp } from "../TurnOrder";
 import { useCreatures } from "../effects/creatures";
 import { EffectInfo } from "../effects/EffectInfo";
 import { EffectWindow } from "../effects/EffectWindow";
-import { Prompts } from "../effects/Prompts";
+import { useShowsCards } from "../cardsInSight";
+import { BetweenTurns } from "./BetweenTurns";
+import { FightOver } from "./FightOver";
+import { PartyTools } from "./PartyTools";
+import { SurpriseDialog } from "./Surprise";
+import { CallCards } from "../effects/CallCards";
 import { Todos } from "../effects/Todos";
 import { shortLeft } from "../effects/words";
 import { DAMAGE_TYPES } from "../../dm/monster";
@@ -52,7 +58,9 @@ import { HEALTH_LABEL } from "../../dm/instances";
 import { ROLL_SHARE_LABEL, RollShare, cardSharing } from "../../dm/tokens";
 import { formulaCard } from "../../dm/rolls";
 import { publishCard } from "../../obr/rollLog";
+import { lookAt } from "../../obr/lookAt";
 import { openPanel, openSheet } from "../panels";
+import { showPage } from "../showPage";
 import { readLink } from "../../obr/ids";
 import { readJSON } from "../../storage";
 
@@ -85,27 +93,9 @@ export function parseHpInput(text: string): HpInput | undefined {
 
 async function focusToken(tokenId: string | undefined) {
   if (!inOwlbear || !tokenId) return;
-  try {
-    await OBR.player.select([tokenId]);
-    const bounds = await OBR.scene.items.getItemBounds([tokenId]);
-    const [vw, vh, scale] = await Promise.all([OBR.viewport.getWidth(), OBR.viewport.getHeight(), OBR.viewport.getScale()]);
-    // Only move the view when the token is off screen
-    const tl = await OBR.viewport.transformPoint(bounds.min);
-    const br = await OBR.viewport.transformPoint(bounds.max);
-    if (tl.x < 0 || tl.y < 0 || br.x > vw || br.y > vh) {
-      const pos = await OBR.viewport.getPosition();
-      const center = await OBR.viewport.transformPoint(bounds.center);
-      await OBR.viewport.animateTo({
-        position: {
-          x: pos.x + vw / 2 - center.x,
-          y: pos.y + vh / 2 - center.y,
-        },
-        scale,
-      });
-    }
-  } catch {
-    /* no scene */
-  }
+  await OBR.player.select([tokenId]).catch(() => undefined);
+  // Only move the view when the token is off screen
+  await lookAt(tokenId);
 }
 
 function InitCell({ row, onSet, onRoll }: { row: FightRow; onSet: (v: number | undefined) => void; onRoll: () => void }) {
@@ -199,7 +189,7 @@ interface RowActions {
   remove: (row: FightRow) => void;
 }
 
-function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: FightRow; expanded: boolean; onExpand: () => void; act: RowActions; first: boolean; last: boolean; fresh: boolean }) {
+function DmRow({ row, started, expanded, onExpand, act, first, last, fresh }: { row: FightRow; started: boolean; expanded: boolean; onExpand: () => void; act: RowActions; first: boolean; last: boolean; fresh: boolean }) {
   const [renaming, setRenaming] = useState(false);
   const shown = useRef<HTMLLIElement>(null);
   // Just added (from a token's menu, say): bring it into view
@@ -353,6 +343,7 @@ function DmRow({ row, expanded, onExpand, act, first, last, fresh }: { row: Figh
             <button type="button" className="fr-add" onClick={() => act.openEffect({ targets: [row.id] })} title={`Put an effect on ${row.name}: Bless, Haste, Hold Person…`}>
               + Effect
             </button>
+            <Reaction row={row} started={started} change={(used) => void act.run(() => setReaction({ combatant: row.id }, used))} />
           </div>
         </div>
       </div>
@@ -488,6 +479,7 @@ function AddBar({ state, compact, act }: { state?: CombatState; compact?: boolea
   const selection = useSelection();
   const { encounters } = useEncounters();
   const [other, setOther] = useState(false);
+  const [surprise, setSurprise] = useState(false);
   const [otherName, setOtherName] = useState("Lair actions");
   const [otherInit, setOtherInit] = useState("20");
   const inFight = new Set(state?.combatants.map((c) => c.tokenId).filter(Boolean));
@@ -553,6 +545,12 @@ function AddBar({ state, compact, act }: { state?: CombatState; compact?: boolea
       <button type="button" onClick={() => act.openEffect({})} title="Bless, Hold Person, Hex…">
         <Icon name="sparkle" size={14} /> Effect
       </button>
+      {state?.combatants.length && (!state.started || state.round <= 1) ? (
+        <button type="button" onClick={() => setSurprise(true)} title="An ambush: compare Stealth with passive Perception, and mark who can't act on their first turn">
+          <Icon name="eye-off" size={14} /> Surprise
+        </button>
+      ) : null}
+      {surprise && state ? <SurpriseDialog state={state} onClose={() => setSurprise(false)} /> : null}
       {other ? (
         <form
           className="fight-other"
@@ -635,6 +633,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
       }),
   };
   const fresh = useFreshRows(view);
+  useShowsCards(inOwlbear);
 
   const next = () => {
     setNotices([]);
@@ -678,6 +677,8 @@ export function DmFight({ compact }: { compact?: boolean }) {
   const waitingFor = view ? view.rows.filter((r) => r.kind === "character" && r.init === undefined) : [];
   const current = view?.rows.find((r) => r.turn);
   const upNext = view?.started ? nextUp(view) : undefined;
+  const foes = view?.started ? view.rows.filter((r) => r.kind === "monster") : [];
+  const won = foes.length > 0 && foes.every((r) => r.out || r.missing);
   // What's open may have ended meanwhile
   const infoRow = effectInfo?.row ? view?.rows.find((r) => r.id === effectInfo.row) : undefined;
   const chips = infoRow ? infoRow.effects : (view?.rows.flatMap((r) => r.effects) ?? []);
@@ -685,9 +686,10 @@ export function DmFight({ compact }: { compact?: boolean }) {
 
   return (
     <div className={`dm-fight ${compact ? "compact" : ""}`}>
-      <Prompts />
+      <CallCards />
       {!state || !view ? (
         <div className="fight-empty">
+          <FightOver />
           <p className="lead">No fight on this scene.</p>
           <p className="hint">
             Add who's fighting below: the tokens you've selected, the whole party, or an encounter you've set up. Monsters' initiative is rolled for you; players roll theirs from their sheets.
@@ -747,6 +749,9 @@ export function DmFight({ compact }: { compact?: boolean }) {
                 <button type="button" onClick={() => void openPanel("fight")}>
                   Pop out the turn order
                 </button>
+                <button type="button" onClick={() => void showPage("automation")}>
+                  What's done by itself…
+                </button>
                 {down ? (
                   <button
                     type="button"
@@ -768,6 +773,15 @@ export function DmFight({ compact }: { compact?: boolean }) {
               </Menu>
             </div>
           </div>
+          {won ? (
+            <div className="reveal-bar" role="status">
+              <Icon name="swords" size={14} />
+              <span className="small">All the monsters are down.</span>
+              <button type="button" className="primary small" disabled={busy} onClick={end}>
+                End the fight
+              </button>
+            </div>
+          ) : null}
           <RevealAll view={view} />
           {waitingFor.length ? (
             <div className="reveal-bar">
@@ -781,6 +795,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
             </div>
           ) : null}
           <Todos state={state} names={names} />
+          <BetweenTurns view={view} />
           {notices.length ? (
             <div className="fight-notices">
               {notices.map((n, i) => (
@@ -799,6 +814,7 @@ export function DmFight({ compact }: { compact?: boolean }) {
                 <DmRow
                   key={r.id}
                   row={r}
+                  started={view.started}
                   expanded={expanded === r.id}
                   onExpand={() => setExpanded((x) => (x === r.id ? undefined : r.id))}
                   act={act}
@@ -843,6 +859,10 @@ export function DmFight({ compact }: { compact?: boolean }) {
         </>
       )}
       <RollBox />
+      <PartyTools />
+      <button type="button" className="link-btn small what-auto" onClick={() => void showPage("automation")}>
+        <Icon name="settings" size={13} /> Choose what's done by itself
+      </button>
       <LastRollCard />
       {effectDialog ? (
         <EffectWindow

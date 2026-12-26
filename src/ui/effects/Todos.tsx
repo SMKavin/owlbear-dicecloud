@@ -10,6 +10,8 @@ import { THE_GM, ask } from "../../obr/ask";
 import { giftLine, turnLine } from "../../rules";
 import type { CharacterStore } from "../../sheet/store";
 import { resultOf } from "../../sheet/rollJobs";
+import { readRules } from "../../obr/openCalls";
+import { useScene } from "../sceneStore";
 import { type ClickKeys, useApp } from "../context";
 import { Icon } from "../Icon";
 
@@ -37,8 +39,10 @@ const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 
 /** One thing to do, with its buttons. `store`: the sheet of the character it's for (a player's own). */
 function TodoRow({ todo, name, state, store }: { todo: Todo; name: string; state: CombatState; store?: CharacterStore }) {
+  const kind = state.combatants.find((c) => c.id === todo.who)?.kind;
   const app = useApp();
   const gm = app.player.role === "GM";
+  const rules = readRules(useScene().metadata);
   const [busy, setBusy] = useState(false);
   const [total, setTotal] = useState<number | undefined>(todo.rolled);
   const own = state.effects.find((e) => e.id === todo.effect)?.own;
@@ -93,7 +97,9 @@ function TodoRow({ todo, name, state, store }: { todo: Todo; name: string; state
   /** Hit points that are theirs to take: Twilight Sanctuary's, or something else instead. */
   const gift = turn && !asked ? giftLine(turn) : undefined;
   // On the turn order page a player's sheet isn't open: they roll it there, or say how it went
-  const canRoll = gm || !!store?.editable;
+  const canRoll = gm || (!!store?.editable && rules.saves === "player");
+  /** Its player rolls it: the DM can still do it for them. */
+  const theirs = gm && !store && !!asked && rules.saves === "player" && kind === "character";
   return (
     <div className={`todo ${todo.old ? "old" : ""} ${todo.secret ? "secret" : ""}`}>
       <div className="todo-text small">
@@ -102,9 +108,12 @@ function TodoRow({ todo, name, state, store }: { todo: Todo; name: string; state
       <div className="todo-do">
         {asked && rolled === undefined && !canRoll ? <span className="small">{w.roll}:</span> : null}
         {asked && rolled === undefined && canRoll ? (
-          <button type="button" className="primary small" disabled={busy} onClick={(e) => void roll(e)} title="Shift: advantage, ctrl: disadvantage">
-            <Icon name="d20" size={13} /> {w.roll}
-          </button>
+          <>
+            {theirs ? <span className="small muted">{name}'s player rolls it.</span> : null}
+            <button type="button" className={theirs ? "small ghost" : "primary small"} disabled={busy} onClick={(e) => void roll(e)} title={theirs ? "Roll it for them, with the bonus from their sheet" : "Shift: advantage, ctrl: disadvantage"}>
+              <Icon name="d20" size={13} /> {theirs ? "Roll it yourself" : w.roll}
+            </button>
+          </>
         ) : null}
         {gm && damageOnly ? (
           <button type="button" className="primary small" disabled={busy} onClick={(e) => void roll(e)}>

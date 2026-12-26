@@ -8,25 +8,90 @@ import type { Advantage } from "../engine/rollCard";
 import { type Adjusted, type D20Kind, cannot, changesNumbers, combineAdvantage, d20Mods, describeMods, failNote, situationKey, situationLines } from "../engine/situation";
 import { conditionLabel } from "../dm/conditionNames";
 import { setTokenCondition } from "../dm/conditions";
-import type { Ability, AttackKind } from "../rules";
+import { type Ability, type AttackKind, findDef, heldBy, sameEffect } from "../rules";
 import type { CharacterStore } from "../sheet/store";
 import { useApp } from "./context";
 import { AddDialog } from "./AddDialog";
 import { Dialog } from "./components";
 import { useFight } from "./dm/hooks";
-import { EffectChip } from "./effects/Chip";
+import { type Undo, endShown } from "./effects/change";
 import { sheetCreature, useCreatures } from "./effects/creatures";
 import { EffectInfo } from "./effects/EffectInfo";
 import { EffectWindow } from "./effects/EffectWindow";
 import { Todos } from "./effects/Todos";
+import { leftText } from "./effects/words";
 import { Icon } from "./Icon";
 import { NOTHING_ON, type OnCharacter, ignoredOn, setIgnored } from "./situation";
 
 /** What's on the sheet's character, worked out once for the whole sheet; and its ability scores, for what changes those. */
 export const OnCharacterContext = createContext<OnCharacter & { scores?: Partial<Record<Ability, number>> }>(NOTHING_ON);
 
-/** Chips for what's on the character. A click says what it does; "+ Effect" adds one. */
-export function OnCharacterChips({ store, on }: { store: CharacterStore; on: OnCharacter }) {
+/** One thing that's on the character: what it is, how long it lasts, what it does, and a button to be rid of it. */
+function EffectRow({ name, about, does, tone, concentrating, note, onOpen, end }: { name: string; about?: readonly string[]; does?: string; tone?: "good" | "bad"; concentrating?: boolean; /** Why it doesn't count here. */ note?: string; onOpen?: () => void; end?: { label: string; title: string; run: () => Promise<void> } }) {
+  const app = useApp();
+  const [busy, setBusy] = useState(false);
+  const main = (
+    <>
+        <span className="er-head">
+          {concentrating ? (
+            <span className="er-conc" title="You're concentrating on it: another spell like it ends it, and so may damage you take">
+              <Icon name="focus" size={13} />
+            </span>
+          ) : null}
+          <span className="er-name">{name}</span>
+          {about?.length ? <span className="er-about">{about.join(" · ")}</span> : null}
+        </span>
+        {does ? <span className="er-does">{does}</span> : null}
+        {note ? <span className="er-note">{note}</span> : null}
+    </>
+  );
+  return (
+    <li className={`effect-row ${tone ?? ""}`}>
+      {onOpen ? (
+        <button type="button" className="er-main" onClick={onOpen} title={`More about ${name}`}>
+          {main}
+        </button>
+      ) : (
+        <div className="er-main">{main}</div>
+      )}
+      {end ? (
+        <button
+          type="button"
+          className="small er-end"
+          disabled={busy}
+          title={end.title}
+          aria-label={`${end.label} ${name}`}
+          onClick={() => {
+            setBusy(true);
+            end
+              .run()
+              .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
+              .finally(() => setBusy(false));
+          }}
+        >
+          {end.label}
+        </button>
+      ) : null}
+    </li>
+  );
+}
+
+const sentence = (lines: readonly string[]) => lines.map((l) => (/[.!?]$/.test(l) ? l : `${l}.`)).join(" ");
+
+/** Good for whoever has it, or bad: by who the library says it's for. */
+function toneOf(on: Parameters<typeof situationKey>[0]): "good" | "bad" | undefined {
+  const def = findDef(typeof on === "string" ? on : on.name)?.def;
+  if (!def || def.on === "none" || (typeof on !== "string" && on.own)) return undefined;
+  if (def.on === "self" || def.on === "ally") return "good";
+  return def.on === "foe" || def.kind === "condition" ? "bad" : undefined;
+}
+
+/**
+ * What's on the character, each with what it does in words and a button to
+ * take it off, and one to add more. Somebody who sees a sheet for the first
+ * time should know what this is without clicking anything.
+ */
+export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharacter }) {
   const app = useApp();
   const { state, view } = useFight();
   const [open, setOpen] = useState<{ effect: string } | { condition: string }>();
@@ -36,34 +101,128 @@ export function OnCharacterChips({ store, on }: { store: CharacterStore; on: OnC
   const keys = new Set(on.counted.map(situationKey));
   const cant = cannot(on.counted, "act");
   const names = useMemo(() => new Map(view?.rows.map((r) => [r.id, r.name])), [view]);
-  if (!on.effects.length && !on.conditions.length && !canAdd) return null;
-  const counts = (x: Parameters<typeof situationKey>[0]) => keys.has(situationKey(x)) && changesNumbers(x);
+  const concentration = store.state.concentration;
+  // Its effect is listed with what it does: no need to say it twice
+  const listed = !!concentration && on.effects.some((e) => e.mine && e.concentration && sameEffect(heldBy(e.on.name), concentration.name));
+  const none = !on.effects.length && !on.conditions.length && !(concentration && !listed);
+  if (none && !canAdd) return null;
+  const who = store.sheet?.name ?? "the character";
   // What's open may have ended meanwhile
   const effect = open && "effect" in open ? on.effects.find((e) => e.id === open.effect) : undefined;
   const condition = open && "condition" in open && on.conditions.includes(open.condition) ? open.condition : undefined;
   const holder = { combatant: on.combatant, token: on.tokens[0], character: store.id, name: store.sheet?.name };
+  const from = { role: app.player.role, store };
+  const canEnd = store.editable || isGM;
+  /** Why something isn't in the numbers here, if it could be. */
+  const notCounted = (x: Parameters<typeof situationKey>[0]) => {
+    if (keys.has(situationKey(x)) || !changesNumbers(x)) return undefined;
+    if (on.onSheet.includes(situationKey(x))) return "DiceCloud has it too: the sheet's numbers include it.";
+    return app.settings.fightEffects ? "Not counted here: you switched that off." : "Not counted: that's off in Settings.";
+  };
+  const gone = (text: string, undo: Undo | undefined, back: string) => app.showToast(text, "info", undo && { label: "Undo", run: async () => void (await undo()), done: back });
   return (
-    <>
-      <div className="chips-row on-character" role="group" aria-label="On the character now">
+    <section className="effects-box on-character" aria-label={`Effects on ${who}`}>
+      <div className="effects-head">
+        <h2>
+          Effects <span className="effects-on">on {who}</span>
+        </h2>
         {cant.length ? (
-          <span className="chip small cant" title={`${cant.join(", ")}: can't take actions`}>
+          <span className="tag cant" title={`${cant.join(", ")}: can't take actions`}>
             Can't act
           </span>
         ) : null}
-        {on.effects.map((e) => (
-          <EffectChip key={e.id} chip={e} small={false} counts={counts(e.on)} onClick={() => setOpen({ effect: e.id })} />
-        ))}
-        {on.conditions.map((c) => (
-          <button type="button" key={c} className={`chip condition on ${counts(c) ? "counts" : ""}`} title={`${conditionLabel(c)}. Click to see what it does.`} onClick={() => setOpen({ condition: c })}>
-            {conditionLabel(c)}
-          </button>
-        ))}
         {canAdd ? (
-          <button type="button" className="chip add-chip" onClick={() => setAdding("effect")} title="Put an effect on: a spell, a condition, a potion, cover…">
-            <Icon name="plus" size={12} /> Effect
+          <button type="button" className="small add-effect" onClick={() => setAdding("effect")} title="A spell, a condition, a potion, cover…">
+            <Icon name="plus" size={13} /> Add effect
           </button>
         ) : null}
       </div>
+      {none ? (
+        <p className="hint effects-none">None right now. Spells, conditions and potions show up here with what they do, and your rolls count them.</p>
+      ) : (
+        <ul className="effects-list">
+          {concentration && !listed ? (
+            <EffectRow
+              name={concentration.name}
+              about={["concentrating"]}
+              concentrating
+              does="Ends if you cast another spell that needs concentration, are knocked out, or fail a Constitution save after taking damage."
+              end={
+                store.editable
+                  ? {
+                      label: "Stop",
+                      title: `Stop concentrating on ${concentration.name}`,
+                      run: async () => {
+                        store.endConcentration();
+                        app.showToast(`No longer concentrating on ${concentration.name}.`);
+                      },
+                    }
+                  : undefined
+              }
+            />
+          ) : null}
+          {on.effects.map((e) => {
+            const elsewhere = !!e.source || !!e.place;
+            const about = [elsewhere && e.onto ? `on ${e.onto}` : "", e.from && !e.source && !e.mine ? `from ${e.from}` : "", e.left === undefined ? "" : leftText(e.left)].filter(Boolean);
+            // (On a place it does nothing to whoever it's kept with, but it says what it does there)
+            const lines = situationLines(e.place ? { ...e.on, mine: undefined } : e.on, e.dc);
+            const stop = !!e.mine && e.concentration;
+            return (
+              <EffectRow
+                key={e.id}
+                name={e.name}
+                about={about}
+                concentrating={stop}
+                tone={elsewhere ? undefined : toneOf(e.on)}
+                does={sentence(lines) || e.note}
+                note={elsewhere ? undefined : notCounted(e.on)}
+                onOpen={() => setOpen({ effect: e.id })}
+                end={
+                  canEnd
+                    ? {
+                        label: stop ? "Stop" : elsewhere ? "End" : "Remove",
+                        title: stop ? `Stop concentrating on ${e.name}` : elsewhere ? `End ${e.name}` : `Take ${e.name} off ${who}`,
+                        run: async () => {
+                          // Its own spell ends for everyone it's on; somebody else's only for this one
+                          const undo = await endShown(e, holder, from, !!e.mine || !!e.source);
+                          gone(stop ? `No longer concentrating on ${e.name}.` : `${e.name} is off.`, undo, `${e.name} is back.`);
+                        },
+                      }
+                    : undefined
+                }
+              />
+            );
+          })}
+          {on.conditions.map((c) => (
+            <EffectRow
+              key={c}
+              name={conditionLabel(c)}
+              tone="bad"
+              does={sentence(situationLines(c))}
+              note={notCounted(c)}
+              onOpen={() => setOpen({ condition: c })}
+              end={
+                canEnd
+                  ? {
+                      label: "Remove",
+                      title: `Take ${conditionLabel(c)} off ${who}`,
+                      run: async () => {
+                        for (const id of on.tokens) await setTokenCondition(id, c, false);
+                        gone(
+                          `${conditionLabel(c)} is off.`,
+                          async () => {
+                            for (const id of on.tokens) await setTokenCondition(id, c, true);
+                          },
+                          `${conditionLabel(c)} is back.`,
+                        );
+                      },
+                    }
+                  : undefined
+              }
+            />
+          ))}
+        </ul>
+      )}
       {state && on.combatant ? <Todos state={state} only={on.combatant} store={store} names={names} /> : null}
       {effect ? (
         <EffectInfo chip={effect} holder={holder} store={store} fight={state} view={view} onClose={() => setOpen(undefined)}>
@@ -73,7 +232,7 @@ export function OnCharacterChips({ store, on }: { store: CharacterStore; on: OnC
       {condition ? <ConditionInfo store={store} on={on} condition={condition} onClose={() => setOpen(undefined)} /> : null}
       {adding === "effect" ? <AddEffect store={store} onDiceCloud={store.canWrite ? () => setAdding("dicecloud") : undefined} onClose={() => setAdding(undefined)} /> : null}
       {adding === "dicecloud" ? <AddDialog store={store} kind="buff" onClose={() => setAdding(undefined)} /> : null}
-    </>
+    </section>
   );
 }
 

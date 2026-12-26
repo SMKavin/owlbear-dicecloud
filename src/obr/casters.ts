@@ -9,14 +9,14 @@ import type { OwnEffect } from "../sheet/ownEffects";
 import { readLink, readVitals } from "./ids";
 import type { PartyMember } from "./party";
 
-/** What a character concentrates on, as far as it can be seen from here; undefined: nobody can tell. */
-export function concentrationSeen(character: string, items: readonly Item[], members: readonly PartyMember[]): { on?: string } | undefined {
+/** What a character concentrates on and since when, as far as it can be seen from here; undefined: nobody can tell. */
+export function concentrationSeen(character: string, items: readonly Item[], members: readonly PartyMember[]): { on?: string; since?: number } | undefined {
   // The newest word on it counts: a token may be from before its player came back
-  const seen: { on?: string; at: number }[] = [];
-  for (const m of members) for (const c of m.info?.characters ?? []) if (c.id === character) seen.push({ on: c.concentration, at: c.updatedAt });
+  const seen: { on?: string; since?: number; at: number }[] = [];
+  for (const m of members) for (const c of m.info?.characters ?? []) if (c.id === character) seen.push({ on: c.concentration, since: c.concAt, at: c.updatedAt });
   for (const i of items) {
     const v = readLink(i.metadata)?.characterId === character ? readVitals(i.metadata) : undefined;
-    if (v) seen.push({ on: v.conc, at: v.updatedAt });
+    if (v) seen.push({ on: v.conc, since: v.concAt, at: v.updatedAt });
   }
   return seen.sort((a, b) => b.at - a.at)[0];
 }
@@ -25,8 +25,10 @@ export function concentrationSeen(character: string, items: readonly Item[], mem
 export const SETTLE_MS = 10_000;
 
 /** What became of an effect that needs somebody else's concentration: "wait": it's too new to tell. */
-export function heldStill(e: Pick<OwnEffect, "name" | "at">, seen: { on?: string } | undefined, now = Date.now()): "held" | "wait" | "over" {
-  if (!seen || (seen.on && sameEffect(seen.on, heldBy(e.name)))) return "held";
+export function heldStill(e: Pick<OwnEffect, "name" | "at" | "since">, seen: { on?: string; since?: number } | undefined, now = Date.now()): "held" | "wait" | "over" {
+  if (!seen) return "held";
+  // The same spell cast again: that's another one
+  if (seen.on && sameEffect(seen.on, heldBy(e.name))) return e.since !== undefined && seen.since !== undefined && seen.since > e.since ? "over" : "held";
   return now - e.at < SETTLE_MS ? "wait" : "over";
 }
 

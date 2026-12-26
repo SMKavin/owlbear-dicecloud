@@ -8,7 +8,7 @@
  * asking by Owlbear's own connection, not by what the message says.
  */
 import OBR from "@owlbear-rodeo/sdk";
-import type { Again, Ending, Fx } from "../rules";
+import type { Ability, Again, Ending, Fx, Hit } from "../rules";
 import { getPlayer, inOwlbear, whenReady } from "./env";
 import { type SheetNote, plain } from "./inbox";
 import { ASK_CHANNEL } from "./ids";
@@ -21,9 +21,54 @@ export interface Whose {
   name?: string;
 }
 
+/** Hit points somebody loses, or gets back. */
+export interface Dealt {
+  amount: number;
+  type?: string;
+  heal?: boolean;
+}
+
+/** One attack, ray or blast as its caster's sheet rolled it. */
+export interface Shot {
+  toHit?: number;
+  crit?: boolean;
+  /** A natural 1. */
+  fumble?: boolean;
+  /** What it deals to those it gets. */
+  full: Dealt[];
+  /** What it deals to those who save (or whom it misses), when its card says so. */
+  spared?: Dealt[];
+}
+
+/** What something does to hit points. */
+export interface Harm {
+  /** Only when it hits; or less, or nothing, for those who save. */
+  by?: "attack" | "save";
+  /** Rolled already: once for everybody alike, or a shot for each of its attacks. */
+  dealt?: Shot[];
+  /** Or still to be rolled, as the DM's spells are. */
+  dice?: Hit;
+  /** Half of it on a successful save. */
+  half?: boolean;
+  /** Not magic: a sword, a dragon's wing. */
+  plain?: boolean;
+}
+
+/** What its card says it asks of those it's on, for what the library doesn't know. */
+export interface CastAsk {
+  attack?: "melee" | "ranged" | "weapon";
+  save?: Ability;
+  /** Grappling, shoving: Athletics or Acrobatics, whichever is better, against what whoever does it rolled (the DC). */
+  contest?: boolean;
+  half?: boolean;
+  plain?: boolean;
+}
+
 /** An effect put on creatures by someone. */
 export interface Cast {
   name: string;
+  /** What it's called, where that isn't what it puts on them: "Grapple". */
+  title?: string;
   pick?: string;
   level?: number;
   num?: number;
@@ -55,6 +100,14 @@ export interface Cast {
   source?: Whose;
   /** Since when the source's sheet says it concentrates on it, by its own clock. */
   since?: number;
+  /** It was cast (or used) just now: whoever could save against it has to. (Otherwise somebody notes what's on their character.) */
+  fresh?: boolean;
+  /** What its caster rolled for its damage or healing. */
+  dealt?: Shot[];
+  ask?: CastAsk;
+  /** Only what it deals: a sword's blow, Fireball. Nothing of it stays on anyone. */
+  strike?: boolean;
+  /** One for each creature; for several rays, one for each ray. */
   targets: Whose[];
 }
 
@@ -63,10 +116,24 @@ export type AskWhat =
   | { op: "cast"; cast: Cast }
   /** End an effect of the fight. Its source may end it for all; anyone else, for their own character (`who`). */
   | { op: "end"; effect: string; who?: Whose; all?: boolean; undone?: boolean }
+  /** That was a slip of the finger: put it back. Only for whoever ended it. */
+  | { op: "back"; effect: string }
   /** The player's character attacked or cast a spell, or used something up. */
   | { op: "did"; who: Whose; what: Ending[]; used: string[] }
   /** The player rolled a save against an effect: something due, or an action to get rid of it. */
   | { op: "saved"; who: Whose; todo?: string; effect?: string; ok?: boolean; total?: number }
+  /** The player rolled what the DM's browser asked their character for (see openCalls.ts). `secret`: they aren't to see it, so the DM's browser rolls it. */
+  | { op: "rolled"; call: string; character: string; total?: number; ok?: boolean; secret?: boolean }
+  /** Something is added to an attack made a moment ago: Bardic Inspiration to its roll, Sneak Attack to its damage. */
+  | { op: "more"; call: string; toHit?: number; dealt?: Dealt[]; title: string }
+  /** The caster rolls the monsters' saves, where the DM lets them. */
+  | { op: "rollfor"; call: string }
+  /** The player's turn is over. */
+  | { op: "endturn"; who: Whose }
+  /** The player used their character's reaction, or has it back. */
+  | { op: "reaction"; who: Whose; used: boolean }
+  /** For a player: how something of theirs went. */
+  | { op: "told"; text: string; good?: boolean }
   /** For a character's player: something for its sheet. */
   | { op: "sheet"; character: string; note: Omit<SheetNote, "id" | "t"> };
 
@@ -76,6 +143,10 @@ export interface Answer {
   text?: string;
   /** It waits for the GM's say (did the target save?). */
   waits?: boolean;
+  /** The rolls it waits for, when whoever asked may make them. */
+  call?: string;
+  /** The DM's record of it, for what's added to it later. */
+  about?: string;
 }
 
 type Message =

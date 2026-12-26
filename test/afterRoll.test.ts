@@ -17,7 +17,6 @@ import { ownFrom } from "../src/sheet/ownEffects";
 import { CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS } from "../src/storage";
 import { findDef } from "../src/rules";
-import { verdictsOf } from "../src/ui/effects/Prompts";
 import { diceFor, endAfter, endingsOf, entryFor, followOf, missingDice, offerLabel, offerPart, putSelf, stoppedBy } from "../src/ui/effects/after";
 
 const ID = "TestCreature12345";
@@ -288,25 +287,6 @@ describe("a spell attack from an effect or for a spell the sheet has no dice for
   });
 });
 
-describe("the GM's say on a player's spell", () => {
-  const cast = (more: object) => ({ cast: { name: "x", targets: [{}, {}, {}], ...more } });
-
-  it("compares the attack with each one's AC", () => {
-    const three = [{ ac: 12 }, { ac: 16 }, {}];
-    expect(verdictsOf({ attack: true, ...cast({ rolled: { hit: 15 } }) }, three)).toEqual([{ on: true, word: "hit" }, { on: false, word: "missed" }, { on: true }]);
-    expect(verdictsOf({ attack: true, ...cast({ rolled: { hit: 15, crit: true } }) }, three).map((v) => v.on)).toEqual([true, true, true]);
-    // Nobody said what was rolled
-    expect(verdictsOf({ attack: true, ...cast({}) }, three)).toEqual([{ on: true }, { on: true }, { on: true }]);
-    // Ray of Sickness: a hit still has a save to make
-    expect(verdictsOf({ attack: true, save: "constitution", ...cast({ rolled: { hit: 15 } }) }, three)).toEqual([{ on: true }, { on: false, word: "missed" }, { on: true }]);
-  });
-
-  it("gives Sleep's hit points to those with the fewest", () => {
-    expect(verdictsOf({ pool: true, ...cast({ rolled: { pool: 20 } }) }, [{ hp: 14 }, { hp: 7 }, undefined])).toEqual([{ on: false, word: "not reached" }, { on: true, word: "reached" }, { on: true }]);
-    expect(verdictsOf({ save: "wisdom", ...cast({}) }, [{ hp: 14, ac: 10 }])).toEqual([{ on: true }]);
-  });
-});
-
 describe("a save against an effect, rolled from the sheet", () => {
   it("says whether it's enough, when the DC is known", async () => {
     const store = await make();
@@ -315,7 +295,7 @@ describe("a save against an effect, rolled from the sheet", () => {
     const won = await roll(store, job(10), { 20: [15] });
     expect(won.card).toMatchObject({ title: "Hold Person", subtitle: "DC 10 Wisdom save" });
     expect(resultOf(won.card)).toEqual({ total: 15 + wis, ok: true });
-    expect(won.card.entries[won.card.entries.length - 1].text).toBe("Shakes off Hold Person");
+    expect(won.card.entries[won.card.entries.length - 1].text).toBe("Saved against Hold Person");
     expect(resultOf((await roll(store, job(30), { 20: [15] })).card)).toMatchObject({ ok: false });
     expect(resultOf((await roll(store, job(), { 20: [15] })).card)).toEqual({ total: 15 + wis, ok: undefined });
     // Paralyzed: a Strength or Dexterity save fails, whatever the dice say

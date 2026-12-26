@@ -34,6 +34,7 @@ import { signed } from "../../engine/format";
 import { type ClickKeys, useApp } from "../context";
 import { RollHints } from "../OnCharacter";
 import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
+import { CommonActions } from "../CommonActions";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 import { AddButton, RemoveButton } from "../AddDialog";
@@ -641,6 +642,7 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
           This character has no actions. Weapons and abilities with actions in
           DiceCloud show up here.
         </Empty>
+        <CommonActions store={store} />
       </div>
     );
   }
@@ -686,6 +688,7 @@ export function ActionsTab({ store }: { store: CharacterStore }) {
           ))}
         </Section>
       ))}
+      <CommonActions store={store} />
     </div>
   );
 }

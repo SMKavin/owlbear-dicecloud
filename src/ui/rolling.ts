@@ -1,4 +1,4 @@
-import type { ChoiceOption } from "../engine/executor";
+import type { AttackTarget, ChoiceOption } from "../engine/executor";
 import type { Advantage, RollCard, Visibility } from "../engine/rollCard";
 import { type Situation, combineAdvantage, d20Mods, describeMods } from "../engine/situation";
 import { type RollJob, planRoll } from "../sheet/rollJobs";
@@ -20,6 +20,8 @@ export interface RollEnvironment {
   chosen: Advantage;
   /** What's on the character in the fight. */
   situation: Situation;
+  /** Who its attacks are aimed at. */
+  target?: AttackTarget;
   choose: (options: ChoiceOption[], title: string, quantity: [number, number]) => Promise<string[]>;
   /** Called with things only DiceCloud can apply (e.g. Rage's buff) when we can't write to it. */
   onNeedsDiceCloud?: (names: string[]) => void;
@@ -37,7 +39,7 @@ export interface Performed {
  * while the dice are rolling, it finishes the roll.
  */
 export async function performRoll(env: RollEnvironment, job: RollJob): Promise<Performed | undefined> {
-  const { store, player, visibility, chosen, situation } = env;
+  const { store, player, visibility, chosen, situation, target } = env;
   const { char, sheet } = store;
   const plan = planRoll(store, job);
   if (!char || !sheet || !plan) return undefined;
@@ -73,6 +75,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<P
     chosen,
     visibility,
     situation: [...situation],
+    target,
     editable: store.editable,
     state: store.editable ? undefined : store.state,
   };
@@ -86,6 +89,7 @@ export async function performRoll(env: RollEnvironment, job: RollJob): Promise<P
       chosen,
       visibility,
       situation,
+      target,
       roller,
       choose: async (options, title, quantity) => {
         keeper?.choosing(id);

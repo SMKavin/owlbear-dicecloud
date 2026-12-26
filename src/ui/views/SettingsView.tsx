@@ -9,52 +9,12 @@ import { readLink } from "../../obr/ids";
 import { useApp } from "../context";
 import { Avatar, IconButton, Section, Spinner } from "../components";
 import { Icon } from "../Icon";
-import { useDmSettings } from "../dm/hooks";
-import type { DmSettings } from "../../dm/tokens";
+import { AutomationSettings, DmToolsSettings, SavesSettings } from "./DmSettings";
 
-/** The GM's settings for the DM tools (kept in the GM's browser). */
-function DmToolsSettings() {
-  const [dm, saveDm] = useDmSettings();
-  const set = (patch: Partial<DmSettings>) => saveDm({ ...dm, ...patch });
-  const check = (key: "placeHidden" | "groupInitiative" | "concentrationMarkers" | "revealLocation" | "followTracker", label: string, hint?: string) => (
-    <label className="setting-row">
-      <input type="checkbox" checked={!!dm[key]} onChange={(e) => set({ [key]: e.target.checked })} />
-      <span>
-        {label}
-        {hint ? <span className="hint block">{hint}</span> : null}
-      </span>
-    </label>
-  );
-  return (
-    <Section title="DM tools">
-      <label className="setting-row">
-        <span>Monster HP and AC on the map</span>
-        <select value={dm.mapStats} onChange={(e) => set({ mapStats: e.target.value as DmSettings["mapStats"] })} aria-label="Monster HP and AC on the map">
-          <option value="auto">Stat Bubbles, or this extension without it</option>
-          <option value="stat-bubbles">Stat Bubbles only</option>
-          <option value="own">This extension's bars</option>
-          <option value="off">Don't show them</option>
-        </select>
-      </label>
-      <p className="hint">Monsters keep their HP and AC on their token in Stat Bubbles' format, hidden from players, so Stat Bubbles for D&D draws them when it's installed. This extension's bars are drawn on your screen only.</p>
-      <label className="setting-row">
-        <span>New monsters' HP</span>
-        <select value={dm.hpMode} onChange={(e) => set({ hpMode: e.target.value as DmSettings["hpMode"] })} aria-label="New monsters' HP">
-          <option value="average">Average (7 for 2d6)</option>
-          <option value="roll">Rolled (2d6)</option>
-        </select>
-      </label>
-      {check("placeHidden", "Put new monsters on the map hidden", "Only you see them until you reveal them.")}
-      {check("groupInitiative", "Monsters of one kind share an initiative roll")}
-      {check("followTracker", "Owlbear's “Add to Initiative” adds to this turn order too", "For the menu entry of Owlbear's own Initiative Tracker, if that extension is in the room. This turn order's own entry is “Add to turn order”.")}
-      {check("concentrationMarkers", "Show Condition Markers' “Concentrating” marker on whoever concentrates", "Needs the Condition Markers extension.")}
-      {check("revealLocation", "Revealing an encounter also shares its Map Location Key with players", "Players then see the key's player notes. Needs the Map Location Keys extension.")}
-    </Section>
-  );
-}
-
-export function SettingsView({ onBack, onImport, activeId }: { onBack: () => void; onImport: () => void; activeId?: string }) {
+/** `focus`: opened for the DM's automation, from the turn order. */
+export function SettingsView({ onBack, onImport, activeId, focus }: { onBack: () => void; onImport: () => void; activeId?: string; focus?: "automation" }) {
   const app = useApp();
+  const gm = app.player.role === "GM";
   const { settings, setSettings, account, setAccount, characters, setCharacters } = app;
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
@@ -208,7 +168,15 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
         {error ? <p className="error-text">{error}</p> : null}
       </Section>
 
-      <Section title="Rolling">
+      {gm ? (
+        <>
+          <SavesSettings />
+          <AutomationSettings focus={focus === "automation"} />
+          <DmToolsSettings />
+        </>
+      ) : null}
+
+      <Section title={gm ? "Your own rolls" : "Rolling"}>
         <label className="setting-row">
           <span>Show my rolls to</span>
           <select value={settings.visibility} onChange={(e) => { const v = e.target.value as typeof settings.visibility; setSettings({ ...settings, visibility: v }); app.setVisibility(v); }}>
@@ -232,6 +200,13 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
           "Put a spell's effect on somebody after casting it",
           "Rage or Shield goes on your character by itself, and Bless asks who it's on. Off: the card of the roll has a button for it.",
         )}
+        {toggle(
+          "rollPrompts",
+          "Pop up a small window on the map when I have something to roll",
+          app.player.role === "GM" ? "For players' spells that wait for your monsters' saves too, unless the turn order is open." : "A save, a check the GM asks for, initiative, a death save. Off: they're still on your sheet.",
+        )}
+        {toggle("turnNotices", gm ? "Tell me when it's the turn of a character of mine" : "Tell me when it's my turn, and when I'm next")}
+        {toggle("followTurn", "Move my map to whoever's turn it is", "Only your own view moves, and only when they aren't well in sight.")}
         {toggle("notifyRolls", "Show a notification for every roll at the table")}
       </Section>
 
@@ -246,8 +221,6 @@ export function SettingsView({ onBack, onImport, activeId }: { onBack: () => voi
         ) : null}
         <p className="hint">You can also right-click a token and choose "Link DiceCloud character".</p>
       </Section>
-
-      {app.player.role === "GM" ? <DmToolsSettings /> : null}
 
       <Section title="Characters" right={<button type="button" className="small" onClick={onImport}>Import</button>}>
         {characters.map((c) => (

@@ -67,6 +67,8 @@ export interface TokenVitals {
   /** The spell the character is concentrating on, from their sheet, and when that last changed. */
   conc?: string;
   concAt?: number;
+  /** At 0 hit points: its death saves, made and failed. */
+  ds?: [number, number];
   /** Initiative bonus and advantage (1, -1), so the GM can roll it for them. */
   init?: number;
   initAdv?: number;
@@ -83,6 +85,9 @@ export interface TokenVitals {
   /** Its six saving throws and ability modifiers, so the GM can roll for it. */
   saves?: number[];
   mods?: number[];
+  /** Its eighteen skills in the order of SKILL_NAMES, and its passive Perception, Investigation and Insight. */
+  skills?: number[];
+  passive?: number[];
   /** Its spells' save DC and modifier, and its level, for spells the GM puts on others for it. */
   dc?: number;
   cast?: number;

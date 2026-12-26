@@ -5,7 +5,7 @@
  * account (engine/situation.ts).
  */
 import type { Item } from "@owlbear-rodeo/sdk";
-import { type CombatState, type FightEffectChip, effectChips, situationIn, withThoseInIt } from "../dm/combat";
+import { type CombatState, type FightEffectChip, effectChips, hiddenOnes, situationIn, withThoseInIt } from "../dm/combat";
 import { conditionsByToken } from "../dm/conditionNames";
 import { type On, situationKey, titleOn, uniqueSituation, withoutThose } from "../engine/situation";
 import { readLink } from "../obr/ids";
@@ -53,11 +53,13 @@ export function onCharacter(
   const pictures = new Set<string>();
   const outside: On[] = [];
   const ids = new Set<string>();
+  // A hidden creature's curse doesn't say whose it is
+  const hidden = role === "GM" || !fighting.length ? undefined : hiddenOnes(scene.fight!, new Map(scene.items.map((i) => [i.id, i])));
   for (const c of fighting) {
-    const r = effectChips(scene.fight!, c.id, role === "GM");
+    const r = effectChips(scene.fight!, c.id, role === "GM", [], hidden);
     for (const e of r.effects) if (!effects.some((x) => x.id === e.id)) effects.push(e);
     for (const p of r.pictures) pictures.add(p);
-    for (const on of situationIn(scene.fight, c.id, [], role === "GM")) {
+    for (const on of situationIn(scene.fight, c.id, [], role === "GM", [], hidden)) {
       const key = typeof on === "string" ? on : `${on.id}:${on.mine ?? ""}`;
       if (!ids.has(key)) outside.push(on);
       ids.add(key);

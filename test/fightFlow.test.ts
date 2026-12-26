@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
 
 import { table } from "./fakeOwlbear";
-import { type NewEffect, effectFrom } from "../src/dm/combat";
+import { type NewEffect, characterConcentration, effectFrom } from "../src/dm/combat";
 import {
   aboutTodo,
   addTokens,
@@ -29,6 +29,7 @@ import {
   setEffectTargets,
   settleTodo,
   startEffects,
+  stopConcentrating,
   tryToEnd,
   wereHurt,
 } from "../src/dm/fightStore";
@@ -36,7 +37,7 @@ import { readInstance } from "../src/dm/instances";
 import { MONSTER_KEY } from "../src/dm/instances";
 import { conditionsByToken } from "../src/dm/conditions";
 import { dmSet } from "../src/dm/store";
-import { BUBBLES_KEY, LINK_KEY, VITALS_KEY } from "../src/obr/ids";
+import { BUBBLES_KEY, LINK_KEY, VITALS_KEY, readVitals } from "../src/obr/ids";
 import { readInbox } from "../src/obr/inbox";
 import { readBubbleStats, readHpNote } from "../src/obr/bubbles";
 import { findDef, giftLine } from "../src/rules";
@@ -423,6 +424,54 @@ describe("what characters' sheets are told", () => {
     });
     await reconcileConcentration();
     expect(await names()).toEqual([]);
+  });
+
+  describe("at the moment it casts another", () => {
+    const conc = async () => {
+      const state = (await loadCombat())!;
+      const c = state.combatants.find((x) => x.tokenId === "ann")!;
+      return characterConcentration(c, readVitals(table.item("ann").metadata));
+    };
+    const sheetSays = (name: string | undefined, concAt: number) =>
+      table.edit("ann", (i) => {
+        i.metadata[VITALS_KEY] = { ...(i.metadata[VITALS_KEY] as object), conc: name, concAt, updatedAt: concAt };
+      });
+    // (This browser's clock is far ahead of the player's)
+    const T = 1000;
+
+    beforeEach(async () => {
+      table.others = [ANN];
+      await fight(hero("ann", "p1"), ogre("o1"));
+      sheetSays("Bless", T);
+      await startEffects([{ name: "Bless", targets: [await idOf("ann")], source: await idOf("ann"), concentration: true, conditions: [], when: "start" }] as NewEffect[], T);
+      await table.settle();
+      expect([await conc(), await names()]).toEqual(["Bless", ["Bless"]]);
+    });
+
+    it("ending the old one here doesn't end the new one, though the token didn't say so yet", async () => {
+      await endEffect((await loadCombat())!.effects[0].id);
+      expect(readInbox(table.item("ann").metadata)).toMatchObject([{ conc: { name: null, was: "Bless" } }]);
+      expect(await conc()).toBeUndefined();
+      // The sheet had moved on to Confusion by then
+      sheetSays("Confusion", T + 400);
+      expect(await conc()).toBe("Confusion");
+      await reconcileConcentration();
+      expect(await conc()).toBe("Confusion");
+    });
+
+    it("ending the new one tells the sheet which, though the token didn't say so yet", async () => {
+      await startEffects([{ name: "Confusion", dc: 13, targets: [await idOf("o1")], source: await idOf("ann"), concentration: true, conditions: [], when: "start" }] as NewEffect[], T + 400);
+      expect([await conc(), await names()]).toEqual(["Confusion", ["Confusion"]]);
+      await stopConcentrating({ token: "ann" });
+      expect(readInbox(table.item("ann").metadata)).toMatchObject([{ conc: { name: null, was: "Confusion" } }]);
+      // Now the token says so, before the sheet has read the note
+      sheetSays("Confusion", T + 400);
+      expect(await conc()).toBeUndefined();
+      sheetSays(undefined, T + 900);
+      expect(await conc()).toBeUndefined();
+      sheetSays("Haste", T + 1200);
+      expect(await conc()).toBe("Haste");
+    });
   });
 
   it("effects that outlast the fight are theirs to keep, and the fight's again if it goes on after all", async () => {

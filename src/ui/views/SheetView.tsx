@@ -3,7 +3,7 @@ import OBR from "@owlbear-rodeo/sdk";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
-import { activeCopies, groupEffects } from "../../dicecloud/effects";
+import { activeCopies } from "../../dicecloud/effects";
 import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../../engine/effects";
 import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
@@ -12,7 +12,6 @@ import { signed } from "../../engine/format";
 import type { Advantage, Visibility } from "../../engine/rollCard";
 import { abilityScores } from "../../engine/attacks";
 import { type Adjusted, type Situation, acWith, cannot, combineAdvantage, d20Mods, damageTaken, speedWith, waysToMove } from "../../engine/situation";
-import { heldBy, sameEffect } from "../../rules";
 import { DAMAGE_TYPES } from "../../rules/build";
 import { acParts, defensesOf } from "../../sheet/numbers";
 import { readInstance } from "../../dm/instances";
@@ -23,13 +22,18 @@ import { linkTokens, linkedTokens } from "../../obr/tokens";
 import { tellBackground } from "../../obr/frames";
 import { type ClickKeys, useApp, useStore } from "../context";
 import { useSituation } from "../hooks";
+import { DueRow } from "../DueRow";
+import { useDueRolls } from "../dueRolls";
 import { getSceneSnapshot } from "../sceneStore";
 import { useAfterRoll } from "../effects/AfterRoll";
+import { sheetCreature, useCreatures } from "../effects/creatures";
+import { TargetBar } from "../effects/TargetBar";
 import { Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
 import { TurnBanner } from "../TurnOrder";
 import { ArtDialog, CharacterPicture, useArt } from "../CharacterArt";
 import { type SheetRef, openBigSheet } from "../panels";
-import { AdjustedStat, OnCharacterChips, OnCharacterContext } from "../OnCharacter";
+import { DiceCloudBox } from "../DiceCloudBox";
+import { AdjustedStat, EffectsBox, OnCharacterContext } from "../OnCharacter";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
@@ -61,6 +65,12 @@ function passiveWith(s: Situation, own: number): Adjusted {
   const adv = combineAdvantage(0, mods);
   const because = [...(adv ? [`${(adv > 0 ? mods.gives : mods.takes).join(", ")}: ${adv > 0 ? "advantage +5" : "disadvantage −5"}`] : []), ...mods.bonus.map((b) => `${b.name} ${signed(b.value)}`)];
   return { value: own + adv * 5 + mods.bonus.reduce((a, b) => a + b.value, 0), because };
+}
+
+/** Who its attacks are aimed at, over the pages with attacks on them. */
+function SheetTarget({ store }: { store: CharacterStore }) {
+  const creatures = useCreatures(store);
+  return <TargetBar by={sheetCreature(creatures, store.id)} creatures={creatures} />;
 }
 
 export function SheetView({
@@ -103,6 +113,7 @@ export function SheetView({
   const [art] = useArt(store.editable ? store.id : undefined);
   const on = useSituation(store);
   const afterRoll = useAfterRoll(store, on);
+  const dueNow = useDueRolls(store);
   const sheet = store.sheet;
   const situation = useMemo(() => ({ ...on, scores: store.char ? abilityScores(store.char) : undefined }), [on, store.char]);
   const status = store.status;
@@ -233,13 +244,8 @@ export function SheetView({
   const saves = deathSaves(store);
   const doDeathSave = (e: ClickKeys) => void roll(store, { kind: "deathSave" }, e);
 
-  const concentration = store.state.concentration;
-  // Its effect is listed below, with what it does: no need to say it twice
-  const listed = !!concentration && on.effects.some((e) => e.mine && e.concentration && sameEffect(heldBy(e.on.name), concentration.name));
-  const concentrationCheck = store.state.concentrationChecks?.[0];
-  const doConcentrationSave = (e: ClickKeys) => {
-    if (concentration && concentrationCheck) void roll(store, { kind: "concentration", dc: concentrationCheck.dc, name: concentration.name }, e);
-  };
+  // (Initiative, death saves and what's due on its turn have places of their own on the sheet)
+  const due = dueNow.filter((d) => d.what.kind === "call" || d.what.kind === "rest" || d.what.kind === "concentration");
 
   const initMods = d20Mods(on.counted, { kind: "check", ability: "dexterity", skill: "initiative" });
   const initAdv = sheet.initiative ? combineAdvantage(advantageOf(sheet.initiative.advantage), initMods) : 0;
@@ -336,19 +342,17 @@ export function SheetView({
           ) : null}
         </div>
       ) : null}
-      {!viewer && concentration && concentrationCheck ? (
-        <div className="banner warn">
-          Took {concentrationCheck.damage} damage while concentrating on <b>{concentration.name}</b>: DC {concentrationCheck.dc} Constitution save.
-          <span className="banner-actions">
-            <button type="button" className="primary small" onClick={(e) => doConcentrationSave(e)}>
-              Roll the save
-            </button>
-            <button type="button" className="link-btn" onClick={() => store.resolveConcentrationCheck(false)}>
-              Lose concentration
-            </button>
-          </span>
-        </div>
-      ) : null}
+      {viewer
+        ? null
+        : due.map((d) => (
+            <DueRow key={d.key} due={d} store={store}>
+              {d.what.kind === "concentration" ? (
+                <button type="button" className="link-btn small" onClick={() => store.resolveConcentrationCheck(false)}>
+                  Lose concentration
+                </button>
+              ) : null}
+            </DueRow>
+          ))}
 
       <div className="vitals">
         {hp ? (
@@ -411,54 +415,9 @@ export function SheetView({
         </div>
       ) : null}
 
-      {sheet.toggles.length || sheet.buffs.length || (concentration && !listed) ? (
-        <div className="chips-row">
-          {concentration && !listed ? (
-            <button
-              type="button"
-              className="chip concentration"
-              disabled={viewer}
-              onClick={() => store.endConcentration()}
-              title={viewer ? `Concentrating on ${concentration.name}` : `Concentrating on ${concentration.name}. Click to end it.`}
-            >
-              <Icon name="focus" size={12} /> {concentration.name}
-              {viewer ? null : <Icon name="close" size={12} />}
-            </button>
-          ) : null}
-          {sheet.toggles.map((t) => {
-            const on = t.enabled ? true : t.disabled ? false : !!t.condition?.value;
-            const flippable = !!t.enabled || !!t.disabled;
-            return (
-              <button
-                type="button"
-                key={t._id}
-                className={`chip toggle ${on ? "on" : ""}`}
-                disabled={!store.canWrite || !flippable}
-                title={store.canWrite ? (flippable ? `Turn ${on ? "off" : "on"}` : "Set by a calculation in DiceCloud") : "Log in to DiceCloud (settings) to switch this from Owlbear"}
-                onClick={() => store.flipToggle(t)}
-              >
-                {propTitle(t)}
-              </button>
-            );
-          })}
-          {/* One chip per effect, even if it was added more than once */}
-          {groupEffects(sheet.buffs).map((group) => (
-            <button
-              type="button"
-              key={group[0]._id}
-              className={`chip buff ${group.length > 1 ? "repeated" : ""}`}
-              onClick={() => setBuff(group[0])}
-              title={group.length > 1 ? `Added ${group.length} times. Show details` : "Show details"}
-            >
-              {propTitle(group[0])}
-              {group.length > 1 ? ` ×${group.length}` : ""}
-            </button>
-          ))}
-        </div>
-      ) : null}
-
-      <OnCharacterChips store={store} on={on} />
       <TurnBanner onOpen={onTurnOrder} characterId={store.id} onRoll={sheet.initiative ? (e) => void doInitiative(e) : undefined} />
+      <EffectsBox store={store} on={on} />
+      <DiceCloudBox store={store} onBuff={setBuff} />
 
       <nav className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -469,6 +428,7 @@ export function SheetView({
       </nav>
 
       <main className="tab-content">
+        {store.editable && (tab === "actions" || tab === "spells") ? <SheetTarget store={store} /> : null}
         {tab === "main" ? <MainTab store={store} /> : null}
         {tab === "actions" ? <ActionsTab store={store} /> : null}
         {tab === "spells" ? <SpellsTab store={store} /> : null}
@@ -499,9 +459,9 @@ export function SheetView({
             card={app.lastCard}
             compact
             onClose={app.dismissCard}
-            onApply={gmApplyHandler(app)}
+            onApply={app.strike?.card === app.lastCard.id ? undefined : gmApplyHandler(app)}
             onHealSelf={
-              !viewer && app.lastCard.character.id === store.id && app.lastCard.player.id === app.player.id
+              !viewer && app.strike?.card !== app.lastCard.id && app.lastCard.character.id === store.id && app.lastCard.player.id === app.player.id
                 ? healSelf
                 : undefined
             }

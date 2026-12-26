@@ -7,6 +7,7 @@ import OBR from "@owlbear-rodeo/sdk";
 import { useApp } from "../context";
 import { DockedCard, Empty, IconButton } from "../components";
 import { RollCardView } from "../RollCardView";
+import { MonsterStrike } from "../effects/Against";
 import { gmApplyHandler } from "../views/LogTab";
 import { inOwlbear, whenReady } from "../../obr/env";
 import { pluginId } from "../../obr/ids";
@@ -76,7 +77,8 @@ export function LastRollCard() {
   if (!app.lastCard) return null;
   return (
     <DockedCard>
-      <RollCardView card={app.lastCard} compact onClose={app.dismissCard} onApply={gmApplyHandler(app)} />
+      <RollCardView card={app.lastCard} compact onClose={app.dismissCard} onApply={app.strike?.card === app.lastCard.id ? undefined : gmApplyHandler(app)} />
+      <MonsterStrike />
     </DockedCard>
   );
 }

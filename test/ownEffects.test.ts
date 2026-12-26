@@ -5,7 +5,7 @@
  */
 import "fake-indexeddb/auto";
 import type { Item } from "@owlbear-rodeo/sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
 
@@ -19,7 +19,7 @@ import { leaveNote, readInbox } from "../src/obr/inbox";
 import { conditionsByToken } from "../src/dm/conditionNames";
 import { situationOf } from "../src/sheet/onCharacter";
 import { type OwnEffect, afterRest, countDown, ownFrom, putOn } from "../src/sheet/ownEffects";
-import { CharacterStore, setIgnored } from "../src/sheet/store";
+import { CharacterStore, followTableRules, setIgnored } from "../src/sheet/store";
 import { DEFAULT_SETTINGS, writeJSON } from "../src/storage";
 
 const ID = "TestCreature12345";
@@ -43,6 +43,105 @@ beforeEach(() => {
     "fetch",
     vi.fn(async () => new Response(JSON.stringify(rawFixture()), { status: 200, headers: { "Content-Type": "application/json" } })),
   );
+});
+
+describe("at 0 hit points", () => {
+  afterEach(() => followTableRules(() => true));
+  const max = 60;
+  const fell = async () => {
+    const s = await makeStore();
+    expect(hp(s)[1]).toBeLessThan(max);
+    give(s, "Bless");
+    s.changeHealth(hp(s)[0] + hp(s)[2]);
+    return s;
+  };
+
+  it("is unconscious and prone, and awake again with healing, though still on the ground", async () => {
+    const s = await fell();
+    expect([hp(s)[0], names(s), s.state.concentration, s.vitals().ds]).toEqual([0, ["Unconscious", "Prone"], undefined, [0, 0]]);
+    expect(conditionsByToken([{ id: "t", metadata: { [LINK_KEY]: { characterId: ID, ownerId: "me" }, [VITALS_KEY]: { ...s.vitals(), updatedAt: 1 } } } as unknown as Item]).get("t") ?? []).toEqual([]);
+    s.changeHealth(-3);
+    expect([hp(s)[0], names(s), s.vitals().ds]).toEqual([3, ["Prone"], undefined]);
+    // Down once more: it's prone already
+    s.changeHealth(3);
+    expect(names(s)).toEqual(["Prone", "Unconscious"]);
+  });
+
+  it("fails a death save when it's hurt, two for a critical hit, and starts over once it's healed", async () => {
+    const s = await fell();
+    s.changeHealth(4);
+    expect(s.vitals().ds).toEqual([0, 1]);
+    const say = s.takeNotes([{ id: "a", t: 1, struck: { n: 6, crit: true } }]);
+    expect(say).toEqual([`${s.sheet!.name} was hurt at 0 hit points: two failed death saves, for a critical hit. That's 3: ${s.sheet!.name} is dead.`]);
+    expect(s.takeNotes([{ id: "b", t: 1, struck: { n: 6 } }])).toEqual([]);
+    expect(s.takeNotes([{ id: "c", t: 1, struck: { n: 0, back: 2 } }])).toEqual([`${s.sheet!.name}: 2 failed death saves are taken back.`]);
+    expect(s.vitals().ds).toEqual([0, 1]);
+    // Stable, and hurt again: it isn't stable any more
+    s.setDeathCount(3, 1);
+    s.takeNotes([{ id: "d", t: 1, struck: { n: 2 } }]);
+    expect(s.deathCount()).toMatchObject({ successes: 0, failures: 2 });
+    s.changeHealth(-1);
+    expect(s.deathCount()).toMatchObject({ successes: 0, failures: 0 });
+  });
+
+  it("dies outright from as much damage again as its maximum", async () => {
+    const s = await makeStore();
+    s.changeHealth(hp(s)[0] + hp(s)[2] + hp(s)[1]);
+    expect(s.deathCount().failures).toBe(3);
+    const t = await makeStore();
+    t.changeHealth(-1);
+    t.changeHealth(hp(t)[0] + hp(t)[2] + hp(t)[1] - 1);
+    expect(t.deathCount().failures).toBe(0);
+  });
+
+  it("is left alone where the GM switched that off", async () => {
+    followTableRules(() => false);
+    const s = await fell();
+    s.changeHealth(4);
+    expect([hp(s)[0], names(s), s.deathCount().failures]).toEqual([0, [], 0]);
+  });
+});
+
+describe("taking one off by hand", () => {
+  it("can be undone: what it gave, the concentration, and what followed on it", async () => {
+    const s = await makeStore();
+    const before = hp(s);
+    give(s, "Haste");
+    const aid = give(s, "Aid", { level: 2 }, { name: "Ann" });
+    const heroism = give(s, "Heroism", { num: 4 });
+    // Heroism took the place of Haste's concentration
+    expect([names(s).sort(), s.state.concentration?.name]).toEqual([["Aid", "Heroism", "Lethargy"], "Heroism"]);
+    const with5 = hp(s);
+    const undoAid = s.removeEffects([aid.id])!;
+    expect(hp(s)[1]).toBe(before[1]);
+    undoAid();
+    expect([hp(s), names(s).sort()]).toEqual([with5, ["Aid", "Heroism", "Lethargy"]]);
+    const undo = s.removeEffects([heroism.id])!;
+    expect([names(s).includes("Heroism"), s.state.concentration]).toEqual([false, undefined]);
+    undo();
+    expect([names(s).includes("Heroism"), s.state.concentration?.name]).toEqual([true, "Heroism"]);
+    // Twice changes nothing
+    undo();
+    expect(names(s).filter((n) => n === "Heroism")).toHaveLength(1);
+    expect(s.removeEffects(["nothing"])).toBeUndefined();
+  });
+
+  it("takes back Haste's lethargy, and temporary hit points come back", async () => {
+    const s = await makeStore();
+    s.setTempHitPoints(0);
+    const haste = give(s, "Haste");
+    const undo = s.removeEffects([haste.id])!;
+    expect(names(s)).toEqual(["Lethargy"]);
+    undo();
+    expect(names(s)).toEqual(["Haste"]);
+    const life = give(s, "False Life", {}, { name: "Ann" });
+    const temp = hp(s)[2];
+    expect(temp).toBeGreaterThan(0);
+    const back = s.removeEffects([life.id])!;
+    expect(hp(s)[2]).toBe(0);
+    back();
+    expect(hp(s)[2]).toBe(temp);
+  });
 });
 
 describe("what the DiceCloud sheet counts itself", () => {

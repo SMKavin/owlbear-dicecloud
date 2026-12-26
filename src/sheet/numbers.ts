@@ -1,7 +1,7 @@
 /** Numbers the sheet has from DiceCloud that effects need to know more about: how the AC is made up, what the character resists. */
 import type { CharacterData, DCProp } from "../dicecloud/types";
 import type { AcParts, Defenses } from "../engine/situation";
-import type { Sheet } from "./model";
+import { type Sheet, passiveScore } from "./model";
 
 function isArmor(char: CharacterData, effect: DCProp): boolean {
   let at: DCProp | undefined = effect;
@@ -55,6 +55,55 @@ export function saveBonuses(sheet: Pick<Sheet, "saves" | "abilities">): number[]
 /** The six ability modifiers, for checks. */
 export function abilityModifiers(sheet: Pick<Sheet, "abilities">): number[] | undefined {
   const out = SIX.map((a) => Number(sheet.abilities.find((x) => x.variableName === a)?.modifier));
+  return out.every(Number.isFinite) ? out : undefined;
+}
+
+/** The eighteen skills in words, in the order a character's token has them. */
+export const SKILL_NAMES: readonly string[] = [
+  "acrobatics",
+  "animal handling",
+  "arcana",
+  "athletics",
+  "deception",
+  "history",
+  "insight",
+  "intimidation",
+  "investigation",
+  "medicine",
+  "nature",
+  "perception",
+  "performance",
+  "persuasion",
+  "religion",
+  "sleight of hand",
+  "stealth",
+  "survival",
+];
+
+const wordsOf = (variableName: string | undefined) => variableName?.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/_/g, " ").trim().toLowerCase();
+export const skillNamed = (sheet: Pick<Sheet, "skills">, name: string): DCProp | undefined => sheet.skills.find((s) => wordsOf(s.variableName) === name || s.name?.toLowerCase() === name);
+
+/** Its skills' bonuses, so the GM can roll one for a character. Undefined if the sheet has none of the usual ones. */
+export function skillBonuses(sheet: Pick<Sheet, "skills" | "abilities">): number[] | undefined {
+  if (!sheet.skills.some((s) => SKILL_NAMES.includes(wordsOf(s.variableName) ?? ""))) return undefined;
+  const mods = abilityModifiers(sheet);
+  return SKILL_NAMES.map((n) => {
+    const v = Number(skillNamed(sheet, n)?.value);
+    // One the sheet doesn't have is its ability's
+    return Number.isFinite(v) ? v : (mods?.[SKILL_ABILITY[n]] ?? 0);
+  });
+}
+const SKILL_ABILITY: Readonly<Record<string, number>> = { acrobatics: 1, "animal handling": 4, arcana: 3, athletics: 0, deception: 5, history: 3, insight: 4, intimidation: 5, investigation: 3, medicine: 4, nature: 3, perception: 4, performance: 5, persuasion: 5, religion: 3, "sleight of hand": 1, stealth: 1, survival: 4 };
+
+/** The ability a skill goes with. */
+export const abilityOfSkill = (name: string) => SIX[SKILL_ABILITY[name] ?? 0] as "strength" | "dexterity" | "constitution" | "intelligence" | "wisdom" | "charisma";
+
+/** Passive Perception, Investigation and Insight. */
+export function passives(sheet: Pick<Sheet, "skills">): number[] | undefined {
+  const out = ["perception", "investigation", "insight"].map((n) => {
+    const skill = skillNamed(sheet, n);
+    return skill ? passiveScore(skill) : NaN;
+  });
   return out.every(Number.isFinite) ? out : undefined;
 }
 

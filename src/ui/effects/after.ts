@@ -11,6 +11,7 @@ import { ask, THE_GM, type Whose } from "../../obr/ask";
 import type { RollAftermath } from "../../obr/makeRoll";
 import { type AttackKind, type EffectDef, type Ending, type Hit, diceAt, endsWith, findDef, growsWithSlot, hitOf, isInstant, onlyOffers, paramsOf, sameEffect, titleOf } from "../../rules";
 import { type ExtraPart, doubled } from "../../sheet/rollJobs";
+import { askOf, readShots } from "../../sheet/shots";
 import type { CharacterStore } from "../../sheet/store";
 import type { OnCharacter } from "../../sheet/onCharacter";
 import { rollGift } from "../../sheet/ownEffects";
@@ -78,6 +79,7 @@ export interface Follow {
 export function followOf(after: Pick<RollAftermath, "did" | "applied">, card: Pick<RollCard, "entries">, store: CharacterStore): Follow | undefined {
   const { did: done } = after;
   const found = done && entryFor(done.name);
+  // (What only deals or heals leaves nothing on anyone: see strike.ts)
   if (!done || !found || isInstant(found.def)) return undefined;
   const { def } = found;
   // A spell is a spell; an action may use one too (a wand), or be a feature
@@ -89,6 +91,7 @@ export function followOf(after: Pick<RollAftermath, "did" | "applied">, card: Pi
   const hit = hitOf(def, p);
   const damage = totals(card, ["damage"]).reduce((a, b) => a + b, 0);
   const pool = hit?.what ? totals(card, ["roll", "damage", "healing"])[0] : undefined;
+  const read = readShots(card);
   const start: EffectStart = {
     name: def.name,
     pick,
@@ -96,6 +99,8 @@ export function followOf(after: Pick<RollAftermath, "did" | "applied">, card: Pi
     dc: card.entries.find((e) => typeof e.dc === "number")?.dc ?? dcFor(def, caster),
     propId: done.propId,
     damage: damage || undefined,
+    dealt: def.on !== "self" && def.on !== "none" && read.shots.length ? read.shots : undefined,
+    ask: def.on !== "self" && def.on !== "none" ? askOf(read, undefined, done.kind === "spell") : undefined,
     rolled: attack || pool !== undefined ? { hit: attack ? Number(attack.total) : undefined, crit: attack?.crit || undefined, pool } : undefined,
   };
   const title = titleOf(def.name, pick);

@@ -11,6 +11,8 @@
  *  - effects end when concentration does, when someone is hurt who only had
  *    them until then, and what's due because of that is noted;
  *  - players' spells land on the creatures they're for (askHost.ts);
+ *  - trolls regenerate, zombies save to stay up, a ghast's stench bites
+ *    (automation.ts);
  *  - Condition Markers' "Concentrating" marker follows concentration;
  *  - monster HP and AC are drawn when Stat Bubbles isn't installed.
  * Only one of the GM's tabs in a browser does this at a time.
@@ -21,7 +23,7 @@ import { INITIATIVE_KEY, IN_FIGHT_KEY, LINK_KEY, extensionPath, pluginId, readLi
 import { MONSTER_KEY, readInstance } from "./instances";
 import { deleteInstance } from "./instanceStore";
 import { duplicateToken, loadDmSettings, migrateLegacy, separateCopies } from "./tokens";
-import { type Hurt, addTokens, conditionsOff, endMonsterEffects, followTokens, loadCombat, readInitRoll, reconcileConcentration, removeTokens, takeInitiativeRolls, wereHurt } from "./fightStore";
+import { type Hurt, addTokens, conditionsOff, endMonsterEffects, followTokens, loadCombat, readInitRoll, reconcileConcentration, removeTokens, rollByItself, takeInitiativeRolls, wereHurt } from "./fightStore";
 import { startMapStats } from "./mapStats";
 import { watchScene } from "../obr/scene";
 import { publishGmKey } from "../obr/sealed";
@@ -29,6 +31,11 @@ import { conditionsByToken, setConcentratingMarker, showOwnEffects } from "./con
 import { outdatedHp, poolOf, updateMarks } from "./tokenMarks";
 import { characterConcentration, ownOn } from "./combat";
 import { hostAsks } from "./askHost";
+import { publishCalls } from "./callStore";
+import { publishRules } from "./tableRules";
+import { followTurns, monstersHealed, monstersHurt, stealthRolled } from "./automation";
+import { loadLog, onLogChange } from "../obr/rollLog";
+import { onDm } from "./store";
 import { readHpNote } from "../obr/bubbles";
 import { getEveryone, onPartyChange } from "../obr/party";
 import { SETTLE_MS, letGo } from "../obr/casters";
@@ -235,24 +242,39 @@ function startWatchers(): () => void {
   };
 
   /** Hit points last seen on each token: when they fall, somebody was hurt. */
-  let pools: Map<string, { hp: number; maxHp?: number; tempHp: number; quiet: number }> | undefined;
+  let pools: Map<string, { hp: number; maxHp?: number; tempHp: number; quiet: number; by?: number }> | undefined;
   const followDamage = async (items: Item[]) => {
     const now: NonNullable<typeof pools> = new Map();
     for (const item of items) {
       const pool = poolOf(item);
-      if (pool) now.set(item.id, { ...pool, quiet: Math.max(readHpNote(item.metadata).quiet ?? 0, readVitals(item.metadata)?.quiet ?? 0) });
+      const [note, sheet] = [readHpNote(item.metadata), readVitals(item.metadata)?.quiet ?? 0];
+      if (pool) now.set(item.id, { ...pool, quiet: Math.max(note.quiet ?? 0, sheet), by: sheet ? undefined : note.by });
     }
     const before = pools;
     pools = now;
     const hurt: Hurt[] = [];
+    const healed = new Map<string, { hp: number; tempHp: number; undone: boolean }>();
+    /** Healed, rather than a blow taken back: it was still hurt before. */
+    const cured = (id: string) => {
+      const item = items.find((i) => i.id === id);
+      const last = item && readInstance(item)?.history?.slice(-1)[0];
+      return !!last && /^(healed|\d+ temporary)/.test(last.label) && Date.now() - last.at < 5000;
+    };
     for (const [token, b] of now) {
       const a = before?.get(token);
-      if (!a || b.hp + b.tempHp >= a.hp + a.tempHp || b.quiet !== a.quiet) continue;
+      if (a && b.hp + b.tempHp > a.hp + a.tempHp) healed.set(token, { ...b, undone: !cured(token) });
+      if (!a) continue;
+      // What went with an effect that ended isn't a blow (and there may have been one besides)
+      const lost = a.hp + a.tempHp - b.hp - b.tempHp - (b.quiet === a.quiet ? 0 : (b.by ?? Infinity));
+      if (lost <= 0) continue;
       // A maximum somebody lowered takes hit points with it
       if (b.maxHp !== undefined && a.maxHp !== undefined && b.maxHp < a.maxHp && b.hp === b.maxHp && b.tempHp === a.tempHp) continue;
-      hurt.push({ token, bare: a.tempHp > 0 && b.tempHp <= 0 });
+      hurt.push({ token, bare: a.tempHp > 0 && b.tempHp <= 0, lost, had: a.hp + a.tempHp, dropped: a.hp > 0 && b.hp <= 0 });
     }
-    if (hurt.length) await wereHurt(hurt);
+    if (healed.size) await monstersHealed(healed);
+    if (!hurt.length) return;
+    await wereHurt(hurt);
+    await monstersHurt(hurt, items);
   };
 
   /** Conditions last seen on each token: taking off "Blinded" there ends the effect that's nothing else. */
@@ -287,6 +309,40 @@ function startWatchers(): () => void {
 
   /** Counts scenes: what was read from one isn't for the next. */
   let scene = 0;
+
+  /** Pictures on tokens for what's on them. Asking Condition Markers can take a moment, so nothing else waits for this. */
+  const showPictures = async (items: Item[], mine: number) => {
+    for (const item of items) {
+      if (mine !== scene) return;
+      await showOwnEffects(item, ownOn(item)).catch((err) => console.warn("Couldn't show an effect on the map", err));
+    }
+    // Condition Markers' "Concentrating" marker, when concentration starts or stops
+    const now = await concentrationOf(items);
+    const markers = concPrimed && (await loadDmSettings()).concentrationMarkers;
+    if (mine !== scene) return;
+    const changed = markers ? [...now].filter(([tokenId, conc]) => lastConc.has(tokenId) && !!lastConc.get(tokenId) !== !!conc) : [];
+    lastConc.clear();
+    for (const [k, v] of now) lastConc.set(k, v);
+    concPrimed = true;
+    for (const [tokenId, conc] of changed) await setConcentratingMarker(tokenId, !!conc).catch(() => undefined);
+  };
+  let toShow: Item[] | undefined;
+  let showing = false;
+  const show = async (items: Item[]) => {
+    toShow = items;
+    if (showing) return;
+    showing = true;
+    try {
+      while (toShow) {
+        const next = toShow;
+        toShow = undefined;
+        await showPictures(next, scene).catch((err) => console.warn("Couldn't show what's on the tokens", err));
+      }
+    } finally {
+      showing = false;
+    }
+  };
+
   const look = async (items: Item[], mine: number) => {
     const steps: (() => Promise<unknown>)[] = [
       async () => {
@@ -305,25 +361,12 @@ function startWatchers(): () => void {
       () => followConditions(items),
       () => followCasters(items),
       () => refreshMarks(),
-      async () => {
-        for (const item of items) await showOwnEffects(item, ownOn(item)).catch((err) => console.warn("Couldn't show an effect on the map", err));
-      },
-      async () => {
-        // Condition Markers' "Concentrating" marker, when concentration starts or stops
-        const now = await concentrationOf(items);
-        const markers = concPrimed && (await loadDmSettings()).concentrationMarkers;
-        if (mine !== scene) return;
-        const changed = markers ? [...now].filter(([tokenId, conc]) => lastConc.has(tokenId) && !!lastConc.get(tokenId) !== !!conc) : [];
-        lastConc.clear();
-        for (const [k, v] of now) lastConc.set(k, v);
-        concPrimed = true;
-        for (const [tokenId, conc] of changed) await setConcentratingMarker(tokenId, !!conc).catch(() => undefined);
-      },
     ];
     for (const step of steps) {
       if (mine !== scene) return;
       await step();
     }
+    if (mine === scene) void show(items);
   };
   /** One look at a time: what changes meanwhile is looked at right after. */
   let running = false;
@@ -356,14 +399,17 @@ function startWatchers(): () => void {
   const stopParty = onPartyChange(() => {
     if (watchesCasters) lookAgain();
   });
+  const turns = followTurns();
   /** Nothing of one scene may be worked on in the next. */
   const forget = () => {
     scene += 1;
+    turns.forget();
     if (casterTimer) clearTimeout(casterTimer);
     watchesCasters = false;
     if (timer) clearTimeout(timer);
     timer = undefined;
     latest = undefined;
+    toShow = undefined;
     lastConc.clear();
     concPrimed = false;
     tracked = undefined;
@@ -375,11 +421,45 @@ function startWatchers(): () => void {
     const stop = OBR.scene.items.onChange(schedule);
     const items = await OBR.scene.items.getItems();
     if (current() && !latest) schedule(items);
+    // Whose turn it is as the scene opens has started already
+    if (current()) lookAtTurn();
+    // What players have to know of this table, and what they still have to roll
+    if (current()) await tell();
     return stop;
   }, forget);
+  const tell = async () => {
+    await publishRules().catch((err) => console.warn("Couldn't put the table's rules on the scene", err));
+    await publishCalls().catch((err) => console.warn("Couldn't put the open rolls on the scene", err));
+  };
+  const stopSettings = onDm("settings", () => void tell());
+  // Saves the settings say are rolled at once, on somebody's turn
+  let auto: ReturnType<typeof setTimeout> | undefined;
+  let looking: Promise<unknown> = Promise.resolve();
+  const lookAtTurn = () => {
+    looking = looking.then(() => turns.look()).catch((err) => console.warn("Couldn't do what the start of a turn sets off", err));
+  };
+  // Stealth checks, as they land in the log
+  const room = OBR.room.id;
+  const known = new Set(loadLog(room).map((c) => c.id));
+  const stopLog = onLogChange(room, () => {
+    for (const card of loadLog(room).slice(0, 12)) {
+      if (known.has(card.id)) continue;
+      known.add(card.id);
+      if (Date.now() - card.time < 60_000) void stealthRolled(card).catch((err) => console.warn("Couldn't compare a Stealth check", err));
+    }
+  });
+  const stopFight = onDm("combat", () => {
+    lookAtTurn();
+    if (auto) clearTimeout(auto);
+    auto = setTimeout(() => void rollByItself().catch((err) => console.warn("Couldn't roll what's due", err)), 250);
+  });
   return () => {
     stopScene();
     stopParty();
+    stopSettings();
+    stopFight();
+    stopLog();
+    if (auto) clearTimeout(auto);
     forget();
   };
 }

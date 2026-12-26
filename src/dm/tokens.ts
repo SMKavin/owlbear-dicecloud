@@ -72,6 +72,42 @@ export interface DmSettings {
   revealLocation: boolean;
   /** "Add to Initiative" of Owlbear's own Initiative Tracker adds to this turn order too. */
   followTracker: boolean;
+  /** Who rolls monsters' saves: the DM with a click, the DM's browser at once, or the player who cast the spell. */
+  monsterSaves: "dm" | "auto" | "caster";
+  /** Who rolls characters' saves: their players on their own screens, the DM, or the DM's browser at once. */
+  characterSaves: "player" | "dm" | "auto";
+  /** Players see the DC of what they roll against. */
+  showDc: boolean;
+  /** Once it's clear who something got, its damage is taken off and its effect put on by itself. */
+  settleRolls: boolean;
+  /** Players hear whether their attack hit and who saved. */
+  tellPlayers: boolean;
+  /** Attacks and spells that hurt ask who they're on, and are compared with their AC here. */
+  askTargets: boolean;
+  /** Players may end their own turns. */
+  endTurn: boolean;
+  /** Legendary and lair actions between turns, and Legendary Resistance on a failed save, are pointed out. */
+  legendary: boolean;
+  /** A breath weapon that's rolled is marked as used, and rolls to recharge as its monster's turn starts. */
+  limited: boolean;
+  /** Who has used their reaction is kept track of. */
+  reactions: boolean;
+  /** A monster that's hurt while it concentrates is asked for its save. */
+  monsterConcentration: boolean;
+  /** Regeneration, Undead Fortitude and Relentless do what they say by themselves. */
+  monsterTraits: boolean;
+  /** Characters who drop to 0 hit points are unconscious, and awake again once they have some; damage at 0 is a failed death save. */
+  dropAt0: boolean;
+  /** A ring on the map around whoever's turn it is, for everyone. */
+  turnRing: boolean;
+  /** Monsters that are down are crossed out on the map, for everyone. */
+  downMarks: boolean;
+  /** Auras that bite whoever starts their turn in them (Stench) are pointed out, by the distance on the map. */
+  auras: boolean;
+  /** A Stealth check is compared with everyone's passive Perception. */
+  stealth: boolean;
+  /** At the end of a fight: what it's worth. */
+  xp: boolean;
 }
 
 /**
@@ -104,6 +140,24 @@ export const DEFAULT_DM_SETTINGS: DmSettings = {
   concentrationMarkers: true,
   revealLocation: false,
   followTracker: true,
+  monsterSaves: "dm",
+  characterSaves: "player",
+  showDc: true,
+  settleRolls: true,
+  tellPlayers: true,
+  askTargets: true,
+  endTurn: true,
+  legendary: true,
+  limited: true,
+  reactions: true,
+  monsterConcentration: true,
+  monsterTraits: true,
+  dropAt0: true,
+  turnRing: true,
+  downMarks: true,
+  auras: true,
+  stealth: true,
+  xp: true,
 };
 
 export async function loadDmSettings(): Promise<DmSettings> {

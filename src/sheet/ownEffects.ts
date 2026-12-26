@@ -21,6 +21,8 @@ export interface OwnEffect extends Active {
   dc?: number;
   /** Who it's from, when it's not the character: another one (by id, to know when they stop concentrating), or just a name. */
   by?: { id?: string; name: string };
+  /** Since when they concentrate on it, by their own sheet: cast once more on somebody else, this one is over. */
+  since?: number;
   /** What somebody wrote about it. */
   note?: string;
   /** It's on a place (a wall of stone): only how long it lasts is kept here. */
@@ -120,6 +122,20 @@ export function countDown(list: readonly OwnEffect[], when: "start" | "end", tur
     else next.push({ ...e, left, turn });
   }
   return { list: next, ended };
+}
+
+/** Whether a spell somebody concentrates on can't have lasted that long, whoever it's on and whatever slot it took. */
+export function overAfter(name: string, rounds: number): boolean {
+  const found = findDef(name);
+  if (!found) return false;
+  const lasts = roundsOf(found.def, paramsOf(found.def, { pick: found.pick, level: found.def.lv ? 9 : undefined }));
+  return lasts !== undefined && lasts <= rounds;
+}
+
+/** So many rounds went by, outside a fight. */
+export function timePasses(list: readonly OwnEffect[], rounds: number): Changed {
+  const ended = list.filter((e) => e.left !== undefined && e.left <= rounds);
+  return { list: list.filter((e) => !ended.includes(e)).map((e) => (e.left === undefined ? e : { ...e, left: e.left - rounds })), ended };
 }
 
 /**

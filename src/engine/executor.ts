@@ -36,6 +36,7 @@ import {
 import type { Advantage, RollEntry } from "./rollCard";
 import { signed } from "./format";
 import type { AttackKind } from "../rules";
+import { type TargetHint, hintsFor } from "./against";
 import { abilityScores, attackKinds } from "./attacks";
 import { type D20Kind, type Offer, type Situation, cannot, combineAdvantage, d20Mods, damageMods, damageTaken, describeMods, failNote } from "./situation";
 
@@ -85,6 +86,13 @@ export interface ExecutorOptions {
   effectPending?: EffectPending;
   /** What's on the character (Bless, Poisoned): it counts for d20 rolls and damage. */
   situation?: Situation;
+  /** Who its attacks are aimed at, and what that does to them. */
+  target?: AttackTarget;
+}
+
+export interface AttackTarget {
+  name: string;
+  hints: readonly TargetHint[];
 }
 
 /** A d20 roll: what's added, and what counts for it. */
@@ -216,6 +224,9 @@ export class ActionExecutor {
   async rollD20(roll: D20Roll) {
     const own = roll.own ?? 0;
     const mods = d20Mods(this.opts.situation, { ...roll, scores: abilityScores(this.char) });
+    const target = roll.kind === "attack" ? this.opts.target : undefined;
+    const theirs = hintsFor(target?.hints, roll.attack, target?.name);
+    for (const h of theirs.counts) (h.adv > 0 ? mods.gives : mods.takes).push(h.title);
     this.offers.push(...mods.offers);
     this.used.push(...mods.uses);
     const advantage = roll.chosen || (await this.opts.input.advantage(combineAdvantage(own, mods), roll.label));
@@ -237,7 +248,8 @@ export class ActionExecutor {
     const flat = mods.bonus.map((b) => b.value);
     const r = d20Result(values, advantage, roll.bonus, extras, flat, mods.least?.value);
     const over = mods.uses.length ? `${[...new Set(mods.uses.map((u) => u.title))].join(", ")}: used up.` : undefined;
-    const note = [describeMods(mods, own, advantage, r.natural), over].filter(Boolean).join(" ") || undefined;
+    const perhaps = theirs.maybe.length ? `Against ${target!.name}: ${theirs.maybe.join(", ")}.` : undefined;
+    const note = [describeMods(mods, own, advantage, r.natural), perhaps, over].filter(Boolean).join(" ") || undefined;
     return { ...r, advantage, note, fails: failNote(mods, roll.kind) };
   }
 

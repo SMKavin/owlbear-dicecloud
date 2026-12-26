@@ -5,7 +5,7 @@
  */
 import type { DiceRoller } from "../engine/dice";
 import { localRoller } from "../engine/dice";
-import { ActionExecutor, type InputProvider, NothingToDo } from "../engine/executor";
+import { ActionExecutor, type AttackTarget, type InputProvider, NothingToDo } from "../engine/executor";
 import { type Advantage, type RollCard, type Visibility, newCardId } from "../engine/rollCard";
 import type { Offer, Situation } from "../engine/situation";
 import { propTitle } from "../dicecloud/normalize";
@@ -23,6 +23,8 @@ export interface RollInput {
   visibility: Visibility;
   /** What's on the character. */
   situation: Situation;
+  /** Who its attacks are aimed at. */
+  target?: AttackTarget;
   roller: DiceRoller;
   choose: InputProvider["choose"];
 }
@@ -81,6 +83,7 @@ export async function makeRoll(o: RollInput): Promise<RollDone> {
     characterName: sheet.name,
     effectPending: (id) => store.isApplying(id),
     situation: o.situation,
+    target: o.target,
   });
   try {
     await plan.run(exec, o.chosen);

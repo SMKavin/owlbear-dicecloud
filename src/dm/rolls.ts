@@ -10,6 +10,8 @@ import { expandKeepNotation } from "../engine/checks";
 import { type Situation, combineAdvantage, d20Mods, damageMods, describeMods, failNote, renameMods, situationKey } from "../engine/situation";
 import type { Advantage, Reveal, RollCard, RollEntry, Visibility } from "../engine/rollCard";
 import { newCardId } from "../engine/rollCard";
+import { hintsFor } from "../engine/against";
+import type { AttackTarget } from "../engine/executor";
 import type { AttackKind } from "../rules";
 import type { PlayerInfo } from "../obr/env";
 import { ABILITY_NAMES, Ability, Attack, SKILLS, Damage, Monster, MonsterAction, proficiencyForCr, saveBonus, skillBonus, skillName, abilityMod, textRolls, initiativeBonus } from "./monster";
@@ -195,12 +197,14 @@ function attackDamage(r: Roller, damage: Damage[], crit: boolean, kinds: readonl
   return out;
 }
 
-/** Attack roll and its damage; a natural 20 doubles the damage dice. */
-export function attackCard(r: Roller, action: MonsterAction, attack: Attack, chosen: Advantage, m?: Monster): RollCard {
+/** Attack roll and its damage; a natural 20 doubles the damage dice. `target`: who it's aimed at, and what that does to it. */
+export function attackCard(r: Roller, action: MonsterAction, attack: Attack, chosen: Advantage, m?: Monster, target?: AttackTarget): RollCard {
   const kinds = attackKindsOf(m, action, attack);
-  const entries = d20Entries(r, { kind: "attack", attack: kinds }, chosen, attack.toHit ?? 0, (a) => (a === 1 ? "To hit (advantage)" : a === -1 ? "To hit (disadvantage)" : "To hit"));
+  const theirs = hintsFor(target?.hints, kinds, target?.name);
+  const entries = d20Entries(r, { kind: "attack", attack: kinds, against: theirs.counts }, chosen, attack.toHit ?? 0, (a) => (a === 1 ? "To hit (advantage)" : a === -1 ? "To hit (disadvantage)" : "To hit"));
   const [hit] = entries;
   if (hit.fumble) entries.push({ kind: "info", text: "Natural 1: a miss." });
+  if (theirs.maybe.length) entries.push({ kind: "info", text: `Against ${target!.name}: ${theirs.maybe.join(", ")}.`, why: true });
   entries.push(...attackDamage(r, attack.damage, !!hit.crit, kinds, m));
   const how = attack.label && !/^(?:melee|ranged)$/.test(attack.label) ? attack.label : "";
   const far = attack.reach ? `reach ${attack.reach} ft.` : attack.range ? `range ${attack.range}${attack.longRange ? "/" + attack.longRange : ""} ft.` : "";

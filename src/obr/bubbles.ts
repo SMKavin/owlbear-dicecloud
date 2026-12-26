@@ -92,8 +92,9 @@ const HP_KEY = pluginId("hp");
 export interface HpNote {
   /** What effects do to its maximum now ("5" for Aid), to undo when they end. */
   raised?: number;
-  /** When its hit points last went down without it being hurt. */
+  /** When its hit points last went down without it being hurt, and by how many. */
   quiet?: number;
+  by?: number;
 }
 
 export function readHpNote(metadata: Record<string, unknown> | undefined): HpNote {
@@ -106,6 +107,7 @@ export function writeHpNote(metadata: Record<string, unknown>, note: HpNote) {
   const next: HpNote = {};
   if (note.raised) next.raised = note.raised;
   if (note.quiet) next.quiet = note.quiet;
+  if (note.quiet && note.by) next.by = note.by;
   if (next.raised || next.quiet) metadata[HP_KEY] = next;
   else delete metadata[HP_KEY];
 }

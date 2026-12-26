@@ -2,24 +2,27 @@
  * The one window for putting an effect on creatures, wherever it's opened:
  * the sheet, the turn order, a monster, the party list, or after a spell was
  * cast. Pick something from the 2014 rules (or make it up), say who it's on,
- * and it's there with everything it does. The GM can roll the attack, the
- * saves and the damage from here too, for monsters' spells.
+ * and it's there with everything it does. What they can save against, or an
+ * attack can miss, waits for those rolls first (dm/callStore.ts): the DM sees
+ * its card here, a player only says who it's on.
  */
 import { useEffect, useMemo, useState } from "react";
 import { DURATIONS } from "../../dm/combat";
-import { type HitTarget, castHit, hitText, reachedBy, timesOf } from "../../dm/casting";
-import { condsLabel } from "../../dm/actionEffects";
+import { hitEntries, hitText, rollHit, shotsFrom, timesOf } from "../../dm/casting";
+import { type Parts, decidesOf, scaledHit } from "../../dm/calls";
+import { type NewCall, findCall, openCall, rollAttacksOf, undoCall } from "../../dm/callStore";
+import { saidInFull } from "../../dm/useCast";
 import { conditionLabel } from "../../dm/conditionNames";
-import { rollSaves, rollSpellAttacks } from "../../dm/fightStore";
 import { getMonster } from "../../dm/library";
 import { cardSharing } from "../../dm/tokens";
-import type { Cast } from "../../obr/ask";
+import { cardOf } from "../../dm/rolls";
+import { type Cast, type CastAsk, type Harm, type Shot, THE_GM, ask } from "../../obr/ask";
+import { publishCard } from "../../obr/rollLog";
 import {
   ABILITIES,
   type Ability,
   type Again,
   type EffectDef,
-  type Hit,
   type Params,
   type Section,
   againLine,
@@ -37,19 +40,20 @@ import {
   lastsLine,
   linesOf,
   mostOf,
-  noteOf,
   paramsOf,
   roundsOf,
   sameEffect,
   titleOf,
 } from "../../rules";
 import type { ExtraPart } from "../../sheet/rollJobs";
+import { perRay, readShots } from "../../sheet/shots";
 import type { CharacterStore } from "../../sheet/store";
 import { rollGift } from "../../sheet/ownEffects";
 import { useApp } from "../context";
 import { Dialog, TokenPicture } from "../components";
-import { useDmSettings, useMonster, useSelection } from "../dm/hooks";
-import { Icon } from "../Icon";
+import { useDmSettings, useMonster, useScene, useSelection } from "../dm/hooks";
+import { readRules } from "../../obr/openCalls";
+import { CallCard, useCalls } from "./CallCards";
 import { type Caster, casterOfMonster, casterOfSheet, dcFor, numFor, pickFor } from "./caster";
 import { type Creature, sheetCreature } from "./creatures";
 import { EffectPicker, rememberEffect } from "./EffectPicker";
@@ -68,8 +72,12 @@ export interface EffectStart {
   propId?: string;
   /** What its caster rolled: the attack, or how many hit points of creatures. */
   rolled?: Cast["rolled"];
-  /** The damage it dealt. */
+  /** The damage it dealt, all in all. */
   damage?: number;
+  /** ...and to whom: each of its attacks, or one blast for everybody. */
+  dealt?: Shot[];
+  /** What its card asks of them, for what the library doesn't know. */
+  ask?: CastAsk;
   /** Still to be rolled from the sheet, as it decides who it's on: the attack, or how many hit points of creatures. */
   dice?: ExtraPart[];
   /** A monster's own action, read from its stat block: it isn't in the library. */
@@ -83,36 +91,58 @@ export interface EffectStart {
   when?: "start" | "end";
 }
 
-/** What decides whether it lands on someone. */
-export interface Decides {
-  attack?: "melee" | "ranged";
-  save?: Ability;
-  /** So many hit points of creatures, the ones with the fewest first. */
-  pool?: boolean;
-}
-
-export function decidesOf(def: EffectDef | undefined, p: Params | undefined, hit: Hit | undefined): Decides {
-  if (!def || !p || def.on === "self" || def.on === "ally") return {};
-  return { attack: hit?.attack ?? (def.attack === "weapon" ? undefined : def.attack), save: saveOf(def, p) ?? hit?.save, pool: !!hit?.what || undefined };
-}
-
-/** How it went for one of them. */
-interface Outcome {
-  missed?: boolean;
-  saved?: boolean;
-  /** Not among those it reaches. */
-  spared?: boolean;
-  /** What was rolled. */
-  toHit?: number;
-  save?: number;
-  crit?: boolean;
-}
-
 /** A place that does something to those in it: Moonbeam, a wall of fire. */
 const reachesInto = (def: EffectDef, p: Params): boolean => !!fxOf(def, p).turn || condsOf(def, p).length > 0 || !!hitOf(def, p);
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const NOBODY: Caster = {};
+
+/** A player whose DM lets them roll the monsters' saves against their spell. */
+async function rollFor(call: string): Promise<string> {
+  const a = await ask(THE_GM, { op: "rollfor", call });
+  if (!a.ok) throw new Error(a.text ?? "The GM rolls for them.");
+  return a.text ?? "Rolled.";
+}
+
+/** GM: what it waits for, in the window it was cast from. It closes once that's settled. */
+function Waiting({ ids, title, onClose }: { ids: readonly string[]; title: string; onClose: () => void }) {
+  const app = useApp();
+  const calls = useCalls();
+  const [seen, setSeen] = useState(false);
+  const mine = calls.filter((c) => ids.includes(c.id));
+  const open = mine.filter((c) => !c.done);
+  const over = seen && !open.length;
+  useEffect(() => {
+    if (mine.length) setSeen(true);
+  }, [mine.length]);
+  useEffect(() => {
+    if (!over) return;
+    const lines = mine.flatMap((c) => c.done?.lines ?? []);
+    const back = mine.filter((c) => c.done?.hp?.length || c.done?.made?.length);
+    if (lines.length) app.showToast(lines.join(" "), "info", back.length ? { label: "Undo", run: () => Promise.all(back.map((c) => undoCall(c.id))), done: `${title} taken back.` } : undefined);
+    onClose();
+    // Once, when the last of them is settled
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [over]);
+  return (
+    <Dialog
+      title={title}
+      onClose={onClose}
+      className="effect-dialog"
+      actions={
+        <button type="button" onClick={onClose} title="It stays at the top of the turn order until it's settled">
+          Close, it waits in the turn order
+        </button>
+      }
+    >
+      <div className="calls">
+        {open.map((c) => (
+          <CallCard key={c.id} call={c} bare />
+        ))}
+      </div>
+    </Dialog>
+  );
+}
 
 /** What the one it's from brings to it. */
 function useCaster(source: Creature | undefined, store: CharacterStore | undefined, spellId: string | undefined): Caster {
@@ -162,11 +192,21 @@ export interface EffectWindowProps {
   onPlaced?: (pick?: string) => void;
 }
 
+/** What the window asks once something was cast from a sheet. */
+function askedTitle(name: string, is: { onlyPick: boolean; place: boolean; attack: boolean; save: boolean; heals: boolean }): string {
+  if (is.onlyPick) return `${name.replace(/ \([^)]*\)$/, "")}: choose one`;
+  if (is.place) return name;
+  if (is.heals) return `Who does ${name} heal?`;
+  if (is.attack) return `Who is ${name} aimed at?`;
+  return is.save ? `Who has to save against ${name}?` : `Who is ${name} on?`;
+}
+
 export function EffectWindow({ creatures, targets: firstTargets = [], source: firstSource, start, asked, hitOnly, section, store, title, more, onClose, onPlaced }: EffectWindowProps) {
   const app = useApp();
   const gm = app.player.role === "GM";
   const [settings] = useDmSettings();
   const selection = useSelection();
+  const rules = readRules(useScene().metadata);
   const [def, setDef] = useState<EffectDef | undefined>(() => start?.def ?? findDef(start?.name)?.def);
   /** The name of one somebody makes up. */
   const [ownName, setOwnName] = useState<string | undefined>(() => (start?.name && !findDef(start.name) ? start.name : undefined));
@@ -190,7 +230,10 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const [secret, setSecret] = useState(false);
   const [remind, setRemind] = useState(false);
   const [deal, setDeal] = useState(true);
-  const [outcomes, setOutcomes] = useState<Readonly<Record<string, Outcome>>>({});
+  /** Which creature each ray or dart is for, by its place, where somebody chose. */
+  const [aims, setAims] = useState<Readonly<Record<number, string>>>({});
+  /** GM: what it waits for now that it's cast, shown here instead of the rest. */
+  const [waiting, setWaiting] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
 
   const byKey = useMemo(() => new Map(creatures.map((c) => [c.key, c])), [creatures]);
@@ -225,11 +268,13 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   /** The stat block's own words, as long as nothing else was chosen. */
   const made = !!def && def === start?.def;
   const decided = decidesOf(def, p, hit);
-  if (made || (!!def && def === findDef(start?.name)?.def)) {
-    decided.save ??= start?.save;
+  // (A weapon's own attack was rolled by whoever swung it)
+  if (decided.attack === "weapon" && !start?.dealt?.some((x) => x.toHit !== undefined)) decided.attack = undefined;
+  if (made || (!!def && def === findDef(start?.name)?.def) || start?.ask) {
+    decided.save ??= start?.save ?? start?.ask?.save;
+    decided.attack ??= start?.ask?.attack;
     if (start?.landed) decided.attack = undefined;
   }
-  const decides = gm ? decided : {};
   const hasSave = !!decided.save || !!hit?.save || !!again?.save || !!again?.check;
   const attackOnly = !hasSave && !!decided.attack;
   const asksDc = (hasSave && !given) || (gm && attackOnly);
@@ -246,23 +291,19 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const hitTold = { ...told, level: p?.level, num: hitNum ? castMod : (num ?? caster.cast ?? 0), characterLevel: caster.level };
   const heading = made ? def.name : def ? titleOf(def.name, p?.pick) : (ownName?.trim() ?? "");
 
-  // --- Who, and how it goes for them ----------------------------------------
-  // (A spell with a save of its own for the damage, and another for the effect, rolls the damage apart)
+  // --- Who ------------------------------------------------------------------
+  // (A spell with a save of its own for the damage, and another for the effect: they're asked for apart)
   const itsSave = def && p ? saveOf(def, p) : undefined;
   const twoSaves = !!itsSave && !!hit?.save && itsSave !== hit.save;
-  const deals = gm && !!hit && !asked && !hit.what && !twoSaves && (!place || reaches);
-  const rays = def && hit?.attack ? timesOf(def, hitTold) : 1;
-  /** Each one it's rolled for: the targets, or its rays, dealt out over them. */
-  const shots = rays > 1 && targets.length ? Array.from({ length: rays }, (_, i) => ({ id: `${targets[i % targets.length].key}:${i}`, on: targets[i % targets.length], ray: i + 1 })) : targets.map((on) => ({ id: on.key, on, ray: 0 }));
-  const reached = start?.rolled?.pool !== undefined ? reachedBy(start.rolled.pool, shots.map((s) => s.on.hp)) : undefined;
-  const outcomeOf = (id: string, i: number): Outcome => {
-    const rolled = start?.rolled?.hit;
-    const ac = shots[i]?.on.ac;
-    return { ...(decides.attack && rolled !== undefined ? { toHit: rolled, missed: ac !== undefined && !start?.rolled?.crit && rolled < ac } : {}), ...(decides.pool && reached ? { spared: !reached[i] } : {}), ...outcomes[id] };
-  };
-  /** The damage may be avoided and the effect not: someone in a wall of fire who jumped back is still in it. */
-  const avoids = (o: Outcome) => (!!decides.attack && !!o.missed) || (!!decides.save && (!!itsSave || !place) && !!o.saved) || (!!decides.pool && !!o.spared);
-  const landed = targets.filter((t) => shots.some((s, i) => s.on.key === t.key && !avoids(outcomeOf(s.id, i))));
+  /** It does something to their hit points: rolled already on the caster's sheet, or here. */
+  const deals = !!start?.dealt?.length || (!!hit && !hit.what && !asked && (gm || instant) && (!place || reaches));
+  const rays = def && hit && !hit.heal ? timesOf(def, hitTold) : 1;
+  const dealt = start?.dealt && perRay(start.dealt, rays);
+  /** How many of them there are to aim: each ray or dart goes to one creature. */
+  const shots = Math.max(rays, dealt?.length ?? 1);
+  const aimed = (i: number): Creature | undefined => (aims[i] && targets.find((t) => t.key === aims[i])) || targets[i % Math.max(1, targets.length)];
+  /** Who it's for: everyone, or one for each ray. */
+  const aimedAt = shots > 1 && targets.length ? Array.from({ length: shots }, (_, i) => aimed(i)!) : targets;
   const conds = def && p ? condsOf(def, p) : draft.conds;
   const immunities = useImmunities(gm && conds.length ? targets : []);
   const immune = targets.flatMap((t) => {
@@ -281,7 +322,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
     setChangeLength(false);
     setWhen(undefined);
     setCountOn(undefined);
-    setOutcomes({});
+    setAims({});
     setEndSave("");
     // On whoever does it (Rage, Dodge)
     const doer = byKey.get(from ?? "");
@@ -309,9 +350,8 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
     setChangeLength(false);
   };
   const toggle = (key: string) => setPicked((t) => (t.includes(key) ? t.filter((x) => x !== key) : most === 1 && !self ? [key] : [...t, key]));
-  const flip = (id: string, i: number, what: keyof Outcome) => setOutcomes((all) => ({ ...all, [id]: { ...all[id], [what]: !outcomeOf(id, i)[what] } }));
 
-  // --- Rolling for them (GM) -------------------------------------------------
+  // --- Doing it ----------------------------------------------------------------
   const attempt = async (fn: () => Promise<void>) => {
     setBusy(true);
     try {
@@ -322,107 +362,76 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
       setBusy(false);
     }
   };
-  const note_ = (list: readonly { id: string; o: Outcome }[]) => setOutcomes((all) => ({ ...all, ...Object.fromEntries(list.map(({ id, o }) => [id, { ...all[id], ...o }])) }));
-  const rollAttacks = () =>
-    attempt(async () => {
-      const rolled = await rollSpellAttacks(source?.whose, shots.map((s) => s.on.whose), (dc ?? 8) - 8, decides.attack!, heading, secret);
-      note_(rolled.map((r) => ({ id: shots[r.at].id, o: { toHit: r.total, crit: r.crit, missed: r.ok === false } })));
-    });
-  const rollTheirSaves = () =>
-    attempt(async () => {
-      // Whoever was missed needn't save
-      const list = shots.filter((s, i) => !(decides.attack && outcomeOf(s.id, i).missed));
-      const rolled = await rollSaves(list.map((s) => s.on.whose), { kind: "save", ability: decides.save! }, dc, heading, secret);
-      note_(rolled.map((r) => ({ id: list[r.at].id, o: { save: r.total, saved: r.ok ?? false } })));
-    });
   const roller = () => {
     const share = gm && !store ? cardSharing(settings.rollVisibility) : { visibility: app.visibility === "blind" ? ("gm" as const) : app.visibility };
     return { inst: { id: source?.key ?? "dm", name: source?.name ?? store?.sheet?.name ?? "DM" }, player: app.player, ...share, ...(secret ? { visibility: "self" as const } : {}) };
   };
-  const rollPool = () =>
-    attempt(async () => {
-      const r = await castHit(roller(), heading, def!, hitTold, []);
-      if (!r) return;
-      app.showCard(r.card);
-      const reach = reachedBy(r.total, shots.map((s) => s.on.hp));
-      note_(shots.map((s, i) => ({ id: s.id, o: { spared: !reach[i] } })));
-    });
+  /** Its dice, thrown here for everyone to see: nobody's hit points change yet. */
+  const throwDice = (): Shot[] => {
+    const r = def && rollHit(def, hitTold);
+    if (!r) return [];
+    const card = cardOf(roller(), heading, hitEntries(r), saveWords);
+    void publishCard(card, app.player);
+    app.showCard(card);
+    return shotsFrom(r);
+  };
   const saveWords = hit?.save && dc !== undefined ? `DC ${dc} ${cap(hit.save)} save` : undefined;
 
-  // --- Doing it ----------------------------------------------------------------
-  const missing = !def && !custom ? "Choose an effect" : custom && !ownName!.trim() ? "Give it a name" : own?.bad ? "Check the numbers" : place && !source && !(reaches && targets.length) ? "Say who cast it" : !place && !targets.length && !(instant && hit) ? "Choose who it's on" : !gm && !source?.mine && targets.some((t) => !t.mine) ? "Say it's from your character" : undefined;
+  /** What only the GM sees is kept in the turn order: a sheet is its player's. */
+  const cantHide = gm && secret ? [...targets, ...(place && source ? [source] : [])].filter((c) => !c.fighting) : [];
+  const missing = !def && !custom ? "Choose an effect" : custom && !ownName!.trim() ? "Give it a name" : own?.bad ? "Check the numbers" : place && !source && !(reaches && targets.length) ? "Say who cast it" : !place && !targets.length && !(instant && hit) ? "Choose who it's on" : !gm && !source?.mine && targets.some((t) => !t.mine) ? "Say it's from your character" : cantHide.length ? `${listNames(cantHide.map((c) => c.name))} ${cantHide.length > 1 ? "aren't" : "isn't"} in the turn order` : undefined;
   const nothing = instant && !hit;
 
-  const submit = () =>
+  /** `straight`: it's on them already, with nothing to roll first. */
+  const submit = (straight = false) =>
     attempt(async () => {
       if (missing || (!def && !custom)) return;
       const said: string[] = [];
       const undo: (() => Promise<unknown>)[] = [];
       let failed = false;
-      let dealt: number | undefined;
       if (def && !made) rememberEffect(def.name);
-      // Whether it hits, or how far it reaches: the GM needs to know
+      // Its caster's sheet had no dice for it: they're thrown now, as it's known who it's for
       let rolled = start?.rolled;
+      let fresh = dealt;
       if (start?.dice && store && targets.length) {
-        const card = await app.roll(store, { kind: "extra", title: heading, parts: start.dice });
+        const card = await app.roll(store, { kind: "extra", title: heading, parts: start.dice, aimed: true });
         if (!card) return;
-        const d20 = card.entries.find((e) => e.kind === "attack");
         const pool = hit?.what ? card.entries.find((e) => e.kind === "roll")?.total : undefined;
-        rolled = { ...rolled, ...(d20 ? { hit: Number(d20.total), crit: d20.crit || undefined } : {}), ...(pool !== undefined ? { pool: Number(pool) } : {}) };
-      }
-      // Its damage or healing first: thunder hurts before anyone is anywhere else
-      if (def && hit && (deals ? deal && (targets.length > 0 || instant) : instant)) {
-        const to: HitTarget[] = deals ? shots.map((s, i) => ({ whose: s.on.whose, saved: hit.attack ? outcomeOf(s.id, i).missed : hit.save ? outcomeOf(s.id, i).saved : false, crit: outcomeOf(s.id, i).crit })) : [];
-        const r = await castHit(roller(), heading, def, hitTold, to, saveWords);
-        if (r) {
-          app.showCard(r.card);
-          said.push(...r.lines);
-          dealt = r.total;
-        }
-      }
+        if (pool !== undefined) rolled = { ...rolled, pool: Number(pool) };
+        const read = readShots(card).shots;
+        if (read.length) fresh = perRay(read, rays);
+      } else if (instant && !gm && !fresh) fresh = throwDice();
+      else if (instant && !targets.length) throwDice();
+      const total = fresh?.reduce((n, x) => n + x.full.reduce((m, d) => m + d.amount, 0), 0);
+
+      const rolledNum = numRolls ? rollGift(numText!).total : def?.numFrom === "damage" && numTyped === undefined && total !== undefined ? total : num;
+      const cast: Omit<Cast, "targets"> = {
+        name: def?.name ?? ownName!.trim(),
+        ...told,
+        num: def?.num !== undefined ? rolledNum : undefined,
+        dc: hasSave ? dc : undefined,
+        own: own?.fx,
+        again: given,
+        conds: custom && draft.conds.length ? draft.conds : undefined,
+        note: note.trim() || undefined,
+        rounds: rounds !== undefined ? rounds : custom ? 10 : undefined,
+        conc: custom ? conc && !!source : undefined,
+        secret: (gm && secret) || undefined,
+        remind: (gm && remind) || undefined,
+        countOn,
+        when,
+        rolled,
+        source: source?.whose,
+      };
+      // What a stat block says goes with it: nobody else can look it up
+      if (made && p) Object.assign(cast, saidInFull(def, p, { note, rounds, countOn, when }));
+      const put = async (c: Omit<Cast, "targets">, on: readonly Creature[]) => {
+        const r: Placed = await placeEffect({ ...c, targets: on.map((x) => x.whose) }, { role: app.player.role, store });
+        if (r.undo) undo.push(r.undo);
+        failed ||= !!r.failed;
+        return r;
+      };
       if (!instant) {
-        const rolledNum = numRolls ? rollGift(numText!).total : def?.numFrom === "damage" && numTyped === undefined && dealt !== undefined ? dealt : num;
-        const cast: Omit<Cast, "targets"> = {
-          name: def?.name ?? ownName!.trim(),
-          ...told,
-          num: def?.num !== undefined ? rolledNum : undefined,
-          dc: hasSave ? dc : undefined,
-          own: own?.fx,
-          again: given,
-          conds: custom && draft.conds.length ? draft.conds : undefined,
-          note: note.trim() || undefined,
-          rounds: rounds !== undefined ? rounds : custom ? 10 : undefined,
-          conc: custom ? conc && !!source : undefined,
-          secret: (gm && secret) || undefined,
-          remind: (gm && remind) || undefined,
-          countOn,
-          when,
-          rolled,
-          source: source?.whose,
-        };
-        // What a stat block says goes with it: nobody else can look it up
-        if (made && p) {
-          const does = fxOf(def, p);
-          const plain = !Object.keys(does).length;
-          const name = plain && conds.length ? condsLabel(conds) : def.name;
-          Object.assign(cast, {
-            name,
-            pick: undefined,
-            conds: conds.length && !(plain && conds.length === 1) ? [...conds] : undefined,
-            own: plain ? undefined : does,
-            again: itsAgain,
-            rounds: rounds !== undefined ? rounds : (ruleRounds ?? null),
-            countOn: countOn ?? def.countOn,
-            when: when ?? def.when,
-            note: note.trim() || [name !== def.name ? `${def.name}.` : "", noteOf(def, p) ?? ""].filter(Boolean).join(" ") || undefined,
-          });
-        }
-        const put = async (c: Omit<Cast, "targets">, on: readonly Creature[]) => {
-          const r: Placed = await placeEffect({ ...c, targets: on.map((x) => x.whose) }, { role: app.player.role, store });
-          if (r.undo) undo.push(r.undo);
-          failed ||= !!r.failed;
-          return r;
-        };
         // Its caster has it there already: somebody else is in it now, for as long as it lasts
         const there = place && targets.length ? source?.places?.find((x) => sameEffect(x.name, def!.name)) : undefined;
         if (there && rounds === undefined) cast.rounds = there.left ?? null;
@@ -431,14 +440,79 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           const r = await put({ ...cast, place: true }, [source]);
           said.push(r.failed ? r.text : `${heading} is there${lasting ? ` for ${lasts(lasting)}` : ""}.`);
         }
-        if (self && targets.length > 1 && from === undefined) for (const t of targets) said.push((await put({ ...cast, source: t.whose }, [t])).text);
-        else if (landed.length && (!place || reaches)) said.push((await put(cast, landed)).text);
-        else if (targets.length && !place) said.push(decides.save ? "Everyone saved." : "It's on nobody.");
       }
-      if (said.length) app.showToast(said.join(" "), failed ? "error" : "info", undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done: `${heading} taken back.` } : undefined);
+      if (self && !instant && targets.length > 1 && from === undefined) for (const t of targets) said.push((await put({ ...cast, source: t.whose }, [t])).text);
+      else if (targets.length && (!place || reaches)) {
+        const calls = gm && !straight ? callsFor(cast, fresh) : [];
+        if (calls.length) {
+          const open: string[] = [];
+          for (const c of calls) {
+            let call = await openCall(c);
+            // The DM's own spell: casting it is the attack
+            if (c.attack?.bonus !== undefined && !c.harm?.dealt) {
+              await rollAttacksOf(call.id);
+              call = (await findCall(call.id)) ?? call;
+            }
+            if (!call.done) open.push(call.id);
+            else {
+              said.push(...call.done.lines);
+              if (call.done.hp?.length || call.done.made?.length) undo.push(() => undoCall(call.id));
+            }
+          }
+          if (open.length) {
+            if (said.length) app.showToast(said.join(" "));
+            onPlaced?.(p?.pick || undefined);
+            return setWaiting(open);
+          }
+        } else {
+          const r = await put({ ...cast, fresh: asked || instant || undefined, dealt: fresh?.length ? fresh : undefined, ask: start?.ask }, aimedAt);
+          said.push(r.text);
+          // What's added to it later (Hex's dice) goes the same way
+          if (r.about && fresh?.length) app.setStrike({ card: r.about, title: heading, shots: fresh, sent: { text: r.text, about: r.about, targets: aimedAt.map((t) => t.whose) } });
+          if (r.call) {
+            // The DM lets whoever cast it roll for the monsters
+            const call = r.call;
+            app.showToast(said.join(" "), "info", { label: "Roll their saves", busy: "Rolling…", run: () => rollFor(call) });
+            onPlaced?.(p?.pick || undefined);
+            return onClose();
+          }
+        }
+      }
+      if (said.length) app.showToast(said.filter(Boolean).join(" "), failed ? "error" : "info", undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done: `${heading} taken back.` } : undefined);
       if (!failed) onPlaced?.(p?.pick || undefined);
       onClose();
     });
+
+  /** GM: what has to be known first, and what it deals. Nothing: it's simply on them. */
+  const callsFor = (cast: Omit<Cast, "targets">, dealtNow: readonly Shot[] | undefined): NewCall[] => {
+    const parts: Parts = {};
+    if (decided.attack) parts.attack = { how: decided.attack, bonus: dc !== undefined && decided.attack !== "weapon" ? dc - 8 : undefined };
+    if (decided.save) parts.asked = { kind: "save", ability: decided.save, magic: def?.kind === "spell" || undefined };
+    if (decided.pool) parts.pool = { dice: def && scaledHit(def, hitTold)?.dice, total: cast.rolled?.pool };
+    const by = decided.attack && (hit?.attack || !hit) ? ("attack" as const) : (hit?.save ?? (hit ? undefined : decided.save)) ? ("save" as const) : undefined;
+    const harm: Harm | undefined =
+      !deals || !deal
+        ? undefined
+        : dealtNow?.length
+          ? { by, dealt: [...dealtNow], half: hit?.half ?? start?.ask?.half, plain: hit ? hit.plain : start?.ask?.plain }
+          : def && hit && !hit.what
+            ? { by, dice: scaledHit(def, hitTold), half: hit.half, plain: hit.plain }
+            : undefined;
+    const about = { title: heading, source: source?.whose, dc, secret: secret || undefined };
+    const effect = instant ? undefined : { ...cast, rolled: undefined };
+    // (Someone who jumps back from a wall of fire is still in it)
+    const stays = (!instant && !itsSave && !!hit?.save && !!decided.save && !start?.save && !start?.ask?.save) || undefined;
+    if (twoSaves && harm) {
+      return [
+        { ...about, asked: { kind: "save", ability: hit!.save!, magic: parts.asked?.magic }, harm: { ...harm, by: "save" }, targets: targets.map((t) => t.whose) },
+        { ...about, ...parts, cast: effect, targets: targets.map((t) => t.whose) },
+      ];
+    }
+    if (!decided.attack && !decided.save && !decided.pool && !harm) return [];
+    return [{ ...about, ...parts, harm, cast: effect, stays, numFromHarm: (def?.numFrom === "damage" && numTyped === undefined && !dealtNow?.length) || undefined, targets: aimedAt.map((t) => t.whose) }];
+  };
+
+  if (waiting.length) return <Waiting ids={waiting} title={heading} onClose={onClose} />;
 
   if (!def && !custom) {
     return (
@@ -460,17 +534,20 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const others = creatures.filter((c) => !c.fighting);
   const selected = creatures.filter((c) => c.token && selection.includes(c.token) && !targets.includes(c));
   const askNum = !asked && (def?.num !== undefined || hitNum);
+  const heals = hit ? !!hit.heal : !!start?.dealt?.[0]?.full[0]?.heal;
   const goLabel = (() => {
     if (busy) return "One moment…";
     if (missing) return missing;
     const names = (list: readonly Creature[]) => (list.length === 1 ? list[0].name : `${list.length} creatures`);
-    if (instant) return targets.length && deals ? `${hit!.heal ? "Heal" : def?.kind === "spell" ? "Cast it on" : "Use it on"} ${names(targets)}` : `Roll ${words}`;
+    if (instant && !targets.length) return `Roll ${words}`;
+    if (heals && instant) return `Heal ${names(targets)}`;
+    if (asked && decided.attack) return `${start?.dice ? "Roll to hit" : "Aim it at"} ${names(targets)}`;
+    if (asked && decided.save) return targets.length === 1 ? `${targets[0].name} has to save` : `${targets.length} creatures have to save`;
     if (place && !targets.length) return "Put it there";
-    if (start?.dice?.[0]?.attack) return `Roll to hit ${names(targets)}`;
-    if (landed.length && landed.length < targets.length) return `Put it on ${names(landed)}`;
-    if (!landed.length && targets.length && !place) return deals && deal ? "Deal the damage" : "It's on nobody";
-    return `${!(deals && deal) ? "Put it on" : def?.kind === "spell" ? "Cast it on" : "Use it on"} ${names(targets)}`;
+    return `${asked || !(instant || decided.save || decided.attack || decided.pool) ? "Put it on" : def?.kind === "spell" ? "Cast it on" : "Use it on"} ${names(targets)}`;
   })();
+  /** Who rolls what, for players: they only say who has to. */
+  const whoRolls = asked && decided.save && !gm ? `The GM rolls for monsters.${rules.saves === "player" ? " Players roll for their own characters." : ""}` : undefined;
   const sourceField = (
     <>
       <label className="ed-label" htmlFor="ew-from">
@@ -503,7 +580,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
 
   return (
     <Dialog
-      title={title ?? (asked && def ? (onlyPick && def.picks ? `${def.name}: choose one` : def.on === "none" ? heading : `Who is ${heading} on?`) : "Add an effect")}
+      title={title ?? (asked && def ? askedTitle(heading, { onlyPick: onlyPick && !!def.picks, place: def.on === "none" && !instant, attack: !!decided.attack, save: !!decided.save && instant, heals: heals && instant }) : "Add an effect")}
       onClose={onClose}
       className="effect-dialog"
       actions={
@@ -523,8 +600,13 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
               ‹ Back
             </button>
           )}
+          {gm && !asked && !instant && !missing && (decided.save || decided.attack || decided.pool) ? (
+            <button type="button" disabled={busy} title={`It's on them already: no ${decided.save ? "save" : decided.attack ? "attack roll" : "roll"} first`} onClick={() => void submit(true)}>
+              Just put it on
+            </button>
+          ) : null}
           {nothing ? null : (
-            <button type="button" className="primary" disabled={!!missing || busy || (!instant && !place && !landed.length && !(deals && deal))} onClick={() => void submit()}>
+            <button type="button" className="primary" disabled={!!missing || busy} onClick={() => void submit()}>
               {goLabel}
             </button>
           )}
@@ -551,11 +633,6 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           <p className="ew-hit small">
             {hit!.heal ? "Heals" : hit!.what ? "Rolls" : "Deals"} {words}
             {hit!.save ? ` (${cap(hit!.save)} save ${hit!.half ? "for half" : "for none"})` : hit!.attack ? ` (${hit!.attack} spell attack)` : ""}.
-            {gm && twoSaves ? (
-              <button type="button" className="link-btn small" disabled={busy} onClick={() => void attempt(async () => void castHit(roller(), heading, def!, hitTold, [], saveWords).then((r) => r && app.showCard(r.card)))}>
-                Roll it
-              </button>
-            ) : null}
           </p>
         ) : null}
         {nothing ? <p className="hint small">It's over at once, so there's nothing to keep track of.</p> : null}
@@ -613,10 +690,10 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
 
         {place ? <p className="hint small ew-wide">{reaches ? "It's on a place. How long it lasts is kept with its caster. Whoever is in it now, if anyone, goes below." : "It's on a place or a thing, so how long it lasts is kept with its caster."}</p> : null}
 
-        {(!place || reaches) && !(instant && hit && !gm) && !nothing && !onlyPick ? (
+        {(!place || reaches) && !nothing && !onlyPick ? (
           <>
             <span className="ed-label">
-              {place ? "In it" : "On"}
+              {place ? "In it" : heals && instant ? "Heals" : "On"}
               {most !== undefined && !self ? <span className="muted small ew-most"> {howMany(most)}</span> : null}
             </span>
             <div className={`ed-targets ew-who ${!targets.length && !place ? "wanted" : ""}`} role="group" aria-label={place ? "Who is in it" : "Who it's on"}>
@@ -654,56 +731,26 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           </>
         ) : null}
 
-        {(decides.attack || decides.save || decides.pool) && targets.length ? (
+        {shots > 1 && targets.length > 1 ? (
           <>
-            <span className="ed-label">How it goes</span>
-            <div className="ew-outcomes">
-              <span className="ew-rolls">
-                {decides.attack && !start?.rolled?.hit ? (
-                  <button type="button" className="small" disabled={busy || dc === undefined} title={dc === undefined ? "Say its bonus to hit first" : undefined} onClick={() => void rollAttacks()}>
-                    <Icon name="d20" size={13} /> Roll the attack{shots.length > 1 ? "s" : ""}
-                  </button>
-                ) : null}
-                {decides.save ? (
-                  <button type="button" className="small" disabled={busy} onClick={() => void rollTheirSaves()}>
-                    <Icon name="d20" size={13} /> Roll {cap(decides.save)} save{targets.length > 1 ? "s" : ""}
-                  </button>
-                ) : null}
-                {decides.pool && start?.rolled?.pool === undefined ? (
-                  <button type="button" className="small" disabled={busy} onClick={() => void rollPool()}>
-                    <Icon name="d20" size={13} /> Roll {words}
-                  </button>
-                ) : null}
-              </span>
-              {shots.map((s, i) => {
-                const o = outcomeOf(s.id, i);
-                const name = rays > 1 ? `${s.on.name} (${s.ray})` : s.on.name;
-                return (
-                  <span key={s.id} className="ew-outcome">
-                    {decides.attack ? (
-                      <button type="button" className={`chip small ${o.missed ? "good" : "bad"}`} title="Click to change it" onClick={() => flip(s.id, i, "missed")}>
-                        {name}: {o.missed ? "missed" : o.crit ? "critical hit" : "hit"}
-                        {o.toHit !== undefined ? ` (${o.toHit})` : ""}
-                      </button>
-                    ) : null}
-                    {decides.save && !(decides.attack && o.missed) ? (
-                      <button type="button" className={`chip small ${o.saved ? "good" : "bad"}`} title="Click to change it" onClick={() => flip(s.id, i, "saved")}>
-                        {decides.attack ? "" : `${name}: `}
-                        {o.saved ? "saved" : "failed"}
-                        {o.save !== undefined ? ` (${o.save})` : ""}
-                      </button>
-                    ) : null}
-                    {decides.pool ? (
-                      <button type="button" className={`chip small ${o.spared ? "good" : "bad"}`} title="Click to change it" onClick={() => flip(s.id, i, "spared")}>
-                        {name}: {o.spared ? "not reached" : "reached"}
-                      </button>
-                    ) : null}
-                  </span>
-                );
-              })}
+            <span className="ed-label">Which one</span>
+            <div className="ew-aims">
+              {aimedAt.map((t, i) => (
+                <label key={i} className="small">
+                  {i + 1}
+                  <select value={t.key} onChange={(e) => setAims((a) => ({ ...a, [i]: e.target.value }))} aria-label={`Number ${i + 1} is for`}>
+                    {targets.map((x) => (
+                      <option key={x.key} value={x.key}>
+                        {x.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
             </div>
           </>
         ) : null}
+        {whoRolls && targets.length ? <p className="hint small ew-wide">{whoRolls}</p> : null}
 
         {!instant ? (
           <>
@@ -772,9 +819,9 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
         ) : null}
       </div>
 
-      {deals && (targets.length || instant) ? (
+      {gm && deals && !instant && targets.length && words ? (
         <label className="check-row">
-          <input type="checkbox" checked={deal || instant} disabled={instant} onChange={(e) => setDeal(e.target.checked)} /> Roll {words} and {hit!.heal ? "heal them" : "take it off their hit points"}
+          <input type="checkbox" checked={deal} onChange={(e) => setDeal(e.target.checked)} /> {asked ? "Take" : `Roll ${words} and take`} it off their hit points
         </label>
       ) : null}
 
@@ -817,9 +864,9 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
                   </label>
                 )}
                 <label className="check-row">
-                  <input type="checkbox" checked={secret} onChange={(e) => setSecret(e.target.checked)} />
+                  <input type="checkbox" checked={secret} disabled={!secret && !targets.some((t) => t.fighting)} onChange={(e) => setSecret(e.target.checked)} />
                   <span>
-                    Only I see it <span className="muted small">(nothing shows on the map, and players' sheets don't count it)</span>
+                    Only I see it <span className="muted small">({targets.some((t) => t.fighting) ? "nothing shows on the map, and players' sheets don't count it" : "for those in the turn order"})</span>
                   </span>
                 </label>
               </>

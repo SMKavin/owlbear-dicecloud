@@ -23,6 +23,13 @@ export interface ConcentrationCheck {
   at: number;
 }
 
+export interface DeathSaveCount {
+  successes: number;
+  failures: number;
+  maxSuccesses: number;
+  maxFailures: number;
+}
+
 export interface LocalState {
   attrDamage: Record<string, Override>;
   /**

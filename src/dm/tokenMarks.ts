@@ -57,8 +57,8 @@ export function poolOf(item: Item): Pool | undefined {
 export interface HpMark {
   pool: Pool;
   raised: number;
-  /** Hit points went down, but it wasn't hurt. */
-  lost: boolean;
+  /** So many hit points went without it being hurt. */
+  lost: number;
 }
 
 const total = (p: Pool) => p.hp + p.tempHp;
@@ -66,8 +66,10 @@ const samePool = (a: Pool, b: Pool) => a.hp === b.hp && a.maxHp === b.maxHp && a
 
 /**
  * Tokens whose hit points should be something else with what's on them now.
- * `given`: what effects that just started or ended made of some of them.
- * Characters whose player is here (`sheetHere`) aren't touched.
+ * `given`: what became of some of them in this change, which isn't on their
+ * tokens yet; `quietly`: how many of those they lost with an effect that
+ * ended, not by being hurt. Characters whose player is here (`sheetHere`)
+ * aren't touched.
  */
 export function outdatedHp(
   items: readonly Item[],
@@ -75,6 +77,7 @@ export function outdatedHp(
   conditionsOf: (tokenId: string) => string[],
   sheetHere: (ownerId: string) => boolean,
   given: ReadonlyMap<string, Pool> = new Map(),
+  quietly: ReadonlyMap<string, number> = new Map(),
 ): Map<string, HpMark> {
   const out = new Map<string, HpMark>();
   for (const item of items) {
@@ -92,7 +95,7 @@ export function outdatedHp(
     const r = recount(pool, on, was, own);
     const raised = own !== undefined ? 0 : r.raised;
     if (samePool(r.pool, now) && raised === was) continue;
-    out.set(item.id, { pool: r.pool, raised, lost: total(r.pool) < total(now) });
+    out.set(item.id, { pool: r.pool, raised, lost: Math.max(0, total(pool) - total(r.pool)) + (quietly.get(item.id) ?? 0) });
   }
   return out;
 }
@@ -106,7 +109,8 @@ export function writeHpMark(d: Item, mark: HpMark) {
     inst.tempHp = Math.max(0, pool.tempHp);
   });
   if (!monster) writeBubbleStats(d.metadata, { hp: Math.max(0, pool.hp), maxHp: pool.maxHp, tempHp: pool.tempHp || readBubbleStats(d.metadata).tempHp !== undefined ? Math.max(0, pool.tempHp) : undefined });
-  writeHpNote(d.metadata, { raised: mark.raised, quiet: mark.lost ? Date.now() : readHpNote(d.metadata).quiet });
+  const note = readHpNote(d.metadata);
+  writeHpNote(d.metadata, { raised: mark.raised, ...(mark.lost ? { quiet: Date.now(), by: mark.lost } : { quiet: note.quiet, by: note.by }) });
 }
 
 /** Bring tokens' marks up to date. Only the GM's browser does this. */

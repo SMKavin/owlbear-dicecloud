@@ -27,10 +27,12 @@ import {
   saveSnapshot,
   writeJSON,
 } from "../storage";
+import { HOURS } from "../rules/build";
 import { Sheet, buildSheet } from "./model";
-import { abilityModifiers, acParts, classLevels, defensesOf, saveBonuses, spellNumbers } from "./numbers";
-import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, putOn, rollGift, turnsByItself } from "./ownEffects";
+import { abilityModifiers, acParts, classLevels, defensesOf, passives, saveBonuses, skillBonuses, spellNumbers } from "./numbers";
+import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, overAfter, ownFrom, putOn, rollGift, timePasses, turnsByItself } from "./ownEffects";
 import {
+  type DeathSaveCount,
   LocalState,
   concentrationDC,
   computeAttributeDamage,
@@ -43,6 +45,14 @@ import {
   serverQuantity,
   serverUsesUsed,
 } from "./state";
+
+/** The effect a character has while it's at 0 hit points. */
+export const AT_ZERO = "at0";
+/** Whether this table does that by itself (a setting of the GM's, on the scene). */
+let countsZero: () => boolean = () => true;
+export function followTableRules(atZero: () => boolean) {
+  countsZero = atZero;
+}
 
 /** How many changes made on tokens a sheet remembers (see editFromToken). */
 const TOKEN_EDITS = 24;
@@ -74,6 +84,8 @@ export interface Vitals {
   /** What it concentrates on, and when that last changed. */
   conc?: string;
   concAt?: number;
+  /** At 0 hit points: its death saves, made and failed. */
+  ds?: [number, number];
   ac?: number;
   /** What the AC starts from, and whether that's armor (for Mage Armor). */
   acFrom?: number;
@@ -89,6 +101,9 @@ export interface Vitals {
   /** The six saving throws and ability modifiers, so the GM can roll for it. */
   saves?: number[];
   mods?: number[];
+  /** Its skills (SKILL_NAMES), and passive Perception, Investigation and Insight. */
+  skills?: number[];
+  passive?: number[];
   /** Its spells' save DC and modifier, and its level, for spells the GM puts on others for it. */
   dc?: number;
   cast?: number;
@@ -292,6 +307,8 @@ export class CharacterStore {
     // This update carries what was just saved: what's still different is unsaved
     this.settling.clear();
     this.status = { ...this.status, loading: false, error: undefined, lastFetched: fetchedAt };
+    // Healed in DiceCloud itself
+    if (this.editable && this.wakeUp()) return this.saveState();
     this.bump();
   }
 
@@ -387,13 +404,13 @@ export class CharacterStore {
   }
 
   private saveState() {
+    this.wakeUp();
     this.cached = undefined;
     this.state = { ...this.state, updatedAt: Math.max(Date.now(), (this.state.updatedAt || 0) + 1) };
     if (this.editable) writeJSON(`state.${this.id}`, this.state);
     this.bump();
   }
 
-  /** Drop local overrides DiceCloud has caught up with (unless a write is still in flight). */
   /** Drop overrides DiceCloud has caught up with. Returns whether any went. */
   private reconcile(): boolean {
     if (!this.char) return false;
@@ -730,6 +747,7 @@ export class CharacterStore {
     if (!this.char || !this.editable || !amount) return;
     if (save) this.fresh();
     this.capHp();
+    const had = this.poolNow();
     const total = amount;
     amount = this.throughExtra(amount);
     const parts = amount ? distributeHealth(this.char, this.view, amount) : [];
@@ -738,10 +756,8 @@ export class CharacterStore {
       // later parts must see this part's result
       this.cached = undefined;
     }
-    if (total < 0 && this.state.deathSaves.successes + this.state.deathSaves.failures > 0) {
-      this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
-    }
-    if (total > 0) this.tookDamage(total);
+    if (total < 0) this.standAgain();
+    if (total > 0) this.tookDamage(total, had);
     if (save) this.saveState();
   }
 
@@ -914,6 +930,61 @@ export class CharacterStore {
     return ended;
   }
 
+  /**
+   * Take effects off by hand. Returns how to put them back as they were, for
+   * a slip of the finger; undefined: there was nothing to take off.
+   */
+  removeEffects(ids: readonly string[]): (() => void) | undefined {
+    this.fresh();
+    const before = this.state;
+    const [hp, temp] = [this.hitPoints()?.value ?? 0, Number(this.sheet?.tempHp?.value) || 0];
+    const ended = this.endEffects(ids);
+    if (!ended.length) return undefined;
+    const lost = hp - (this.hitPoints()?.value ?? hp);
+    // What followed on them: Haste's lethargy
+    const had = new Set(before.effects?.map((e) => e.id));
+    const followed = new Set(this.effects.filter((e) => !had.has(e.id)).map((e) => e.id));
+    return () => {
+      if (!this.editable) return;
+      this.fresh();
+      const now = this.effects.filter((e) => !followed.has(e.id));
+      this.state = { ...this.state, effects: [...now, ...ended.filter((e) => !now.some((x) => x.id === e.id))] };
+      this.cached = undefined;
+      const conc = before.concentration;
+      if (conc && !this.state.concentration && ended.some((e) => e.conc && !e.by)) this.setConcentration(conc.name, conc.propId);
+      if (ended.some((e) => e.temp) && (Number(this.sheet?.tempHp?.value) || 0) < temp) this.setTempHitPoints(temp, false);
+      if (lost > 0) this.healBy(lost);
+      this.saveState();
+    };
+  }
+
+  /** What it concentrates on is on somebody else, and can't have lasted that long. */
+  private outlasted(rounds: number): boolean {
+    const conc = this.state.concentration;
+    if (!conc || this.effects.some((e) => e.conc && !e.by) || !overAfter(conc.name, rounds)) return false;
+    this.dropConcentration();
+    return true;
+  }
+
+  /** So many rounds went by outside a fight. Returns what ran out. */
+  passTime(rounds: number): OwnEffect[] {
+    if (!this.editable) return [];
+    this.fresh();
+    const had = new Set(this.effects.map((e) => e.id));
+    const outlasted = this.outlasted(rounds);
+    const changed = timePasses(this.effects, rounds);
+    if (!changed.ended.length && !changed.list.some((e) => e.left !== undefined)) {
+      if (outlasted) this.saveState();
+      return [];
+    }
+    this.settle(changed);
+    // What followed on one of them and is over by now as well (Haste's lethargy)
+    const over = this.effects.filter((e) => !had.has(e.id) && e.left !== undefined && e.left <= rounds);
+    if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
+    this.saveState();
+    return changed.ended;
+  }
+
   /** Effects of its own that end because of what the character did: it attacked, it cast a spell. */
   endedBy(what: readonly Ending[]): OwnEffect[] {
     return this.effects.filter((e) => !e.mine && what.some((w) => endsWith(e, w)));
@@ -1058,6 +1129,20 @@ export class CharacterStore {
         const { id, ...change } = n.set;
         this.changeEffect(id, Object.fromEntries(Object.entries(change).map(([k, v]) => [k, v ?? undefined])));
       }
+      if (n.pass && Number.isFinite(n.pass.rounds) && n.pass.rounds > 0) {
+        const ended = this.passTime(n.pass.rounds);
+        said.push(`${n.pass.say ?? "Time went by"}.${ended.length ? ` Over for ${this.sheet.name}: ${ended.map((e) => titleOf(e.name, e.pick)).join(", ")}.` : ""}`);
+      }
+      if (n.struck?.back) {
+        const { successes, failures } = this.deathCount();
+        if (failures) {
+          this.setDeathCount(successes, Math.max(0, failures - n.struck.back));
+          said.push(`${this.sheet.name}: ${n.struck.back > 1 ? `${n.struck.back} failed death saves are` : "a failed death save is"} taken back.`);
+        }
+      } else if (n.struck) {
+        const text = this.struckAtZero(Number(n.struck.n) || 0, n.struck.crit);
+        if (text) said.push(text);
+      }
       let say = n.say;
       if (n.conc) {
         const { name, was } = n.conc;
@@ -1141,13 +1226,71 @@ export class CharacterStore {
     if (awake.some((e, i) => e !== this.effects[i])) this.state = { ...this.state, effects: awake };
   }
 
-  /** Damage while concentrating calls for a Constitution save; dropping to 0 HP ends it. */
-  private tookDamage(damage: number) {
+  /** Healed: its death saves start over the next time. */
+  private standAgain() {
+    this.cached = undefined;
+    if ((this.hitPoints()?.value ?? 0) <= 0) return;
+    const { successes, failures } = this.deathCount();
+    if (successes || failures) this.setDeathCount(0, 0);
+  }
+
+  private poolNow(): { hp: number; temp: number } {
+    return { hp: this.hitPoints()?.value ?? 0, temp: Number(this.sheet?.tempHp?.value) || 0 };
+  }
+
+  /** At 0 hit points: unconscious, and prone. */
+  private fall() {
+    if (!countsZero() || this.effects.some((e) => e.id === AT_ZERO)) return;
+    const at = Date.now();
+    const list: OwnEffect[] = [...this.effects, { ...ownFrom({ name: "Unconscious", rounds: null, note: "At 0 hit points." }), id: AT_ZERO, at }];
+    if (!this.counted().some((x) => (typeof x === "string" ? x : x.name).toLowerCase() === "prone")) list.push({ ...ownFrom({ name: "Prone", rounds: null, note: "Fell at 0 hit points. Standing up takes half its speed." }), id: newEffectId(), at });
+    this.state = { ...this.state, effects: list };
+    this.cached = undefined;
+  }
+
+  /** With hit points again: awake (and still prone). */
+  private wakeUp(): boolean {
+    if (!this.effects.some((e) => e.id === AT_ZERO)) return false;
+    this.cached = undefined;
+    if ((this.hitPoints()?.value ?? 0) <= 0) return false;
+    this.state = { ...this.state, effects: this.effects.filter((e) => e.id !== AT_ZERO) };
+    this.cached = undefined;
+    return true;
+  }
+
+  /**
+   * Hurt with no hit points left: a failed death save, two of them for a
+   * critical hit, and as much damage as its maximum kills it outright.
+   * Returns what to say about it.
+   */
+  struckAtZero(damage: number, crit = false): string | undefined {
+    if (!this.editable || !countsZero() || damage <= 0) return undefined;
+    const now = this.deathCount();
+    if (now.failures >= now.maxFailures) return undefined;
+    const name = this.sheet?.name ?? "The character";
+    const outright = damage >= (this.hitPoints()?.max || Infinity);
+    const failures = outright ? now.maxFailures : Math.min(now.maxFailures, now.failures + (crit ? 2 : 1));
+    // (Stable no more: it starts over)
+    this.setDeathCount(now.successes >= now.maxSuccesses ? 0 : now.successes, failures);
+    if (outright) return `${name} took ${damage} damage at 0 hit points, as much as its maximum: that's death.`;
+    return `${name} was hurt at 0 hit points: ${crit ? "two failed death saves, for a critical hit" : "a failed death save"}${failures >= now.maxFailures ? `. That's ${now.maxFailures}: ${name} is dead` : ` (${failures} of ${now.maxFailures})`}.`;
+  }
+
+  /** Damage while concentrating calls for a Constitution save; dropping to 0 HP ends it. `had`: what it had before. */
+  private tookDamage(damage: number, had: { hp: number; temp: number }) {
     if (damage <= 0) return;
     this.woundEffects();
-    if (!this.state.concentration) return;
     this.cached = undefined;
     const hp = this.hitPoints();
+    if (hp && hp.value <= 0) {
+      if (had.hp > 0) {
+        // What's left over once it's down, as much as its maximum: that kills it outright
+        if (countsZero() && hp.max > 0 && damage - had.hp - had.temp >= hp.max) this.setDeathCount(0, this.deathCount().maxFailures);
+        this.fall();
+      } else if (damage > had.temp) this.struckAtZero(damage - had.temp);
+    }
+    if (!this.state.concentration) return;
+    this.cached = undefined;
     if (hp && hp.value <= 0) {
       this.dropConcentration();
       return;
@@ -1269,6 +1412,7 @@ export class CharacterStore {
     if (eventName === "shortRest" || eventName === "longRest") {
       const changed = afterRest(this.effects, eventName);
       if (this.effects.length) this.settle(changed, false);
+      this.outlasted(HOURS(1));
       if (eventName === "longRest") {
         if (this.state.concentration) this.setConcentration(undefined);
         const hp = this.hitPoints();
@@ -1397,6 +1541,29 @@ export class CharacterStore {
     this.saveState();
   }
 
+  /** Death saves so far: DiceCloud's own count if the character tracks them there, else the one kept here. */
+  deathCount(): DeathSaveCount {
+    const own = this.sheet?.deathSaves;
+    if (!own) return { ...this.state.deathSaves, maxSuccesses: 3, maxFailures: 3 };
+    return {
+      successes: Number(own.successes.value) || 0,
+      failures: Number(own.failures.value) || 0,
+      maxSuccesses: Number(own.successes.total) || 3,
+      maxFailures: Number(own.failures.total) || 3,
+    };
+  }
+
+  setDeathCount(successes: number, failures: number) {
+    const own = this.sheet?.deathSaves;
+    if (own) {
+      const now = this.deathCount();
+      if (successes !== now.successes) this.setAttributeValue(own.successes._id, successes);
+      if (failures !== now.failures) this.setAttributeValue(own.failures._id, failures);
+    }
+    // (Kept here too: what still has to be rolled goes by it)
+    this.setDeathSaves(successes, failures);
+  }
+
   /** Changes tracked in Owlbear that DiceCloud doesn't have (e.g. made before logging in). */
   get unsavedChanges(): number {
     const { attrDamage, attrTotal, usesUsed, itemQty } = this.state;
@@ -1484,11 +1651,13 @@ export class CharacterStore {
     const off = new Set(ignoredFor(this.id));
     const fx = this.effects.filter((e) => !off.has(situationKey(e)));
     const spells = spellNumbers(sheet);
+    const deaths = this.deathCount();
     return {
       hp: hp?.value,
       maxHp: hp?.max,
       ownMax: hp && hp.ownMax !== hp.max ? hp.ownMax : undefined,
       tempHp: sheet.tempHp ? Number(sheet.tempHp.value) || 0 : undefined,
+      ds: hp && hp.value <= 0 ? [deaths.successes, deaths.failures] : undefined,
       quiet: this.state.quiet,
       conc: this.state.concentration?.name,
       concAt: this.state.concAt ?? this.state.concentration?.since,
@@ -1503,6 +1672,8 @@ export class CharacterStore {
       def: def.resist?.length || def.immune?.length || def.weak?.length ? def : undefined,
       saves: saveBonuses(sheet),
       mods: abilityModifiers(sheet),
+      skills: skillBonuses(sheet),
+      passive: passives(sheet),
       dc: spells.dc,
       cast: spells.cast,
       lvl: Number(sheet.level) || undefined,
@@ -1551,6 +1722,7 @@ export class CharacterStore {
     const sheet = this.sheet;
     if (!sheet || !this.editable) return;
     let damage = 0;
+    const had = this.poolNow();
     const now = this.hitPoints();
     if (v.hp !== undefined && sheet.hp && now && v.hp !== now.value) {
       const own = Math.min(v.hp, now.ownMax);
@@ -1563,7 +1735,9 @@ export class CharacterStore {
       damage += Math.max(0, (Number(sheet.tempHp.value) || 0) - v.tempHp);
       this.setTempHitPoints(v.tempHp, false);
     }
-    if (damage > 0) this.tookDamage(damage);
+    if (damage > 0) this.tookDamage(damage, had);
+    // (Healed on its token, by the GM)
+    if ((this.hitPoints()?.value ?? 0) > had.hp) this.standAgain();
     this.saveState();
   }
 }

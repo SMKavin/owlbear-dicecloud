@@ -20,8 +20,12 @@ export interface PartyCharacter {
   maxHp?: number;
   tempHp?: number;
   ac?: number;
-  /** Name of the spell being concentrated on. */
+  /** Passive Perception, Investigation and Insight, and the six saving throws. */
+  passive?: number[];
+  saves?: number[];
+  /** Name of the spell being concentrated on, and since when (or since when on nothing). */
   concentration?: string;
+  concAt?: number;
   /** Older versions sent the session state here; it's sent on request now. */
   state?: Partial<LocalState>;
   /** When the player's browser last got the character from DiceCloud. */

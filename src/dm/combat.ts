@@ -36,13 +36,15 @@ export interface Combatant {
   initAt?: number;
   /** Pass over its turns. */
   skip?: boolean;
+  /** Its reaction is used, until its next turn starts. */
+  reacted?: boolean;
   /** Only for entries without a token (a lair, a trap): tokens keep their own. */
   conditions: string[];
   /** Entries without a token: kept from players until shown. */
   hidden?: boolean;
   /** Characters and others without a monster stat block. */
   concentration?: string;
-  /** When the DM last set it: a character's sheet wins if it changed later. */
+  /** When that was, by the clock of the character's sheet: whatever it says later counts instead. */
   concAt?: number;
   /** Came with Owlbear's own tracker ("Add to Initiative"), and leaves with it too. */
   tracker?: boolean;
@@ -492,6 +494,7 @@ export function startCombat(state: CombatState, out?: (c: Combatant) => boolean,
   state.round = 1;
   state.turn = order[0]?.id;
   events.newRound = 1;
+  for (const c of state.combatants) delete c.reacted;
   if (state.turn) {
     events.started = state.turn;
     countEffects(state, state.turn, "start", events, false, own);
@@ -535,6 +538,7 @@ export function nextTurn(state: CombatState, out?: (c: Combatant) => boolean, ow
   state.turn = next?.id ?? current;
   if (next) {
     events.started = next.id;
+    delete next.reacted;
     countEffects(state, next.id, "start", events, false, own);
   }
   return events;
@@ -842,6 +846,10 @@ export interface FightRow {
   against?: { adv: Advantage; label: string; why: string };
   /** It can't act, and why: "Stunned". */
   cantAct?: string;
+  /** Its reaction is used. */
+  reacted?: boolean;
+  /** A character at 0 hit points: its death saves, made and failed. */
+  dying?: [number, number];
   /** Characters: the Owlbear player whose character it is. */
   owner?: string;
   /** GM: the monster's library id. */
@@ -869,7 +877,13 @@ export interface ViewInput {
   conditions: Map<string, string[]>;
 }
 
-const nameIn = (state: CombatState, id: string | undefined) => (id ? state.combatants.find((c) => c.id === id)?.name : undefined);
+/** Somebody's name in the fight; not for one of the `hidden`. */
+const nameIn = (state: CombatState, id: string | undefined, hidden?: ReadonlySet<string>) => (id && !hidden?.has(id) ? state.combatants.find((c) => c.id === id)?.name : undefined);
+
+/** Those players don't see: their token is hidden on the map (or gone), or the DM hasn't shown them. */
+export function hiddenOnes(state: CombatState, tokens: ReadonlyMap<string, Pick<Item, "visible">>): ReadonlySet<string> {
+  return new Set(state.combatants.filter((c) => (c.tokenId ? !tokens.get(c.tokenId)?.visible : c.hidden)).map((c) => c.id));
+}
 
 /** An effect of the fight as the engine takes it, on one of its targets. Its conditions are on the token; a secret one's aren't anywhere else. */
 export function onOfEffect(e: Effect): Active {
@@ -908,9 +922,10 @@ export function onlyCondition(e: Pick<Effect, "name" | "conditions">): string | 
  * concentrates on (or gets something from). `own`: those its sheet keeps.
  * `pictures`: conditions that are only those effects' Condition Markers
  * pictures ("blessed" for Bless), or the effect itself ("blinded" for
- * Blinded), which needn't be listed twice.
+ * Blinded), which needn't be listed twice. `hidden`: whose names a player
+ * isn't told.
  */
-export function effectChips(state: CombatState, id: string, gm: boolean, own: readonly OwnEffect[] = []): { effects: FightEffectChip[]; pictures: Set<string> } {
+export function effectChips(state: CombatState, id: string, gm: boolean, own: readonly OwnEffect[] = [], hidden?: ReadonlySet<string>): { effects: FightEffectChip[]; pictures: Set<string> } {
   const effects: FightEffectChip[] = [];
   const pictures = new Set<string>();
   for (const e of state.effects) {
@@ -919,14 +934,14 @@ export function effectChips(state: CombatState, id: string, gm: boolean, own: re
     const source = e.source === id && (e.concentration || givesSource(e));
     if (!target && !source) continue;
     const onlySource = source && !target;
-    const onto = e.targets.filter((t) => t !== id).map((t) => nameIn(state, t)).filter(Boolean).join(", ");
+    const onto = e.targets.filter((t) => t !== id).map((t) => nameIn(state, t, hidden)).filter(Boolean).join(", ");
     effects.push({
       id: e.id,
       name: titleOf(e.name, e.pick),
       on: { ...onOfEffect(e), mine: onlySource || undefined, onto: onlySource ? onto || undefined : undefined },
       left: e.turnsLeft,
       concentration: e.concentration,
-      from: nameIn(state, e.source),
+      from: nameIn(state, e.source, hidden),
       secret: e.secret,
       source: onlySource,
       mine: e.source === id || undefined,
@@ -963,13 +978,13 @@ export function withThoseInIt(effects: readonly FightEffectChip[]): FightEffectC
  * conditions on it, and (for the DM) secret effects with the conditions they
  * give, which aren't on its token.
  */
-export function situationIn(state: CombatState | undefined, id: string | undefined, conditions: readonly string[], secret: boolean, own: readonly OwnEffect[] = []): On[] {
+export function situationIn(state: CombatState | undefined, id: string | undefined, conditions: readonly string[], secret: boolean, own: readonly OwnEffect[] = [], hidden?: ReadonlySet<string>): On[] {
   const out: On[] = [];
   for (const e of state && id ? state.effects : []) {
     if ((e.secret && !secret) || e.place) continue;
     if (e.targets.includes(id!)) out.push(onOfEffect(e));
     if (e.source === id && givesSource(e)) {
-      const onto = e.targets.filter((t) => t !== id).map((t) => nameIn(state!, t)).filter(Boolean).join(", ");
+      const onto = e.targets.filter((t) => t !== id).map((t) => nameIn(state!, t, hidden)).filter(Boolean).join(", ");
       out.push({ ...onOfEffect(e), mine: true, onto: onto || undefined, conds: [] });
     }
   }
@@ -994,6 +1009,7 @@ export function onToken(state: CombatState | undefined, item: Item, conditions: 
 
 /** A monster at 0 hit points misses its turns, unless something heals it as they start: a troll gets up again. */
 export function staysDown(state: CombatState | undefined, item: Item, conditions: readonly string[]): boolean {
+  if (readInstance(item)?.rises) return false;
   return !turnsFrom(onToken(state, item, conditions, true), "start").some((x) => x.turn.heal !== undefined);
 }
 
@@ -1033,11 +1049,8 @@ export function imageOf(item: Item | undefined): string | undefined {
 export function fightView(state: CombatState, input: ViewInput): FightView {
   const gm = input.role === "GM";
   const order = turnOrder(state);
-  const visibleToPlayers = (c: Combatant) => {
-    if (!c.tokenId) return !c.hidden;
-    const t = input.tokens.get(c.tokenId);
-    return !!t && t.visible;
-  };
+  const hidden = hiddenOnes(state, input.tokens);
+  const visibleToPlayers = (c: Combatant) => !hidden.has(c.id);
   const shown = gm ? order : order.filter(visibleToPlayers);
   const shownIds = new Set(shown.map((c) => c.id));
   // While someone players can't see acts, players see nobody's turn (not
@@ -1051,7 +1064,7 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
     const link = token ? readLink(token.metadata) : undefined;
     const vitals = token ? readVitals(token.metadata) : undefined;
     const own = ownOn(token);
-    const { effects, pictures } = effectChips(state, c.id, gm, own);
+    const { effects, pictures } = effectChips(state, c.id, gm, own, gm ? undefined : hidden);
     const conditions = (c.tokenId ? (input.conditions.get(c.tokenId) ?? []) : c.conditions).filter((x) => !pictures.has(x));
     const concentration = inst ? inst.concentration : characterConcentration(c, vitals);
     const row: FightRow = {
@@ -1073,6 +1086,8 @@ export function fightView(state: CombatState, input: ViewInput): FightView {
     const on = token ? onToken(state, token, input.conditions.get(token.id) ?? [], gm) : situationIn(state, c.id, c.conditions, gm);
     Object.assign(row, rowHints(on));
     if (inst) row.health = healthTier(inst);
+    if (c.reacted) row.reacted = true;
+    if (vitals?.ds && (bubbles.hp ?? vitals.hp ?? 0) <= 0) row.dying = vitals.ds;
     if (gm || c.kind === "character") {
       const hp = inst?.hp ?? bubbles.hp ?? vitals?.hp;
       const maxHp = inst?.maxHp ?? bubbles.maxHp ?? vitals?.maxHp;

@@ -29,10 +29,13 @@ import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
 import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
 import { MONSTER_KEY } from "./dm/instances";
-import type { CombatState } from "./dm/combat";
+import { type CombatState, fightView } from "./dm/combat";
 import { answerAsks } from "./obr/ask";
 import { newNoteId } from "./obr/inbox";
+import { lookAt } from "./obr/lookAt";
 import { followMyCharacters, turnOf } from "./obr/myCharacters";
+import { startTurnMarks } from "./obr/turnMarks";
+import { conditionsByToken } from "./dm/conditionNames";
 import { getSceneSnapshot, subscribeScene } from "./ui/sceneStore";
 import { findDef } from "./rules";
 import { situationOf } from "./sheet/onCharacter";
@@ -41,6 +44,8 @@ import { openSheet, restorePanels } from "./ui/panels";
 import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
+import { startRollPrompts } from "./obr/rollPrompt";
+import { startTargetMenu } from "./obr/targetMenu";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
 
@@ -226,7 +231,10 @@ async function publishPartyNow() {
       maxHp: vitals?.maxHp,
       tempHp: vitals?.tempHp,
       ac: vitals?.ac,
+      passive: vitals?.passive,
+      saves: vitals?.saves,
       concentration: state.concentration?.name,
+      concAt: state.concAt ?? state.concentration?.since,
       fetchedAt: snap?.fetchedAt,
       updatedAt: state.updatedAt || c.addedAt || 0,
     });
@@ -268,7 +276,7 @@ async function handleInitiative(characterId: string, total: number) {
   }
 }
 
-/** Tell a player when it's their character's turn. */
+/** Tell a player when it's their character's turn or when they're next, and take their map along if they like. */
 function watchTurns() {
   let last: CombatState | undefined;
   let primed = false;
@@ -280,10 +288,20 @@ function watchTurns() {
     // Not on the first look: only when the turn moves on
     const announce = primed;
     primed = true;
-    if (!announce || !c?.tokenId || c.kind !== "character") return;
-    const token = scene.items.find((i) => i.id === c.tokenId);
+    if (!announce || !c || !player || !scene.fight) return;
+    const settings = loadSettings();
+    const token = c.tokenId ? scene.items.find((i) => i.id === c.tokenId) : undefined;
+    if (settings.followTurn && token && (token.visible || player.role === "GM")) void lookAt(token.id, true);
+    if (!settings.turnNotices) return;
     const link = token && readLink(token.metadata);
-    if (link && player && link.ownerId === player.id) void notify(`${c.name}: it's your turn!`, "INFO");
+    if (c.kind === "character" && link?.ownerId === player.id) {
+      void notify(`${c.name}: it's your turn!`, "INFO");
+      return;
+    }
+    if (player.role === "GM") return;
+    const view = fightView(scene.fight, { role: "PLAYER", tokens: new Map(scene.items.map((i) => [i.id, i])), conditions: conditionsByToken(scene.items) });
+    const next = view.next !== scene.fight.turn ? view.rows.find((r) => r.id === view.next) : undefined;
+    if (next?.owner === player.id) void notify(`${next.name} is next. Think of what you'll do.`, "INFO");
   });
 }
 
@@ -291,7 +309,13 @@ function watchTurns() {
 function startAnswering() {
   answerAsks(
     () => player?.id,
-    async (what) => {
+    async (what, asker) => {
+      if (what.op === "told") {
+        // Only the GM's browser knows how somebody's spell went
+        if (asker.role !== "GM" || typeof what.text !== "string") return undefined;
+        void notify(what.text, what.good ? "SUCCESS" : "INFO");
+        return { ok: true };
+      }
       if (what.op !== "sheet") return undefined;
       const store = await storeFor(what.character);
       if (!store?.sheet) return { ok: false, text: "The character isn't in their browser." };
@@ -339,6 +363,7 @@ async function finishRoll({ ticket, rollIds, choose }: OrphanedRoll) {
       chosen: ticket.chosen,
       visibility: ticket.visibility,
       situation: ticket.situation,
+      target: ticket.target,
       roller: new ResumedRoller(rollIds, ear, next),
       choose,
     });
@@ -433,7 +458,10 @@ async function main() {
   await setupMonsterMenus();
   await setupCombatMenu();
   watchTurns();
+  startTurnMarks(() => player?.role === "GM");
   startAnswering();
+  startRollPrompts(() => player);
+  startTargetMenu(() => player);
   followMyCharacters({ me: () => player, storeFor, publish: (id, store) => keeper.publishNow(id, store) });
 
   // Share this player's characters with the GM, and keep it current

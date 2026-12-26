@@ -8,7 +8,13 @@ import { getSelectedTokenIds, linkTokens } from "../../obr/tokens";
 import type { FightRow } from "../../dm/combat";
 import { readLink } from "../../obr/ids";
 import { conditionLabel } from "../../dm/conditionNames";
+import { signed } from "../../engine/format";
+import { ABILITIES } from "../../rules";
 import { useFight, useOnToken, useScene } from "../dm/hooks";
+import { inOwlbear } from "../../obr/env";
+import { useShowsCards } from "../cardsInSight";
+import { PartyTools } from "../dm/PartyTools";
+import { CallCards } from "../effects/CallCards";
 import { EffectChip } from "../effects/Chip";
 import { useCreatures } from "../effects/creatures";
 import { EffectInfo } from "../effects/EffectInfo";
@@ -23,6 +29,7 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
   const scene = useScene();
   const creatures = useCreatures();
   const [adding, setAdding] = useState<string>();
+  useShowsCards(inOwlbear);
   /** A character in the fight: its row there. */
   const inFight = (c: PartyCharacter) => {
     const id = fight.state?.combatants.find((x) => x.characterId === c.id)?.id;
@@ -67,6 +74,8 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
           <span />
         </div>
       ) : null}
+      <CallCards />
+      <PartyTools />
       <p className="hint">Everyone's characters, as their players see them. Sheets open read-only.</p>
       {!players.length ? (
         <Empty>No players are in the room yet. Their characters show up here when they open DiceCloud Sheets.</Empty>
@@ -118,6 +127,16 @@ function PartyRow({ c, owner, row, token, onOpen, onLink, onAdd }: { c: PartyCha
             ` · AC ${c.ac}`
           ) : null}
         </span>
+        {c.passive?.length === 3 ? (
+          <span className="saved-sub party-glance" title="Passive scores: what they notice without rolling">
+            Passive: Perception <b>{c.passive[0]}</b> · Insight <b>{c.passive[2]}</b> · Investigation <b>{c.passive[1]}</b>
+          </span>
+        ) : null}
+        {c.saves?.length === 6 ? (
+          <span className="saved-sub party-glance" title="Saving throws">
+            Saves: {ABILITIES.map((a, i) => `${a.slice(0, 3).toUpperCase()} ${signed(c.saves![i])}`).join(" · ")}
+          </span>
+        ) : null}
         <span className="fr-chips-line">
           {row ? <RowHints row={row} /> : null}
           {conditions.map((x) => (

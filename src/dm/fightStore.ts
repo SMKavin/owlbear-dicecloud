@@ -16,6 +16,7 @@ import { type SheetNote, leaveNote, newNoteId } from "../obr/inbox";
 import { publishCard } from "../obr/rollLog";
 import { RandomDice } from "../engine/dice";
 import { d20Result } from "../engine/executor";
+import { hintsFor } from "../engine/against";
 import { type D20Mods, type Situation, acWith, attacksAgainst, cannot, combineAdvantage, d20Mods, damageTaken, describeMods, noMods, situationKey } from "../engine/situation";
 import { jsonBytes, newCardId, type Advantage, type RollCard, type RollEntry } from "../engine/rollCard";
 import { ABILITIES, type Ability, type Ending, type Fx, againFor, endsWith, findDef, fxOf, heldBy, leavesMore, paramsOf, sameEffect, titleOf } from "../rules";
@@ -62,13 +63,17 @@ import {
   withTheirs,
 } from "./combat";
 import { type Pool, give, onTurn as turnGift, takeBack } from "./fightHp";
+import { SKILL_NAMES } from "../sheet/numbers";
 import { MonsterInstance, damage as damageMonster, heal as healMonster, initiativeOf, readInstance } from "./instances";
-import { ABILITY_NAMES, type Ability as ShortAbility, type Monster, abilityMod, saveBonus } from "./monster";
+import { ABILITY_NAMES, type Ability as ShortAbility, type Monster, abilityMod, saveBonus, skillBonus } from "./monster";
+import { type Traits, traitsOf } from "./traits";
 import { cardOf, d20Entries, rollDice, usedBy } from "./rolls";
 import { getMonster } from "./library";
 import { newId, notifyDm } from "./store";
 import { cardSharing, loadDmSettings, renameMonster } from "./tokens";
 import { applyHpChange } from "../obr/tokens";
+import { struckAtZero } from "./atZero";
+import { countSpoils, dropSpoils, rememberTaken } from "./spoils";
 import { readBubbleStats, writeBubbleStats } from "../obr/bubbles";
 import { conditionsByToken, markersByToken, setTokenCondition, setTokenConditions } from "./conditions";
 import { appendFightLog } from "./fightLog";
@@ -172,9 +177,13 @@ export class Ctx {
   private dirty = new Set<string>();
   /** Hit points effects gave or took, for those without a sheet here. */
   private pools = new Map<string, Pool>();
+  /** ...and how many they lost that way, which isn't being hurt. */
+  private quietly = new Map<string, number>();
   private condOps: { tokenId: string; add: string[]; remove: string[]; markerOnly?: boolean }[] = [];
   /** For characters' sheets. */
   private notes: { tokenId: string; note: SheetNote }[] = [];
+  /** Those whose sheets hear already that they stop concentrating. */
+  private letGo = new Set<string>();
   /** Owlbear ids of everyone in the room now. */
   private here = new Set<string>();
   notices: string[] = [];
@@ -207,6 +216,8 @@ export class Ctx {
   }
   touch(inst: MonsterInstance) {
     this.dirty.add(inst.id);
+    // (Hurt after an effect took some of its hit points along, in the same change)
+    if (this.pools.has(inst.id)) this.pools.set(inst.id, { hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp });
   }
   conditions(c: Combatant): string[] {
     return c.tokenId ? (this.conds.get(c.tokenId) ?? []) : c.conditions;
@@ -253,15 +264,20 @@ export class Ctx {
       return;
     }
     const token = this.token(c);
-    const onSheet = token ? readVitals(token.metadata)?.conc : undefined;
+    const vitals = token ? readVitals(token.metadata) : undefined;
+    const onSheet = vitals?.conc;
     // A character's concentration is on their sheet: tell it, too
     if (fromSheet === undefined && token && readLink(token.metadata)) {
       if (name && !(onSheet && sameEffect(onSheet, name))) this.tell(c, { conc: { name } });
-      if (!name && onSheet) this.tell(c, { conc: { name: null, was: onSheet }, say: `The GM ended ${c.name}'s concentration on ${onSheet}.` });
+      // (What it cast a moment ago may not be on its token yet)
+      const was = characterConcentration(c, vitals) ?? onSheet;
+      if (!name && was && !this.letGo.has(c.id)) this.tell(c, { conc: { name: null, was }, say: `The GM ended ${c.name}'s concentration on ${was}.` });
+      if (name) this.letGo.delete(c.id);
+      else this.letGo.add(c.id);
     }
     c.concentration = name;
-    // (After what the sheet says, though its clock may be ahead of this one)
-    c.concAt = fromSheet ?? Math.max(Date.now(), (token ? (readVitals(token.metadata)?.concAt ?? 0) : 0) + 1);
+    // Right after the last the sheet said, by its own clock: whatever it says next is newer
+    c.concAt = fromSheet ?? Math.max(vitals?.concAt ?? 0, Math.floor(c.concAt ?? 0)) + 0.5;
   }
   /** Leave a note for a character's sheet. */
   tell(c: Combatant, note: Omit<SheetNote, "id" | "t">) {
@@ -291,6 +307,9 @@ export class Ctx {
   /** Hit points an effect gave or took: written with the rest. */
   setPool(c: Combatant, pool: Pool) {
     if (!c.tokenId) return;
+    const was = this.pool(c);
+    const less = was ? was.hp + was.tempHp - pool.hp - pool.tempHp : 0;
+    if (less > 0) this.quietly.set(c.tokenId, (this.quietly.get(c.tokenId) ?? 0) + less);
     this.pools.set(c.tokenId, pool);
     const inst = this.instance(c);
     if (inst) Object.assign(inst, { hp: pool.hp, tempHp: pool.tempHp });
@@ -310,12 +329,13 @@ export class Ctx {
       const inst = this.instances.get(id);
       if (inst && !given.has(id)) given.set(id, { hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp });
     }
-    const hp = outdatedHp(fighters, state, conditionsOf, (owner) => this.here.has(owner), given);
+    const hp = outdatedHp(fighters, state, conditionsOf, (owner) => this.here.has(owner), given, this.quietly);
     for (const [id, mark] of hp) {
       const inst = this.instances.get(id);
       if (inst) Object.assign(inst, { hp: mark.pool.hp, tempHp: mark.pool.tempHp, maxHp: mark.pool.maxHp ?? inst.maxHp });
     }
     this.pools.clear();
+    this.quietly.clear();
     await updateMarks(fighters, state, conditionsOf, hp).catch((err) => console.warn("Couldn't mark the tokens in the fight", err));
     if (this.dirty.size) {
       const ids = [...this.dirty];
@@ -635,11 +655,11 @@ export async function fightersOnMap(opts: { characters?: boolean; monsters?: boo
   });
 }
 
-/** An entry with no token: a lair, a trap, a reminder. Kept from players unless shown. */
-export async function addNamed(name: string, initiative?: number, hidden = false) {
+/** An entry with no token: a lair, a trap, a reminder. Kept from players unless shown. `last`: it loses ties. */
+export async function addNamed(name: string, initiative?: number, hidden = false, last = false) {
   return changeCombat(
     (state, ctx) => {
-      const [c] = addCombatants(state, [{ id: newId("c"), kind: "other", name: name.trim() || "Lair", initiative, initAt: Date.now(), initBonus: 0, order: 0, conditions: [], hidden }]);
+      const [c] = addCombatants(state, [{ id: newId("c"), kind: "other", name: name.trim() || "Lair", initiative, initAt: Date.now(), initBonus: last ? -100 : 0, order: 0, conditions: [], hidden }]);
       ctx.log.push(`Added ${c.name}.`);
       giveTurn(state, ctx.out);
       return c;
@@ -664,15 +684,21 @@ export async function removeTokens(tokenIds: string[]) {
 }
 
 async function removeAll(pick: (state: CombatState, ctx: Ctx) => string[]) {
-  return changeCombat(
+  let fallen: ReturnType<typeof fallenOf> = [];
+  const r = await changeCombat(
     (state, ctx) => {
       const before = structuredClone(state);
       const removed: string[] = [];
       let turn: TurnEvents | undefined;
-      for (const id of pick(state, ctx)) {
+      const ids = pick(state, ctx);
+      fallen = fallenOf(state, ctx, ids);
+      for (const id of ids) {
         const c = findCombatant(state, id);
         if (!c) continue;
         const had = state.effects.filter((e) => e.targets.includes(id));
+        // A roll that nobody has looked at yet was made before this: it doesn't bring them back
+        const roll = readInitRoll(ctx.token(c)?.metadata ?? {});
+        if (c.tokenId && roll) state.rolls = { ...(state.rolls ?? {}), [c.tokenId]: roll.t };
         const { ended, conditions, events } = removeCombatant(state, id, ctx.out, ctx.own);
         // Still listed here, so what the fight put on them comes off
         const listed = { ...state, combatants: [...state.combatants, c] };
@@ -686,7 +712,16 @@ async function removeAll(pick: (state: CombatState, ctx: Ctx) => string[]) {
     },
     { after: async (state, ctx, r) => (r.turn ? onTurn(state, r.turn, ctx) : undefined) },
   );
+  if (r && fallen.length) await rememberTaken(r.state.id, fallen).catch(() => undefined);
+  return r;
 }
+
+/** Of these who left the fight, the monsters that were down: they count for what it was worth. */
+const fallenOf = (state: CombatState, ctx: Ctx, ids: readonly string[]) =>
+  state.combatants.flatMap((c) => {
+    const inst = ids.includes(c.id) ? ctx.instance(c) : undefined;
+    return inst && inst.hp <= 0 ? [{ id: c.id, name: inst.name, monsterId: inst.monsterId }] : [];
+  });
 
 export async function setCombatantInitiative(id: string, value: number | undefined) {
   return changeCombat((state, ctx) => {
@@ -720,6 +755,19 @@ export async function toggleSkip(id: string) {
   return changeCombat((state) => {
     const c = findCombatant(state, id);
     if (c) c.skip = !c.skip;
+  });
+}
+
+/** Somebody used their reaction, or has it back before their turn. */
+export async function setReaction(who: Who, used: boolean) {
+  const state = await loadCombat();
+  const c = state && whoIs(state, who);
+  if (!c || !!c.reacted === used) return undefined;
+  return changeCombat((s) => {
+    const x = findCombatant(s, c.id);
+    if (!x) return;
+    if (used) x.reacted = true;
+    else delete x.reacted;
   });
 }
 
@@ -899,7 +947,7 @@ async function onTurn(state: CombatState, events: TurnEvents, ctx: Ctx): Promise
   // Recharge X–6: roll for each spent ability at the start of its turn
   const settings = await loadDmSettings();
   const player = await getPlayer();
-  for (const a of [...(monster?.actions ?? []), ...(monster?.bonusActions ?? []), ...(monster?.reactions ?? [])]) {
+  if (settings.limited) for (const a of [...(monster?.actions ?? []), ...(monster?.bonusActions ?? []), ...(monster?.reactions ?? [])]) {
     if (!a.uses?.recharge || !inst.spent?.[a.name]) continue;
     const need = a.uses.recharge;
     const value = new RandomDice().roll(1, 6)[0];
@@ -998,11 +1046,13 @@ function handOver(state: CombatState, ctx: Ctx, back = false) {
  * up: the next fight needs new ones. Returns the state, for undo.
  */
 export async function endCombat(): Promise<CombatState | undefined> {
-  return withLock(async () => {
+  let last: readonly Item[] = [];
+  const over = await withLock(async () => {
     if (!(await sceneReady())) return undefined;
     const state = readCombat(await OBR.scene.getMetadata());
     const ctx = new Ctx();
     await ctx.load();
+    last = ctx.items;
     if (!state) {
       await writeFight(undefined);
       await ctx.apply(undefined);
@@ -1022,6 +1072,8 @@ export async function endCombat(): Promise<CombatState | undefined> {
     await appendFightLog(state.id, state.round, [...ctx.log, "The fight ended."]).catch(() => undefined);
     return before;
   });
+  if (over) await countSpoils(over, last).catch((err) => console.warn("Couldn't count what the fight was worth", err));
+  return over;
 }
 
 /** Take the rolls this fight used off the tokens. */
@@ -1038,6 +1090,8 @@ async function forgetRolls(items: Item[], state: CombatState) {
 
 /** Put the fight back as it was (undoing its end, or someone's removal), with what its effects gave. */
 export async function restoreCombat(state: CombatState) {
+  // It isn't over after all
+  void dropSpoils().catch(() => undefined);
   return withLock(async () => {
     if (!(await sceneReady())) return;
     const now = readCombat(await OBR.scene.getMetadata());
@@ -1080,13 +1134,30 @@ export async function startEffects(effects: readonly NewEffect[], fromSheet?: nu
   });
 }
 
+/** Effects somebody ended by hand here, as they were, and what followed on that: to put one back that was a slip of the finger. */
+const justEnded = new Map<string, { fight: string; was: Effect[]; followed: string[] }>();
+
+/** Do something that ends an effect (or takes somebody off it), and remember what it was like. */
+function remembering(state: CombatState, id: string, end: () => void) {
+  const before = structuredClone(state.effects);
+  end();
+  const now = new Map(state.effects.map((e) => [e.id, e]));
+  const was = before.filter((e) => e.targets.join() !== now.get(e.id)?.targets.join());
+  const had = new Set(before.map((e) => e.id));
+  justEnded.delete(id);
+  justEnded.set(id, { fight: state.id, was, followed: state.effects.filter((e) => !had.has(e.id)).map((e) => e.id) });
+  for (const old of [...justEnded.keys()].slice(0, -20)) justEnded.delete(old);
+}
+
 /** `undone`: it was a mistake, so nothing follows on it. */
 export async function endEffect(id: string, undone = false) {
   return changeCombat((state, ctx) => {
     const e = state.effects.find((x) => x.id === id);
     if (!e) return;
-    const ended = withTheirs(state, [e]);
-    finishEffects(state, ended, endEffects(state, ended), ctx, "removed", { noAfter: undone });
+    remembering(state, id, () => {
+      const ended = withTheirs(state, [e]);
+      finishEffects(state, ended, endEffects(state, ended), ctx, "removed", { noAfter: undone });
+    });
   });
 }
 
@@ -1094,7 +1165,31 @@ export async function endEffect(id: string, undone = false) {
 export async function freeFrom(id: string, combatant: string, why = "") {
   return changeCombat((state, ctx) => {
     const e = state.effects.find((x) => x.id === id);
-    if (e) free(state, ctx, e, combatant, why);
+    if (e) remembering(state, id, () => void free(state, ctx, e, combatant, why));
+  });
+}
+
+/** Put an effect back that was ended by hand in this browser a moment ago, with the time it had left. */
+export async function putBack(id: string) {
+  return changeCombat((state, ctx) => {
+    const x = justEnded.get(id);
+    if (!x || x.fight !== state.id) throw new Error("That's too long ago to put back.");
+    justEnded.delete(id);
+    const followed = state.effects.filter((e) => x.followed.includes(e.id));
+    finishEffects(state, followed, endEffects(state, followed), ctx, "taken back", { noAfter: true });
+    for (const was of x.was) {
+      const targets = was.targets.filter((t) => findCombatant(state, t));
+      if (!targets.length) continue;
+      const now = state.effects.find((e) => e.id === was.id);
+      if (now) {
+        // Somebody was let off it: they have it again
+        retarget(state, ctx, now.id, [...new Set([...now.targets, ...targets])]);
+        continue;
+      }
+      const rest: NewEffect = { ...was, targets };
+      for (const k of ["id", "round", "applied", "gave", "saves"] as const) delete (rest as Partial<Effect>)[k];
+      begin(state, ctx, rest);
+    }
   });
 }
 
@@ -1137,16 +1232,18 @@ export async function changeEffect(id: string, change: { pick?: string; dc?: num
   });
 }
 
+function retarget(state: CombatState, ctx: Ctx, id: string, targets: string[]) {
+  const { effect: e, gone, added, conditions } = retargetEffect(state, id, targets, (who, cond) => ctx.has(who, cond, state));
+  if (!e) return;
+  applyConditions(state, conditions, ctx);
+  if (gone.length) removeEffectMarkers(state, { ...e, targets: gone }, ctx);
+  addEffectMarkers(state, e, ctx);
+  giveHp(state, e, added, ctx);
+}
+
 /** Change who an effect is on. */
 export async function setEffectTargets(id: string, targets: string[]) {
-  return changeCombat((state, ctx) => {
-    const { effect: e, gone, added, conditions } = retargetEffect(state, id, targets, (who, cond) => ctx.has(who, cond, state));
-    if (!e) return;
-    applyConditions(state, conditions, ctx);
-    if (gone.length) removeEffectMarkers(state, { ...e, targets: gone }, ctx);
-    addEffectMarkers(state, e, ctx);
-    giveHp(state, e, added, ctx);
-  });
+  return changeCombat((state, ctx) => retarget(state, ctx, id, targets));
 }
 
 /**
@@ -1205,16 +1302,23 @@ export function staleConcentration(state: CombatState, items: Item[]): boolean {
   });
 }
 
+const STALE_WAIT = 150;
+
 /**
  * Tokens change outside the turn order too (a monster's sheet, Stat
  * Bubbles, a player's own sheet): a monster that's down, or anyone who
  * stopped concentrating, or can't any more, ends the effects that needed it.
  */
 export async function reconcileConcentration() {
-  const state = await loadCombat();
-  if (!state || (!state.effects.some((e) => e.concentration) && !state.combatants.some((c) => c.kind === "monster" || c.concAt !== undefined))) return;
-  const items = await OBR.scene.items.getItems();
-  if (!staleConcentration(state, items)) return;
+  const stale = async () => {
+    const state = await loadCombat();
+    if (!state || (!state.effects.some((e) => e.concentration) && !state.combatants.some((c) => c.kind === "monster" || c.concAt !== undefined))) return false;
+    return staleConcentration(state, await OBR.scene.items.getItems());
+  };
+  if (!(await stale())) return;
+  // The turn order and the tokens change one after the other: only what's still so a moment later has to be put right
+  await new Promise((r) => setTimeout(r, STALE_WAIT));
+  if (!(await stale())) return;
   await changeCombat((s, cx) => {
     for (const c of s.combatants) {
       const token = cx.token(c);
@@ -1285,16 +1389,34 @@ export interface HpChange {
   name: string;
   before: number;
   after: number;
+  /** Temporary hit points before and after. */
+  temp?: [before: number, after: number];
+  token?: string;
   /** "resistant: Rage", or why it can't be healed. */
   note?: string;
   /** A concentration save is due. */
   dc?: number;
+  /** A character's: what it had, and how much damage that was. */
+  hurt?: { was: { hp?: number; maxHp?: number; tempHp?: number }; by: number };
+  /** Death saves it failed because of that. */
+  struck?: number;
+}
+
+/** A character was hurt with no hit points left: its sheet counts the failed death saves. (Once for a blow, whatever kinds of damage it was.) */
+async function countAtZero(ctx: Ctx, c: Combatant, r: HpChange, crit?: boolean): Promise<HpChange> {
+  const struck = r.hurt && (await loadDmSettings()).dropAt0 ? struckAtZero(r.hurt.was, r.hurt.by, crit) : undefined;
+  if (!struck) return r;
+  ctx.tell(c, { struck: struck.note });
+  ctx.log.push(`${c.name}: ${struck.text}.`);
+  return { ...r, struck: struck.failed, note: [r.note, struck.text].filter(Boolean).join("; ") };
 }
 
 export interface Harm {
   type?: string;
   /** From a magical attack: gets past "nonmagical" resistance. */
   magical?: boolean;
+  /** From a critical hit: no Undead Fortitude, and two failed death saves. */
+  crit?: boolean;
 }
 
 /** Damage or healing for a combatant, with what it resists by itself and because of what's on it. */
@@ -1311,11 +1433,14 @@ async function applyHp(state: CombatState, ctx: Ctx, c: Combatant, amount: numbe
   if (c.kind === "monster") {
     if (!inst) throw new Error(`${c.name}'s token isn't a monster on this map any more.`);
     const before = inst.hp;
+    const temp = inst.tempHp;
     let note: string | undefined;
     let dc: number | undefined;
     if (kind === "damage") {
-      const d = damageMonster(inst, monster, amount, harm.type, harm.magical, on);
+      const rose = inst.rises;
+      const d = damageMonster(inst, monster, amount, harm.type, harm.magical, on, harm.crit);
       note = d.because ?? d.reason;
+      if (rose && !inst.rises) note = [note, "it won't get up again"].filter(Boolean).join("; ");
       dc = d.concentrationDc;
     } else healMonster(inst, amount);
     ctx.touch(inst);
@@ -1325,8 +1450,10 @@ async function applyHp(state: CombatState, ctx: Ctx, c: Combatant, amount: numbe
       dropConcentration(state, c, ctx, `${c.name} is down`);
       dc = undefined;
     }
+    // (A save of its own is asked for, on the turn order page: automation.ts)
+    if (dc && (await loadDmSettings()).monsterConcentration) dc = undefined;
     if (dc) ctx.notices.push(`${c.name} is concentrating on ${inst.concentration}: Constitution save, DC ${dc}.`);
-    return { name: c.name, before, after: inst.hp, note, dc };
+    return { name: c.name, before, after: inst.hp, temp: [temp, inst.tempHp], token: c.tokenId, note, dc };
   }
   const token = ctx.token(c);
   if (!c.tokenId || !token) throw new Error(`${c.name} has no token on this map to track HP on.`);
@@ -1342,6 +1469,7 @@ async function applyHp(state: CombatState, ctx: Ctx, c: Combatant, amount: numbe
   write(now.metadata);
   ctx.replace(now);
   const lost = kind === "damage" ? b.hp + (b.tempHp ?? 0) - next.hp - next.tempHp : 0;
+
   let dc = kind === "damage" && lost > 0 && ctx.concentration(c) ? Math.min(30, Math.max(10, Math.floor(taken.amount / 2))) : undefined;
   const note = "because" in taken ? taken.because : undefined;
   ctx.log.push(`${c.name} ${kind === "damage" ? `took ${lost} damage` : `healed ${next.hp - b.hp}`}: ${next.hp}${b.maxHp ? `/${b.maxHp}` : ""} HP${note ? ` (${note})` : ""}.`);
@@ -1350,7 +1478,7 @@ async function applyHp(state: CombatState, ctx: Ctx, c: Combatant, amount: numbe
     dc = undefined;
   }
   if (dc) ctx.notices.push(`${c.name} is concentrating on ${ctx.concentration(c)}: Constitution save, DC ${dc}.`);
-  return { name: c.name, before: b.hp, after: next.hp, note, dc };
+  return { name: c.name, before: b.hp, after: next.hp, temp: b.tempHp !== undefined ? [b.tempHp, next.tempHp] : undefined, token: c.tokenId, note, dc, hurt: kind === "damage" && readLink(token.metadata) ? { was: b, by: taken.amount } : undefined };
 }
 
 /** Temporary hit points somebody takes by a click: the more of what they have and these, as they don't add up. */
@@ -1395,7 +1523,7 @@ export async function changeHp(id: string, amount: number, kind: "damage" | "hea
   const monster = await monsterOf(await loadCombat(), id);
   return changeCombat(async (state, ctx) => {
     const c = findCombatant(state, id);
-    return c && applyHp(state, ctx, c, amount, kind, harm, monster);
+    return c && countAtZero(ctx, c, await applyHp(state, ctx, c, amount, kind, harm, monster), harm.crit);
   });
 }
 
@@ -1412,8 +1540,12 @@ export async function changeHpOf(list: readonly { id: string; amount: number; ki
       const r = await applyHp(s, ctx, c, amount, kind, harm ?? {}, monsters.get(id)).catch((err: Error) => err);
       const before = out.get(id);
       // Fire and radiant at once: one line for both
-      if (!(r instanceof Error) && before && !(before instanceof Error)) out.set(id, { ...r, before: before.before, note: [...new Set([...(before.note?.split("; ") ?? []), ...(r.note ? [r.note] : [])])].join("; ") || undefined, dc: Math.max(before.dc ?? 0, r.dc ?? 0) || undefined });
+      if (!(r instanceof Error) && before && !(before instanceof Error)) out.set(id, { ...r, before: before.before, temp: r.temp && before.temp ? [before.temp[0], r.temp[1]] : (r.temp ?? before.temp), note: [...new Set([...(before.note?.split("; ") ?? []), ...(r.note ? [r.note] : [])])].join("; ") || undefined, dc: Math.max(before.dc ?? 0, r.dc ?? 0) || undefined, hurt: before.hurt && r.hurt ? { was: before.hurt.was, by: before.hurt.by + r.hurt.by } : (before.hurt ?? r.hurt) });
       else out.set(id, r);
+    }
+    for (const [id, r] of out) {
+      const c = findCombatant(s, id);
+      if (c && !(r instanceof Error)) out.set(id, await countAtZero(ctx, c, r, list.some((x) => x.id === id && x.harm?.crit)));
     }
   });
   return out;
@@ -1432,13 +1564,21 @@ export interface SaveOutcome {
   total: number;
   /** Undefined: nobody knows the DC, so the DM says. */
   ok?: boolean;
+  /** It failed, and has this many Legendary Resistances left. */
+  legendary?: number;
 }
 
 export interface SaveAsked {
   /** Or a check against the same DC. */
   kind: "save" | "check";
   ability: Ability;
+  /** A check with a skill: "perception", "sleight of hand". */
+  skill?: string;
+  /** ...or this one, for those who are better at it (a contest). */
+  or?: { ability: Ability; skill: string };
   adv?: Advantage;
+  /** It's against a spell: Magic Resistance counts. */
+  magic?: boolean;
 }
 
 const SHORT = Object.fromEntries(Object.entries(ABILITY_NAMES).map(([k, name]) => [name.toLowerCase(), k])) as Record<Ability, ShortAbility>;
@@ -1469,30 +1609,50 @@ export async function rollSaves(who: readonly Who[], asked: SaveAsked, dc: numbe
   const share = secret ? { visibility: "self" as const } : cardSharing(settings.rollVisibility);
   const out: SaveOutcome[] = [];
   const entries: RollEntry[] = [];
-  const at = ABILITIES.indexOf(asked.ability);
   const spent: [Who, string[]][] = [];
+  /** The token of the last one, if it's a monster. */
+  let last: string | undefined;
   for (const [i, w] of who.entries()) {
     const c = await creatureFor(state, ctx, w);
     if (!c) continue;
     const id = c.id;
     const inst = ctx.instance(c);
+    last = inst?.id;
     const monster = inst ? await getMonster(inst.monsterId).catch(() => undefined) : undefined;
     const vitals = readVitals(ctx.token(c)?.metadata);
-    const short = SHORT[asked.ability];
-    const own = monster ? (asked.kind === "save" ? saveBonus(monster, short) : abilityMod(monster.abilities[short] ?? 10)) : (asked.kind === "save" ? vitals?.saves : vitals?.mods)?.[at];
+    const bonusOf = (ability: Ability, name: string | undefined) => {
+      const key = SHORT[ability];
+      return monster
+        ? asked.kind === "save"
+          ? saveBonus(monster, key)
+          : name
+            ? skillBonus(monster, name.replace(/ /g, "_"))
+            : abilityMod(monster.abilities[key] ?? 10)
+        : ((name ? vitals?.skills?.[SKILL_NAMES.indexOf(name)] : undefined) ?? (asked.kind === "save" ? vitals?.saves : vitals?.mods)?.[ABILITIES.indexOf(ability)]);
+    };
+    const first = bonusOf(asked.ability, asked.skill?.toLowerCase());
+    const second = asked.or && bonusOf(asked.or.ability, asked.or.skill);
+    const better = second !== undefined && second > (first ?? 0);
+    const short = SHORT[better ? asked.or!.ability : asked.ability];
+    const skill = better ? asked.or!.skill : asked.skill?.toLowerCase();
+    const own = better ? second : first;
     const all = ctx.on(state, c, true);
     const open = new Set(ctx.on(state, c, false).map(situationKey));
+    const magic = asked.magic && asked.kind === "save" ? traitsOf(monster).magicResistance : undefined;
+    const resists = magic && (!magic.only || magic.only.includes(asked.ability)) ? magic.name : undefined;
+    const kinds = { kind: asked.kind, ability: short, skill };
     const [roll, ...info] = d20Entries(
       { inst: { id, name: c.name }, player, ...share, situation: all, secret: all.map(situationKey).filter((k) => !open.has(k)) },
-      { kind: asked.kind, ability: short },
+      { ...kinds, against: resists ? [{ adv: 1, title: resists }] : undefined },
       asked.adv ?? 0,
       own ?? 0,
     );
     const total = Number(roll.total) || 0;
     const ok = roll.success === false ? false : dc === undefined ? undefined : total >= dc;
     entries.push({ ...roll, label: `${inst?.name ?? c.name}${roll.advantage === 1 ? " (advantage)" : roll.advantage === -1 ? " (disadvantage)" : ""}`, dc, success: ok }, ...info);
-    out.push({ at: i, id, name: inst?.name ?? c.name, total, ok });
-    const uses = usedBy(all, { kind: asked.kind, ability: short });
+    const legendary = ok === false && asked.kind === "save" ? Math.max(0, (monster?.legendaryResistance ?? 0) - (inst?.legendaryResistanceUsed ?? 0)) : 0;
+    out.push({ at: i, id, name: inst?.name ?? c.name, total, ok, legendary: legendary || undefined });
+    const uses = usedBy(all, kinds);
     if (uses.length) spent.push([w, uses]);
   }
   if (!out.length) return out;
@@ -1500,9 +1660,9 @@ export async function rollSaves(who: readonly Who[], asked: SaveAsked, dc: numbe
     v: 1,
     id: newCardId(),
     time: Date.now(),
-    title: `${capital(asked.ability)} ${asked.kind}${out.length > 1 ? "s" : ""}`,
-    subtitle: `against ${against}`,
-    character: { id: "dm", name: out.length === 1 ? out[0].name : "Monsters", color: "#c0504d" },
+    title: `${asked.skill ? `${asked.or ? "Contest" : `${capital(asked.skill)} check`}` : `${capital(asked.ability)} ${asked.kind}`}${out.length > 1 ? "s" : ""}`,
+    subtitle: against ? `against ${against}` : undefined,
+    character: { id: out.length === 1 && last ? `monster:${last}` : "dm", name: out.length === 1 ? out[0].name : "Monsters", color: "#c0504d" },
     player: { id: player.id, name: player.name, color: player.color },
     ...share,
     entries,
@@ -1528,6 +1688,61 @@ function acOf(state: CombatState, ctx: Ctx, c: Combatant): number | undefined {
   const vitals = token ? readVitals(token.metadata) : undefined;
   const own = inst?.ac ?? vitals?.ac ?? (token ? tokenHp(token).ac : undefined);
   return own === undefined ? undefined : acWith(ctx.on(state, c, true), own, inst ? { dex: c.initBonus } : acPartsOf(vitals)).value;
+}
+
+export interface Size {
+  ac?: number;
+  hp?: number;
+  token?: string;
+  character?: string;
+  combatant?: string;
+  monster?: string;
+  evasion?: Traits["evasion"];
+}
+
+/** Levels at which a class gets Evasion. */
+const EVASION: Readonly<Record<string, number>> = { rogue: 7, monk: 7 };
+
+/** What there is to compare with: each one's Armor Class with what's on it, its hit points, its token, and whether it has Evasion. */
+export async function sizeUp(who: readonly Who[]): Promise<Size[]> {
+  const state = (await loadCombat()) ?? emptyCombat("");
+  const ctx = new Ctx();
+  await ctx.load();
+  const { monsterTraits } = await loadDmSettings();
+  const out: Size[] = [];
+  for (const w of who) {
+    const c = await creatureFor(state, ctx, w);
+    if (!c) {
+      out.push({ character: w.character });
+      continue;
+    }
+    const monster = ctx.instance(c)?.monsterId;
+    const cls = monster ? undefined : readVitals(ctx.token(c)?.metadata)?.cls;
+    const evasion = monster
+      ? monsterTraits
+        ? traitsOf(await getMonster(monster).catch(() => undefined)).evasion
+        : undefined
+      : Object.entries(EVASION).some(([name, level]) => (cls?.[name] ?? 0) >= level)
+        ? { name: "Evasion", dex: true }
+        : undefined;
+    out.push({ ac: acOf(state, ctx, c), hp: ctx.pool(c)?.hp, token: c.tokenId, character: c.characterId ?? w.character, combatant: findCombatant(state, c.id)?.id, monster, evasion });
+  }
+  return out;
+}
+
+/** Attacks were made at these: what's good for only one of those (a guiding bolt's glimmer) is used up. */
+export async function struckAt(targets: readonly Who[]): Promise<void> {
+  const state = (await loadCombat()) ?? emptyCombat("");
+  const ctx = new Ctx();
+  await ctx.load();
+  const seen = new Set<string>();
+  for (const w of targets) {
+    const c = await creatureFor(state, ctx, w);
+    if (!c || seen.has(c.id)) continue;
+    seen.add(c.id);
+    const used = attacksAgainst(ctx.on(state, c, true)).flatMap((h) => (h.once && h.id && !h.when ? [h.id] : []));
+    if (used.length) await did(w, [], used);
+  }
 }
 
 /** Spell attacks by one creature, a roll for each of the targets given, on one card. */
@@ -1557,15 +1772,15 @@ export async function rollSpellAttacks(by: Who | undefined, targets: readonly Wh
     theirs.set(w, done);
     const hits = attacksAgainst(ctx.on(state, c, true)).filter((h) => !h.id || !done.has(h.id));
     const situation = all.filter(unspent);
-    const [roll, ...info] = d20Entries({ ...roller, situation }, { ...kinds, against: hits.filter((h) => !h.when) }, 0, bonus);
+    const { counts, maybe } = hintsFor(hits, kinds.attack);
+    const [roll, ...info] = d20Entries({ ...roller, situation }, { ...kinds, against: counts }, 0, bonus);
     for (const id of usedBy(situation, kinds)) own.add(id);
     for (const h of hits) if (h.once && h.id && !h.when) done.add(h.id);
     const total = Number(roll.total) || 0;
     const ac = acOf(state, ctx, c);
     const ok = roll.fumble ? false : roll.crit ? true : ac === undefined ? undefined : total >= ac;
     entries.push({ ...roll, label: `To hit ${name}${roll.advantage === 1 ? " (advantage)" : roll.advantage === -1 ? " (disadvantage)" : ""}`, success: ok }, ...info);
-    const depends = hits.filter((h) => h.when).map((h) => `${h.title}: ${h.adv > 0 ? "advantage" : "disadvantage"} ${h.when}`);
-    if (depends.length) entries.push({ kind: "info", text: `${depends.join(". ")}.`, why: true });
+    if (maybe.length) entries.push({ kind: "info", text: `Against ${name}: ${maybe.join(", ")}.`, why: true });
     out.push({ at, name, total, crit: !!roll.crit, ok });
   }
   if (out.length) await postCard(cardOf(roller, title, entries, `${how} spell attack${out.length > 1 ? "s" : ""}`));
@@ -1730,6 +1945,21 @@ export async function rollTodo(id: string): Promise<{ outcome?: SaveOutcome; not
   return { outcome, notices: r?.notices ?? [] };
 }
 
+/** Roll what's due for those whose saves the settings say are rolled at once. */
+export async function rollByItself(): Promise<void> {
+  const settings = await loadDmSettings();
+  if (settings.monsterSaves !== "auto" && settings.characterSaves !== "auto") return;
+  const state = await loadCombat();
+  for (const t of state?.todo ?? []) {
+    const c = findCombatant(state!, t.who);
+    if (!c || t.rolled !== undefined || (c.kind === "character" ? settings.characterSaves : settings.monsterSaves) !== "auto") continue;
+    if (!aboutTodo(t, state!.effects.find((x) => x.id === t.effect)?.own).asked) continue;
+    const r = await rollTodo(t.id);
+    // Nobody told its DC: the DM says if that's enough
+    if (r?.outcome && r.outcome.ok === undefined) await noteRoll(t.id, r.outcome.total);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // What ends an effect before its time
 // ---------------------------------------------------------------------------
@@ -1791,6 +2021,11 @@ export interface Hurt {
   token: string;
   /** It had temporary hit points, and now has none. */
   bare: boolean;
+  /** How many hit points it lost, temporary ones too, and how many it had. */
+  lost?: number;
+  had?: number;
+  /** It has none left now, and had some. */
+  dropped?: boolean;
 }
 
 /** What damage means for the effects on someone: Sleep ends, a poisoned sleeper wakes, Tasha's laughter gets another save. */

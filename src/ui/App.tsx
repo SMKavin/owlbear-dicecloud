@@ -25,6 +25,7 @@ import { PanelFrame } from "./Panel";
 import { OutdatedNote } from "./OutdatedNote";
 import { Safe } from "./Safe";
 import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
+import { AskView } from "./views/AskView";
 import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
 import { onShowPage } from "./showPage";
@@ -61,7 +62,8 @@ function Shell() {
         <PanelView panel={params.get("panel") ?? "log"} />
       ) : VIEW === "encounter-pick" ? (
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
-
+      ) : VIEW === "ask" ? (
+        <AskView />
       ) : (
         <PopoverApp />
       )}
@@ -87,9 +89,9 @@ function Shell() {
               onClick={() => {
                 const action = app.toast?.action;
                 if (!action) return;
-                app.showToast("Undoing…");
+                app.showToast(action.busy ?? "Undoing…");
                 void Promise.resolve(action.run())
-                  .then(() => app.showToast(action.done ?? "Undone."))
+                  .then((said) => app.showToast(typeof said === "string" ? said : (action.done ?? "Undone.")))
                   .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
               }}
             >
@@ -154,11 +156,15 @@ function PopoverApp() {
   const [activeId, setActiveId] = useState<string | undefined>(() => readJSON<string | null>("active", null) ?? undefined);
   const [screen, setScreenState] = useState<Screen>(() => {
     const saved = readJSON<string | null>("page", null);
+    if (saved === "automation") return "settings";
     return saved && (GM_PAGES as string[]).includes(saved) ? (saved as Page) : "sheet";
   });
+  /** Where the settings were opened from, to go back there. The DM's automation is linked from the turn order. */
+  const [settingsFrom, setSettingsFrom] = useState<Page>(() => (readJSON<string | null>("page", null) === "automation" ? "fight" : "sheet"));
   const setScreen = (s: Screen) => {
     setScreenState(s);
     if ((GM_PAGES as string[]).includes(s)) writeJSON("page", s);
+    if (s !== "settings") setSettingsFrom("sheet");
   };
   const fight = useFight();
   // Asked for from the map: "Add to turn order" on a token shows the turn order
@@ -166,6 +172,10 @@ function PopoverApp() {
     () =>
       onShowPage((p) => {
         if ((GM_PAGES as string[]).includes(p)) setScreenState(p as Page);
+        if (p === "automation") {
+          setSettingsFrom("fight");
+          setScreenState("settings");
+        }
       }),
     [],
   );
@@ -189,7 +199,7 @@ function PopoverApp() {
 
   // A page only the GM has, for someone who isn't (any more)
   const current: Screen = (GM_PAGES as string[]).includes(screen) && !(pages as string[]).includes(screen) ? "sheet" : screen;
-  const page: Page | undefined = current === "import" || current === "settings" ? "sheet" : (current as Page);
+  const page: Page | undefined = current === "settings" ? settingsFrom : current === "import" ? "sheet" : (current as Page);
   const view = fight.view;
   const badge: Partial<Record<Page, ReactNode>> = {};
   if (view?.started) badge.fight = `R${view.round}`;
@@ -201,7 +211,7 @@ function PopoverApp() {
   else if (current === "monsters") body = <MonsterLibrary />;
   else if (current === "party") body = <PartyView />;
   else if (current === "log") body = <LogPage store={store} />;
-  else if (current === "settings") body = <SettingsView onBack={() => setScreen("sheet")} onImport={() => setScreen("import")} activeId={activeId} />;
+  else if (current === "settings") body = <SettingsView onBack={() => setScreen(settingsFrom)} onImport={() => setScreen("import")} activeId={activeId} focus={settingsFrom === "fight" ? "automation" : undefined} />;
   else if (current === "import" || !activeId || !store) {
     body = <ImportView onImported={open} onOpen={open} onSettings={() => setScreen("settings")} onCancel={activeId ? () => setScreen("sheet") : undefined} />;
   } else {

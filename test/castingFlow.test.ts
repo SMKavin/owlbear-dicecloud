@@ -12,13 +12,15 @@ vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
 
 import { rawFixture } from "./helpers";
 import { type FakePlayer, table } from "./fakeOwlbear";
-import { hostAsks, loadPrompts, rollPrompt, settlePrompt, waitsFor } from "../src/dm/askHost";
+import { hostAsks } from "../src/dm/askHost";
+import { decide, loadCalls, rollCall, settleCall } from "../src/dm/callStore";
+import { partsOf } from "../src/dm/calls";
 import { castHit, hitText, reachedBy, rollHit, sharesOf, timesOf } from "../src/dm/casting";
 import { conditionsOff, addTokens, advanceTurn, beginCombat, loadCombat, placeInOrder, rollSaves, rollSpellAttacks } from "../src/dm/fightStore";
 import { conditionsByToken } from "../src/dm/conditions";
 import { MONSTER_KEY, readInstance } from "../src/dm/instances";
 import type { Monster } from "../src/dm/monster";
-import { putEffect, putText } from "../src/dm/placing";
+import { putEffect, putText, takeBack } from "../src/dm/placing";
 import { dmSet } from "../src/dm/store";
 import { type Answer, type AskWhat, type Cast, NoAnswer, THE_GM, ask } from "../src/obr/ask";
 import { ASK_CHANNEL, BUBBLES_KEY, LINK_KEY, VITALS_KEY } from "../src/obr/ids";
@@ -95,7 +97,7 @@ beforeEach(async () => {
   localStorage.clear();
   await dmSet("custom-monsters", [OGRE]);
   await dmSet("settings", { rollVisibility: "self" });
-  await dmSet("prompts", []);
+  await dmSet("calls", []);
   table.others = [ANN, BEN];
 });
 afterEach(() => {
@@ -165,24 +167,43 @@ describe("what players ask of the GM's browser", () => {
   });
 
   it("leaves a spell they could save against to the GM: rolled, then on those who failed", async () => {
-    const answer = await asks(ANN, cast("Hold Person", ["o1", "o2"], { dc: 13, level: 3 }));
-    expect(answer).toMatchObject({ ok: true, waits: true, text: "The GM rolls the saves for o1, o2." });
-    expect([await names(), table.notices[table.notices.length - 1]]).toEqual([[], "ann: Hold Person on o1, o2. Roll the save on the turn order page."]);
-    const [prompt] = await loadPrompts();
-    expect(prompt).toMatchObject({ player: "Ann's player", save: "wisdom" });
+    const answer = await asks(ANN, cast("Hold Person", ["o1", "o2"], { dc: 13, level: 3, fresh: true }));
+    expect(answer).toMatchObject({ ok: true, waits: true, text: "The GM rolls the saves for o1 and o2." });
+    // Nobody rolled anything: the caster can't either
+    expect(answer!.call).toBeUndefined();
+    expect([await names(), table.notices[table.notices.length - 1]]).toEqual([[], "ann: Hold Person on o1 and o2. Roll the saves on the turn order page."]);
+    const [call] = await loadCalls();
+    expect(call).toMatchObject({ title: "Hold Person", player: { id: "p1", name: "Ann's player" }, asked: { kind: "save", ability: "wisdom", magic: true }, dc: 13 });
+    expect(call.who.map((w) => [w.whose.name, w.player, w.total])).toEqual([["o1", undefined, undefined], ["o2", undefined, undefined]]);
+    expect(await asks(ANN, { op: "rollfor", call: call.id })).toEqual({ ok: false, text: "The GM rolls for them." });
     dice(2, 20);
-    const rolled = await rollPrompt(prompt);
-    expect(rolled.map((r) => [r.at, r.name, r.total, r.ok])).toEqual([[0, "o1", 0, false], [1, "o2", 18, true]]);
-    const put = await settlePrompt(prompt, [prompt.cast.targets[0]]);
+    const rolled = await rollCall(call.id);
+    expect(rolled.map((w) => [w.whose.name, w.total, w.ok])).toEqual([["o1", 0, false], ["o2", 18, true]]);
     await table.settle();
-    expect(putText(prompt.cast, put!)).toBe("Hold Person on o1.");
-    expect([conditions("o1"), conditions("o2"), await loadPrompts()]).toEqual([["paralyzed"], [], []]);
+    expect([conditions("o1"), conditions("o2")]).toEqual([["paralyzed"], []]);
+    expect((await loadCalls())[0].done!.lines).toEqual(["Hold Person on o1."]);
     expect((await loadCombat())!.effects[0]).toMatchObject({ dc: 13, level: 3, concentration: true });
+    // The caster hears who it got
+    expect(table.sent.filter((x) => x.data?.what?.op === "told").map((x) => x.data.what.text)).toEqual(["Hold Person: o1 failed the save; o2 saved."]);
   });
 
-  it("asks the GM whether an attack hit, and whom so many hit points reach", () => {
-    expect([waitsFor({ name: "Ray of Frost" }), waitsFor({ name: "Sleep" }), waitsFor({ name: "Bane" })]).toEqual([{ attack: true }, { pool: true }, { save: "charisma" }]);
-    expect([waitsFor({ name: "Bless" }), waitsFor({ name: "Rage" }), waitsFor({ name: "Hex" }), waitsFor({ name: "Something else" })]).toEqual([undefined, undefined, undefined, undefined]);
+  it("knows what has to be known first: an attack, a save, how far its hit points reach", () => {
+    expect([partsOf({ name: "Ray of Frost" }), partsOf({ name: "Sleep", rolled: { pool: 20 } }), partsOf({ name: "Bane" })]).toEqual([{ attack: { how: "ranged" } }, { pool: { total: 20 } }, { asked: { kind: "save", ability: "charisma", magic: true } }]);
+    expect([partsOf({ name: "Bless" }), partsOf({ name: "Rage" }), partsOf({ name: "Hex" }), partsOf({ name: "Something else" })]).toEqual([{}, {}, {}, {}]);
+  });
+
+  it("the DM can go against the dice, and decides when", async () => {
+    await asks(ANN, cast("Hold Person", ["o1", "o2"], { dc: 13, fresh: true }));
+    const [{ id }] = await loadCalls();
+    await decide(id, 0, { ok: true });
+    dice(2);
+    await rollCall(id);
+    // One is decided by hand: it waits for a click
+    expect((await loadCalls())[0]).toMatchObject({ held: true, who: [{ ok: true }, { ok: false, total: 0 }] });
+    expect(await names()).toEqual([]);
+    await settleCall(id);
+    await table.settle();
+    expect([conditions("o1"), conditions("o2")]).toEqual([[], ["paralyzed"]]);
   });
 
   it("ends what ends when a character attacks, and what a roll used up", async () => {
@@ -235,10 +256,17 @@ describe("where an effect goes", () => {
     expect(readInbox(table.item("ann").metadata)).toMatchObject([{ add: [{ name: "Faerie Fire", conc: true }] }]);
     // It's her own spell on herself: from nobody else
     expect(readInbox(table.item("ann").metadata)[0].add![0].by).toBeUndefined();
-    for (const u of put.undo) await u();
+    await takeBack(put.made);
     await table.settle();
     expect(readInstance(table.item("o1"))!.fx).toBeUndefined();
     expect(readInbox(table.item("ann").metadata)[1].end).toHaveLength(1);
+  });
+
+  it("a hidden monster's name isn't on the sheet it curses", async () => {
+    table.setItems([hero("ann", "p1"), { ...ogre("o1"), visible: false }]);
+    await putEffect({ name: "Hold Person", dc: 13, source: whose("o1"), targets: [whose("ann")] });
+    expect(readInbox(table.item("ann").metadata)).toMatchObject([{ add: [{ name: "Hold Person", by: { name: "someone" } }] }]);
+    expect(JSON.stringify(readInbox(table.item("ann").metadata))).not.toContain("o1");
   });
 
   it("from nobody in particular, nobody concentrates on it", async () => {
@@ -260,6 +288,29 @@ describe("where an effect goes", () => {
 
   it("gives up when nobody answers", async () => {
     await expect(ask("p9", { op: "sheet", character: "x", note: {} }, 30)).rejects.toBeInstanceOf(NoAnswer);
+  });
+});
+
+describe("what only the GM sees", () => {
+  const PHANTASM = { name: "Phantasmal Killer", dc: 13, secret: true } as const;
+
+  it("isn't given to a character's sheet, nor to a monster's token", async () => {
+    table.setItems([hero("ann", "p1"), ogre("o1")]);
+    const put = await putEffect({ ...PHANTASM, source: whose("o1"), targets: [whose("ann"), whose("o1")] });
+    expect(put).toMatchObject({ on: [], made: [] });
+    expect(put.off).toHaveLength(2);
+    expect(put.off[0]).toBe("ann isn't in the turn order: only there can you have one that nobody else sees");
+    expect([readInbox(table.item("ann").metadata), readInstance(table.item("o1"))!.fx]).toEqual([[], undefined]);
+  });
+
+  it("is in the turn order, even from somebody who isn't", async () => {
+    table.setItems([hero("ann", "p1"), ogre("o1")]);
+    await addTokens(["ann"]);
+    const put = await putEffect({ ...PHANTASM, source: whose("o1"), targets: [whose("ann")] });
+    expect(put).toMatchObject({ on: ["ann"], off: [] });
+    expect((await loadCombat())!.effects).toMatchObject([{ name: "Phantasmal Killer", secret: true, targets: [await idOf("ann")] }]);
+    expect((await loadCombat())!.effects[0].source).toBeUndefined();
+    expect(readInbox(table.item("ann").metadata)).toEqual([]);
   });
 });
 
@@ -407,6 +458,66 @@ describe("an effect somebody has, changed from a page", () => {
     await endShown({ ...own, id: "x1" }, { token: "ann", combatant: await idOf("ann") }, gm);
     expect(readInbox(table.item("ann").metadata).some((n) => n.end?.[0] === "x1")).toBe(true);
     await expect(endShown({ ...own, id: "x1" }, { combatant: "c" }, { role: "PLAYER" })).rejects.toThrow("Its player's sheet keeps this one.");
+  });
+
+  it("a slip of the finger can be undone: everything's as it was", async () => {
+    await fight(hero("ann", "p1"), ogre("o1"), ogre("o2"));
+    await putEffect({ name: "Hold Person", level: 3, dc: 13, source: whose("ann"), targets: [whose("o1"), whose("o2")] });
+    await advanceTurn();
+    await table.settle();
+    const [hold] = await chip("o1");
+    const o1 = { combatant: await idOf("o1"), token: "o1", name: "o1", monster: true };
+    // Off one of them, and back
+    const one = await endShown(hold, o1, gm, false);
+    expect([conditions("o1"), conditions("o2")]).toEqual([[], ["paralyzed"]]);
+    await one!();
+    await table.settle();
+    expect([conditions("o1"), conditions("o2"), (await loadCombat())!.effects.length]).toEqual([["paralyzed"], ["paralyzed"], 1]);
+    // Off both, and back, with the time and the DC it had, and its caster concentrating
+    const { turnsLeft } = (await loadCombat())!.effects[0];
+    const all = await endShown(hold, o1, gm);
+    expect([await names(), conditions("o2")]).toEqual([[], []]);
+    await all!();
+    await table.settle();
+    expect((await loadCombat())!.effects).toMatchObject([{ name: "Hold Person", dc: 13, level: 3, turnsLeft, concentration: true, source: await idOf("ann") }]);
+    expect(conditions("o1")).toEqual(["paralyzed"]);
+    // Only once
+    await expect(all!()).rejects.toThrow("too long ago");
+    // Haste's lethargy goes again when Haste is back
+    await putEffect({ name: "Haste", targets: [whose("ann")] });
+    const [haste] = (await chip("ann")).filter((c) => c.name === "Haste");
+    const ann = { combatant: await idOf("ann"), token: "ann", name: "ann" };
+    const undo = await endShown(haste, ann, gm);
+    expect((await names()).sort()).toEqual(["Hold Person", "Lethargy"]);
+    await undo!();
+    expect((await names()).sort()).toEqual(["Haste", "Hold Person"]);
+  });
+
+  it("...on a monster itself, and on a character's sheet", async () => {
+    table.setItems([hero("ann", "p1", { fx: [{ id: "x1", name: "Bless", at: 1, left: 9 }] }), ogre("o1")]);
+    await putEffect({ name: "Stoneskin", source: whose("ann"), targets: [whose("o1")] });
+    await fight(...table.items);
+    const [own] = await chip("o1");
+    const undo = await endShown(own, { combatant: await idOf("o1"), token: "o1", monster: true }, gm);
+    expect(readInstance(table.item("o1"))!.fx).toBeUndefined();
+    await undo!();
+    expect(readInstance(table.item("o1"))!.fx).toMatchObject([{ id: own.id, name: "Stoneskin" }]);
+    const off = await endShown({ ...own, id: "x1" }, { token: "ann", combatant: await idOf("ann") }, gm);
+    await off!();
+    await table.settle();
+    expect(readInbox(table.item("ann").metadata).slice(-2)).toMatchObject([{ end: ["x1"] }, { add: [{ id: "x1", name: "Bless", left: 9 }] }]);
+  });
+
+  it("a player who ended one can have it back, and nobody else", async () => {
+    stop = hostAsks();
+    await fight(hero("ann", "p1"), hero("ben", "p2"), ogre("o1"));
+    await asks(ANN, cast("Bless", ["ann", "ben"]));
+    const [{ id }] = (await loadCombat())!.effects;
+    await asks(BEN, { op: "end", effect: id, who: whose("ben") });
+    expect(await asks(ANN, { op: "back", effect: id })).toMatchObject({ ok: false });
+    expect(await asks(BEN, { op: "back", effect: id })).toEqual({ ok: true });
+    expect((await loadCombat())!.effects[0].targets.sort()).toEqual([await idOf("ann"), await idOf("ben")].sort());
+    expect(await asks(BEN, { op: "back", effect: id })).toMatchObject({ ok: false });
   });
 
   it("a save that worked ends it for the one who made it", async () => {

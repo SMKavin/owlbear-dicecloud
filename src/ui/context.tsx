@@ -19,6 +19,8 @@ import {
 import type { RollAftermath } from "../obr/makeRoll";
 import { findDef } from "../rules";
 import type { RollJob } from "../sheet/rollJobs";
+import { targetNow } from "./effects/aim";
+import type { Strike } from "./effects/strike";
 import { performRoll } from "./rolling";
 import { situationNow } from "./situation";
 
@@ -32,8 +34,10 @@ interface ChoiceState {
 export interface ToastAction {
   label: string;
   run: () => void | Promise<unknown>;
-  /** Said once it's done. */
+  /** Said once it's done (or what it returns, if that's text). */
   done?: string;
+  /** Said while it's being done ("Undoing…"). */
+  busy?: string;
 }
 
 /** The keys held while clicking: shift for advantage, ctrl (or cmd, alt) for disadvantage. */
@@ -49,6 +53,8 @@ export interface Aftermath {
   card: RollCard;
   after: RollAftermath;
   store: CharacterStore;
+  /** It's known already who it's for. */
+  aimed?: boolean;
 }
 
 interface AppState {
@@ -66,6 +72,9 @@ interface AppState {
   setNextAdvantage: (a: Advantage) => void;
   lastCard?: RollCard;
   aftermath?: Aftermath;
+  /** What the last attack or blast deals, for whoever it's for (effects/Against.tsx asks). */
+  strike?: Strike;
+  setStrike: (s: Strike | undefined) => void;
   dismissCard: () => void;
   /** Show a roll made outside the sheet (the DM's monster rolls). */
   showCard: (card: RollCard) => void;
@@ -111,6 +120,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [nextAdvantage, setNextAdvantage] = useState<Advantage>(0);
   const [lastCard, setLastCard] = useState<RollCard | undefined>();
   const [aftermath, setAftermath] = useState<Aftermath>();
+  const [strike, setStrike] = useState<Strike>();
   const [rolling, setRolling] = useState(0);
   const [choice, setChoice] = useState<ChoiceState | undefined>();
   const [toast, setToast] = useState<AppState["toast"]>();
@@ -121,12 +131,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (cardTimer.current) clearTimeout(cardTimer.current);
     // (Longer when there's something to decide on)
-    const stays = aftermath?.after.offers.length ? 60000 : 15000;
-    if (lastCard) cardTimer.current = setTimeout(() => setLastCard(undefined), stays);
+    const stays = strike && !strike.sent ? 180000 : aftermath?.after.offers.length ? 60000 : 15000;
+    if (lastCard)
+      cardTimer.current = setTimeout(() => {
+        setLastCard(undefined);
+        setStrike(undefined);
+      }, stays);
     return () => {
       if (cardTimer.current) clearTimeout(cardTimer.current);
     };
-  }, [lastCard, aftermath]);
+  }, [lastCard, aftermath, strike]);
 
   useEffect(() => {
     let alive = true;
@@ -198,6 +212,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             visibility,
             chosen,
             situation: situationNow(store, player.role, settings.fightEffects),
+            target: settings.fightEffects ? targetNow(store.id, player.role === "GM") : undefined,
             choose,
             onNeedsDiceCloud: (names) => {
               // (What the effects library knows is put on by the sheet itself)
@@ -216,7 +231,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!done) return undefined;
         setLastCard(done.card);
         // What's added to a roll leaves the rest of what that one offered; an attack of its own has offers of its own
-        if (job.kind !== "extra" || done.after?.attacked) setAftermath(done.after && { card: done.card, after: done.after, store });
+        if (job.kind !== "extra" || done.after?.attacked) {
+          const aimed = job.kind === "extra" && job.aimed;
+          if (!aimed) setStrike(undefined);
+          setAftermath(done.after && { card: done.card, after: done.after, store, aimed });
+        }
         return done.card;
       } catch (err) {
         showToast((err as Error)?.message || String(err), err instanceof NothingToDo ? "info" : "error");
@@ -243,10 +262,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setNextAdvantage,
       lastCard,
       aftermath,
-      dismissCard: () => setLastCard(undefined),
+      strike,
+      setStrike,
+      dismissCard: () => {
+        setLastCard(undefined);
+        setStrike(undefined);
+      },
       showCard: (card: RollCard) => {
         setLastCard(card);
         setAftermath(undefined);
+        setStrike(undefined);
       },
       rolling,
       roll,
@@ -255,7 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       showToast,
     }),
-    [player, settings, setSettings, account, setAccount, characters, setCharacters, visibility, nextAdvantage, lastCard, aftermath, rolling, roll, choice, answerChoice, toast, showToast],
+    [player, settings, setSettings, account, setAccount, characters, setCharacters, visibility, nextAdvantage, lastCard, aftermath, strike, rolling, roll, choice, answerChoice, toast, showToast],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
