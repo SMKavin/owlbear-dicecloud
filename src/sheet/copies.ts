@@ -197,7 +197,8 @@ export function judge(copies: readonly Copy[], now: NowOn, helps: (c: Copy) => b
     }
     // Not seen on anybody so far: the window may still be asking who it's on
     if (c.off || !(c.seen || c.gone || (onOthers && !forCaster))) return c;
-    return ended(c, at);
+    // (That it's on others is remembered: concentrating on it doesn't bring it back)
+    return { ...ended(c, at), others: onOthers || undefined };
   });
 }
 
