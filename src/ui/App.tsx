@@ -64,7 +64,7 @@ function Shell() {
       ) : VIEW === "encounter-pick" ? (
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
       ) : VIEW === "effects" ? (
-        <TokenEffects itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} look={Number(params.get("look") ?? 1)} />
+        <TokenEffects itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
       ) : VIEW === "ask" ? (
         <AskView />
       ) : (

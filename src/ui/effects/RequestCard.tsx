@@ -11,14 +11,15 @@ import { settleCall } from "../../dm/callStore";
 import { refuse } from "../../dm/requests";
 import { TokenPicture } from "../components";
 import { useApp } from "../context";
-import { type Creature, creatureOf } from "./creatures";
+import { useScene } from "../sceneStore";
+import { type Creature, creatureOf, plainCreature, useHere } from "./creatures";
 import { harmWords } from "./CallCards";
 import { EffectWindow, startOf } from "./EffectWindow";
 import { saysOf, sentences } from "./words";
 import "./request.css";
 
 /** `onOpen`: the full window opens over the card and needs its room, or it's gone again. */
-export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures: readonly Creature[]; onOpen?: (open: boolean) => void }) {
+export function RequestCard({ call, creatures: known, onOpen }: { call: Call; creatures: readonly Creature[]; onOpen?: (open: boolean) => void }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -33,6 +34,10 @@ export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures
       .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
       .finally(() => setBusy(false));
   };
+  const { items } = useScene();
+  const here = useHere();
+  // (A token without a sheet or a stat block isn't among them, and can have a condition all the same)
+  const creatures = [...known, ...call.who.flatMap(({ whose }) => (creatureOf(known, whose) ? [] : items.filter((i) => i.id === whose.token).map((i) => plainCreature(i, here))))];
   const { lines, length } = saysOf(call.cast!);
   const harm = harmWords(call);
   const pictures = [...new Map(call.who.map((w) => [w.whose.token ?? w.whose.character ?? w.whose.name, w.whose])).values()];

@@ -12,19 +12,31 @@ import type { CharacterStore } from "../../sheet/store";
 import { type Caster, casterOfSheet, dcFor, numFor, pickFor } from "./caster";
 import { type Creature, sheetCreature } from "./creatures";
 
-/** Every condition, always in the same place: the hand finds them without reading. */
-export const CONDITIONS: readonly EffectDef[] = LIBRARY.filter((d) => d.kind === "condition");
+/** Every condition, always in the same order. */
+const CONDITIONS: readonly EffectDef[] = LIBRARY.filter((d) => d.kind === "condition");
 
-/** Put on most besides those, until this browser knows better. */
-const OFTEN = ["Bane", "Bless", "Dodge", "Faerie Fire", "Half cover", "Haste", "Hex", "Hold Person", "Hunter's Mark", "Rage", "Shield of Faith", "Invisibility"];
+/** Put on most, until this browser knows better: conditions, and spells and the rest. */
+const OFTEN = {
+  conditions: ["Prone", "Poisoned", "Grappled", "Frightened", "Restrained"],
+  others: ["Bane", "Bless", "Dodge", "Faerie Fire", "Half cover", "Haste", "Hex", "Hold Person", "Hunter's Mark", "Invisibility", "Rage", "Shield of Faith"],
+};
 
 /** Whether one click can put it on: it isn't a place nobody has to be in, nor over at once. For those there's the full window. */
 export const oneClick = (def: EffectDef): boolean => def.on !== "none" && !isInstant(def, paramsOf(def));
 
-/** The other buttons: the ones used last, filled up with what's put on often. By name, so that they stay where they are. */
-export function often(recent: readonly string[], count: number): EffectDef[] {
-  const defs = [...recent, ...OFTEN].flatMap((n) => findDef(n)?.def ?? []).filter((d) => d.kind !== "condition" && oneClick(d));
-  return [...new Set(defs)].slice(0, count).sort((a, b) => a.name.localeCompare(b.name));
+/**
+ * The list before anything's typed: on top what was put on last, filled up
+ * with what's put on most; every condition; and spells and the rest.
+ */
+export function shortList(recent: readonly string[], onlyConditions = false): { title: string; defs: EffectDef[] }[] {
+  const defsOf = (names: readonly string[]) => [...new Set(names.flatMap((n) => findDef(n)?.def ?? []))].filter((d) => oneClick(d) && (!onlyConditions || d.kind === "condition"));
+  const top = defsOf([...recent, ...OFTEN.conditions]).slice(0, 5);
+  const rest = defsOf(OFTEN.others).filter((d) => !top.includes(d));
+  return [
+    { title: "Often used", defs: top },
+    { title: "Conditions", defs: [...CONDITIONS] },
+    { title: "Spells and more", defs: rest },
+  ].filter((g) => g.defs.length > 0);
 }
 
 /** What a few letters find. Those that start with them first: conditions, what was used last, whatever one click puts on. */
@@ -36,7 +48,10 @@ export function quickHits(query: string, recent: readonly string[], onlyConditio
     if (!title.toLowerCase().startsWith(q)) return 10;
     return can + (def.kind === "condition" ? 0 : recent.includes(def.name) ? 1 : 2);
   };
-  return searchLibrary(query, onlyConditions ? "condition" : "all")
+  const found = searchLibrary(query, onlyConditions ? "condition" : "all");
+  // (A token that can only have conditions has no levels of them)
+  const hits = onlyConditions ? [...new Set(found.map((h) => h.def))].map((def): SearchHit => ({ def, title: def.name })) : found;
+  return hits
     .map((hit, i) => ({ hit, i, r: rank(hit) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
     .map((x) => x.hit);

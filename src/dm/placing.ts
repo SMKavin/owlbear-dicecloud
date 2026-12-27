@@ -15,6 +15,7 @@ import { type OwnEffect, newEffectId, ownFrom } from "../sheet/ownEffects";
 import { loadCharacters } from "../storage";
 import type { Made } from "./calls";
 import { type CombatState, type NewEffect, effectFrom } from "./combat";
+import { conditionsByToken, setTokenCondition } from "./conditions";
 import { endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 
@@ -35,6 +36,7 @@ export async function takeBack(made: readonly Made[]): Promise<void> {
     if (m.on === "fight") await endFor(m.id, m.who);
     else if (m.on === "focus") await tellCaster(m.source, m.player, { conc: { name: m.name } });
     else if (m.on === "monster") await endMonsterEffects(m.token, [m.id]);
+    else if (m.on === "condition") await setTokenCondition(m.token, m.key, false);
     else if (m.token) await tellSheet(m.token, { end: [m.id] });
     else if (m.player) await ask(m.player, { op: "sheet", character: m.character, note: { end: [m.id] } }).catch(() => undefined);
   }
@@ -97,8 +99,8 @@ export function ownerOf(character: string, items: readonly Item[], members: read
   return link?.ownerId ?? members.find((m) => hasCharacter(m, character))?.id;
 }
 
-/** Put it on one creature that keeps its own effects. Returns why it couldn't be, or where it went. */
-async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Promise<string | Made> {
+/** Put it on one creature that keeps its own effects. Returns why it couldn't be, or where it went (nowhere, if it had it). */
+async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Promise<string | Made | undefined> {
   const name = target.name ?? "It";
   // A sheet is its player's, and a token everybody's
   if (cast.secret) return `${name} isn't in the turn order: only there can you have one that nobody else sees`;
@@ -115,7 +117,15 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
     return { on: "monster", token: token.id, id: effect.id };
   }
   const character = target.character ?? readLink(token?.metadata)?.characterId;
-  if (!character) return `${name} isn't in the turn order: add it there first`;
+  if (!character) {
+    // Nobody keeps effects for it. It can have a condition all the same, without a level or an end
+    const def = cast.own ? undefined : findDef(cast.name)?.def;
+    if (!token || def?.kind !== "condition") return `${name} isn't in the turn order: add it there first`;
+    const key = def.name.toLowerCase();
+    if (conditionsByToken(items).get(token.id)?.includes(key)) return undefined;
+    await setTokenCondition(token.id, key, true);
+    return { on: "condition", token: token.id, key };
+  }
   if (token) {
     // Its player's browser takes it from there, now or when they're back
     await tellSheet(token.id, { add: [effect] });
@@ -162,7 +172,7 @@ export async function putEffect(cast: Cast, joins?: string): Promise<Put> {
       const done = await putAlone(cast, t, items);
       if (typeof done === "string") out.off.push(done);
       else {
-        out.made.push(done);
+        if (done) out.made.push(done);
         out.on.push(t.name ?? "someone");
         out.got.push(t);
       }

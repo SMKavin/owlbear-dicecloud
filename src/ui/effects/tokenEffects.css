@@ -72,45 +72,11 @@
   font-size: 11.5px;
   color: var(--text-2);
 }
-.te-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  margin: 4px 0 9px;
+.te-main [role="group"] > .te-label {
+  padding: 2px 6px 3px;
 }
-.te-b {
-  justify-content: center;
-  padding: 4px 5px;
-  font-size: 12.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.te-b.on {
-  background: color-mix(in srgb, var(--primary) 32%, transparent);
-  border-color: var(--primary);
-}
-.te-b.some {
-  border-color: var(--primary);
-}
-.te-b.cond.on {
-  background: color-mix(in srgb, var(--bad) 28%, transparent);
-  border-color: color-mix(in srgb, var(--bad) 70%, transparent);
-}
-.te-b.cond.some {
-  border-color: color-mix(in srgb, var(--bad) 70%, transparent);
-}
-.te-b.busy {
-  opacity: 0.6;
-}
-/* (Always two lines high: nothing jumps while the pointer moves over the buttons) */
-.te-does {
-  height: 32px;
-  line-height: 16px;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+.te-main [role="group"] + [role="group"] > .te-label {
+  padding-top: 10px;
 }
 .te-row {
   display: block;
@@ -123,12 +89,20 @@
   padding: 5px 6px;
 }
 .te-row.first,
-.te-row:hover,
+.te-row:hover:not(:disabled),
 .te-row:focus-visible {
   background: var(--hover);
+  border-color: var(--line);
 }
 .te-row.on {
   background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.te-row.on:hover:not(:disabled),
+.te-row.on:focus-visible {
+  background: color-mix(in srgb, var(--primary) 32%, transparent);
+}
+.te-row.busy {
+  opacity: 0.6;
 }
 .te-row-head {
   display: flex;
@@ -141,9 +115,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.te-row-head .muted {
+.te-row-aside {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
+  color: var(--text-2);
 }
 .te-row-text {
   display: block;
@@ -158,6 +136,27 @@
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+}
+/* (All six levels of exhaustion at once: each beside its number, not under it) */
+.te-row.level {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.te-row.level .te-row-head {
+  display: contents;
+}
+.te-row.level .te-row-head b {
+  flex: none;
+}
+.te-row.level .te-row-text {
+  flex: 1;
+}
+.te-row.level .te-row-aside {
+  order: 1;
+}
+.te-plain {
+  padding: 10px 6px 4px;
 }
 .te-ask-head {
   display: flex;
@@ -179,7 +178,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  max-height: 60px;
+  max-height: 64px;
   overflow-y: auto;
   padding-top: 8px;
   border-top: 1px solid var(--line);
@@ -195,6 +194,9 @@
 .te-now .chip.bad-one {
   background: color-mix(in srgb, var(--bad) 20%, transparent);
   border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+}
+.te-now .chip.stays {
+  padding-right: 9px;
 }
 .te-now-name {
   overflow: hidden;

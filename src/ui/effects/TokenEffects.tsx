@@ -1,11 +1,12 @@
 /**
- * The small window beside a token's menu: one click for what's put on most,
- * and what's on the token now, to take it off again. What needs more than
- * that (another length, a save first, a note) is in the full window, one
- * click further. With several tokens it's for all of them. On a player's own
- * character it goes at once; for anybody else's, the GM is asked.
+ * The small window beside a token's menu: a list with a line for each
+ * condition and the effects put on most, one click each, and what's on the
+ * token now, to take it off again. What needs more than that (another
+ * length, a save first, a note) is in the full window, one click further.
+ * With several tokens it's for all of them. On a player's own character it
+ * goes at once; for anybody else's, the GM is asked.
  */
-import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import { conditionLabel, setTokenCondition } from "../../dm/conditions";
 import { EFFECTS_WINDOW } from "../../obr/effectsMenu";
@@ -26,7 +27,7 @@ import { type Creature, creatureOf, plainCreature, useCreatures, useHere } from 
 import { RECENT_KEY, rememberEffect } from "./EffectPicker";
 import { EffectWindow, useCaster } from "./EffectWindow";
 import { placeEffect } from "./place";
-import { CONDITIONS, type Want, asksOf, castOf, likelyFrom, often, oneClick, quickHits } from "./quick";
+import { type Want, asksOf, castOf, likelyFrom, oneClick, quickHits, shortList } from "./quick";
 import { askingWords, choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf } from "./words";
 import "./filled.css";
 import "./tokenEffects.css";
@@ -46,7 +47,7 @@ interface OnThem {
 
 const NONE: OnToken = { on: [], secret: [], effects: [], conditions: [] };
 
-export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]; look?: number }) {
+export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   const app = useApp();
   const scene = useScene();
   const gm = app.player.role === "GM";
@@ -67,6 +68,8 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const waiting = useAsked().filter((c) => c.waits!.on.some((x) => targets.some((t) => (x.t ? x.t === t.token : !!x.c && x.c === t.whose.character))));
   /** Whom it's from then: the character whose turn it is, or the one whose sheet is open. */
   const mine = others ? (all.find((c) => c.mine && c.turn) ?? all.find((c) => c.mine && c.whose.character === readJSON("active", undefined)) ?? all.find((c) => c.mine)) : undefined;
+  /** They have none it could be from. */
+  const nobody = others && !mine && here.members.length > 0;
   const up = all.find((c) => c.turn);
   const casters = { its: useCaster(targets[0], store, undefined), up: useCaster(up, store, undefined), mine: useCaster(mine, undefined, undefined) };
 
@@ -74,7 +77,6 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const [want, setWant] = useState<Want>();
   const [num, setNum] = useState("");
   const [more, setMore] = useState<{ name?: string; pick?: string }>();
-  const [pointed, setPointed] = useState<EffectDef>();
   const [recent] = useState(() => readJSON<string[]>(RECENT_KEY, []));
   /** Being put on or taken off right now: a second click on it does nothing. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -141,7 +143,16 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
       .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
       .finally(() => setBusy((b) => new Set([...b].filter((x) => x !== name))));
   };
-  const undoing = (undo: readonly (() => Promise<unknown>)[], done: string): ToastAction | undefined => (undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done } : undefined);
+  const undoing = (undo: readonly (() => Promise<unknown>)[], done: string): ToastAction | undefined =>
+    undo.length
+      ? {
+          label: "Undo",
+          run: async () => {
+            for (const u of undo) await u();
+          },
+          done,
+        }
+      : undefined;
   /** Who it's from: the player who asks, or the GM's likely one if they cast spells at all. */
   const likely = (def: EffectDef, pick?: string): Creature | undefined => {
     if (others) return mine;
@@ -171,11 +182,15 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
       const again = !!def.picks || concOf(def, paramsOf(def, { pick: w.pick }));
       const who = again ? targets : targets.filter((t) => !hasIt(def, t));
       if (!who.length) return app.showToast(`${title} is on ${targets.length > 1 ? "them" : targets[0].name} already.`);
+      // Another level takes the place of the one they have, and Undo brings that back
+      const was: (() => Promise<unknown>)[] = [];
+      if (def.kind === "condition" && def.picks) for (const end of having(def).flatMap((x) => x.end)) was.push((await end()) ?? (async () => undefined));
       if (def.on === "self" && !others) for (const t of who) await on(castOf(w, t, t === targets[0] ? caster : (t.caster ?? {})), [t]);
       else await on(castOf(w, source, caster), who);
-      if (!failed) rememberEffect(def.name);
+      if (failed) for (const back of was) await back();
+      else rememberEffect(def.name);
       const text = texts.length > 1 ? `${title} on ${listNames(who.map((t) => t.name))}.` : texts.join(" ");
-      app.showToast(source && gm && !failed ? text.replace(/\.$/, `, from ${source.name}.`) : text, failed ? "error" : "info", undoing(undo, `${title} is off again.`));
+      app.showToast(source && gm && !failed ? text.replace(/\.$/, `, from ${source.name}.`) : text, failed ? "error" : "info", undoing([...undo, ...(failed ? [] : was)], `${title} is off again.`));
     });
   };
   const takeOff = (x: OnThem) =>
@@ -189,6 +204,8 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
     });
   /** As far as it's said: the next question, or on it goes. */
   const go = (w: Want) => {
+    // (Such a token keeps no levels or lengths: it has the condition or not)
+    if (plain) return put(w);
     if (!oneClick(w.def)) return setMore({ name: w.def.name, pick: w.pick });
     const l = likely(w.def, w.pick);
     const q = asksOf(w, l, casterFor(w.def, w.from === null ? undefined : (w.from ?? l)));
@@ -196,27 +213,26 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
     if (q.of === "num") setNum(String(q.start));
     setWant(w);
   };
-  const press = (def: EffectDef) => {
-    const has = having(def);
-    if (!def.picks && has.length === 1 && has[0].on.length === targets.length && has[0].end.length === targets.length) takeOff(has[0]);
-    else go({ def });
+  /** What a click on its line takes off: it's on all of them, there's nothing to choose, and it's this player's to end. */
+  const endsOn = (def: EffectDef) => {
+    const [x, ...more] = having(def);
+    return x && !more.length && (plain || !def.picks) && x.on.length === targets.length && x.end.length === targets.length ? x : undefined;
   };
 
   // --- What's shown ----------------------------------------------------------------
   const hits = useMemo(() => quickHits(query, recent, plain).slice(0, 40), [query, recent, plain]);
-  const rest = plain ? [] : often(recent, 9);
   const typing = !!query.trim();
 
   const onKeys = (e: KeyboardEvent<HTMLElement>) => {
     const inField = (e.target as HTMLElement).tagName === "INPUT";
     // Typing goes to the search, wherever the last click was
     if (!inField && e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) return search.current?.focus();
-    const step = { ArrowDown: typing || want ? 1 : 3, ArrowUp: typing || want ? -1 : -3, ArrowRight: 1, ArrowLeft: -1 }[e.key];
-    if (!step || (inField && e.key !== "ArrowDown")) return;
-    const list = [...e.currentTarget.querySelectorAll<HTMLElement>(".te-b, .te-row")];
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (!step || (inField && step < 0)) return;
+    const list = [...e.currentTarget.querySelectorAll<HTMLElement>(".te-row")];
     const at = list.indexOf(document.activeElement as HTMLElement);
     e.preventDefault();
-    (at < 0 ? list[0] : at + step < 0 ? search.current : (list[at + step] ?? list[at]))?.focus();
+    (at + step < 0 ? search.current : (list[at + step] ?? list[at]))?.focus();
   };
 
   if (!targets.length) return <div className="te">{scene.loaded ? <p className="muted">The token isn't on the map any more.</p> : null}</div>;
@@ -228,46 +244,54 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
     );
   }
 
-  const button = (d: EffectDef) => {
-    const has = new Set(having(d).flatMap((x) => x.on)).size;
-    const state = !has ? "" : has < targets.length ? "some" : "on";
-    const title = !has ? undefined : state === "some" ? `On ${has} of ${targets.length}` : d.picks ? "It has it: choose another" : having(d)[0].end.length === targets.length ? "It has it: click to take it off" : "It has it already";
-    return (
-      <button key={d.name} type="button" className={`te-b ${state} ${d.kind === "condition" ? "cond" : ""} ${busy.has(d.name) ? "busy" : ""}`} aria-pressed={state === "on" ? true : state ? "mixed" : false} title={title} onClick={() => press(d)} onMouseEnter={() => setPointed(d)} onFocus={() => setPointed(d)}>
-        {d.name}
-        {d.picks ? "…" : ""}
-      </button>
-    );
-  };
-  const row = (key: string, title: string, aside: string, text: string, onClick: () => void, first = false, on = false) => (
-    <button key={key} type="button" className={`te-row ${first ? "first" : ""} ${on ? "on" : ""}`} onClick={onClick}>
+  const row = (key: string, title: string, aside: ReactNode, text: string, onClick: () => void, look = "", hint?: string) => (
+    <button key={key} type="button" className={`te-row ${look}`} title={hint} onClick={onClick}>
       <span className="te-row-head">
         <b>{title}</b>
-        <span className="muted">{aside}</span>
+        <span className="te-row-aside">{aside}</span>
       </span>
       {text ? <span className="te-row-text small">{text}</span> : null}
     </button>
   );
-  const hit = (d: EffectDef, title = d.name, pick?: string, first = false) => row(title, title, [kindText(d), lengthText(d)].filter(Boolean).join(" · "), summaryOf(d, pick), () => go({ def: d, pick }), first);
+  const them = targets.length > 1 ? "them" : "it";
+  /** One of the library: what it is and does, or that they have it. */
+  const entry = (key: string, d: EffectDef, { title = d.name, pick, kind = true, look = "" }: { title?: string; pick?: string; kind?: boolean; look?: string } = {}) => {
+    const has = new Set((pick ? now.filter((x) => x.name === title) : having(d)).flatMap((x) => x.on)).size;
+    const ends = pick ? undefined : endsOn(d);
+    const what = [kind && kindText(d), lengthText(d)].filter(Boolean).join(" · ");
+    const aside = !has ? (
+      what
+    ) : has < targets.length ? (
+      `On ${has} of ${targets.length}`
+    ) : (
+      <>
+        On {them} now {ends ? <Icon name="close" size={12} /> : null}
+      </>
+    );
+    const text = summaryOf(d, pick);
+    return row(key, title, aside, text, () => (ends ? takeOff(ends) : go({ def: d, pick })), `${look} ${has ? "on" : ""} ${busy.has(d.name) ? "busy" : ""}`, ends ? `Take ${ends.name} off` : text);
+  };
 
   const likelyNow = want && likely(want.def, want.pick);
   const question = want && asksOf(want, likelyNow, casterFor(want.def, want.from === null ? undefined : (want.from ?? likelyNow)));
-  const main = question ? (
+  const main = nobody ? (
+    <p className="muted small">What you put on others is from your own character, and you don't have one yet. Open the extension and import yours first.</p>
+  ) : question ? (
     <div className="te-ask" role="group" aria-label={want.def.name}>
       <div className="te-ask-head">
         <button type="button" className="link-btn small" onClick={() => setWant(undefined)}>
           ‹ Back
         </button>
         <b>{titleOf(want.def.name, want.pick)}</b>
+        <span className="small muted">{question.of === "pick" ? `${want.def.pickName ?? "Which one"}?` : question.of === "from" ? "Who is it from?" : ""}</span>
       </div>
       {question.of === "pick" ? (
-        <>
-          <p className="te-label">{want.def.pickName ?? "Which one"}?</p>
-          {choicesOf(want.def).map(({ pick, text }) => row(pick, pick, "", text === pick ? "" : text, () => go({ ...want, pick }), false, now.some((n) => n.name === titleOf(want.def.name, pick))))}
-        </>
+        choicesOf(want.def).map(({ pick, text }) => {
+          const has = now.some((x) => x.name === titleOf(want.def.name, pick));
+          return row(pick, pick, has ? `On ${them} now` : "", text === pick ? "" : text, () => go({ ...want, pick }), `${has ? "on" : ""} ${pick.length < 3 ? "level" : ""}`);
+        })
       ) : question.of === "from" ? (
         <>
-          <p className="te-label">Who is it from?</p>
           {row("up", question.who.name, "", `Stops concentrating on ${question.stops}`, () => go({ ...want, from: question.who }))}
           {row("nobody", "Nobody in particular", "", "It ends when its time is up, or when you take it off", () => go({ ...want, from: null }))}
         </>
@@ -291,30 +315,20 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
     </div>
   ) : typing ? (
     <div role="group" aria-label="Found">
-      {hits.map((h, i) => hit(h.def, h.title, h.pick, i === 0))}
+      {hits.map((h, i) => entry(h.title, h.def, { title: h.title, pick: h.pick, look: i ? "" : "first" }))}
       {!hits.length ? <p className="muted small">{plain ? "No condition is called that." : "Nothing in the 2014 rules is called that. Under More options you can make one up."}</p> : null}
     </div>
-  ) : look === 2 ? (
-    <div role="group" aria-label="Effects">{[...CONDITIONS, ...rest].map((d) => hit(d))}</div>
   ) : (
-    <>
-      <p className="te-label">Conditions</p>
-      <div className="te-grid" role="group" aria-label="Conditions">
-        {CONDITIONS.map(button)}
+    shortList(recent, plain).map((g) => (
+      <div key={g.title} role="group" aria-label={g.title}>
+        <p className="te-label">{g.title}</p>
+        {g.defs.map((d) => entry(d.name, d, { kind: g.defs.some((x) => x.kind !== "condition") }))}
       </div>
-      {rest.length ? (
-        <>
-          <p className="te-label">Spells and more</p>
-          <div className="te-grid" role="group" aria-label="Spells and more">
-            {rest.map(button)}
-          </div>
-        </>
-      ) : null}
-    </>
+    ))
   );
 
   return (
-    <div className={`te look${look}`} onKeyDown={onKeys}>
+    <div className="te" onKeyDown={onKeys}>
       <div className="te-head">
         <span className="te-pics">
           {targets.slice(0, 3).map((t) => (
@@ -323,11 +337,11 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
         </span>
         <div className="te-who">
           <b title={listNames(targets.map((t) => t.name))}>Effects on {targets.length === 1 ? targets[0].name : `${targets.length} tokens`}</b>
-          {asking ? <span className="small muted">{asking.hint}</span> : hidden ? <span className="small muted">Hidden: players learn nothing of this</span> : targets.length > 1 ? <span className="small muted">{listNames(targets.map((t) => t.name))}</span> : null}
+          {nobody ? null : asking ? <span className="small muted">{asking.hint}</span> : hidden ? <span className="small muted">Hidden: players learn nothing of this</span> : targets.length > 1 ? <span className="small muted">{listNames(targets.map((t) => t.name))}</span> : null}
         </div>
         <IconButton icon="close" label="Close" size={16} onClick={close} />
       </div>
-      <div className="te-search">
+      <div className="te-search" hidden={nobody}>
         <Icon name="search" size={16} />
         <input
           ref={search}
@@ -348,13 +362,12 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
       </div>
       <div className="te-main" key={question ? "ask" : typing ? "found" : "all"}>
         {main}
-        {plain && !question ? <p className="small muted">Without a sheet or a stat block, a token can only have conditions. For the rest, choose Add to turn order or Make a monster in its menu.</p> : null}
+        {plain && !question && !nobody ? <p className="te-plain small muted">Without a sheet or a stat block, a token can only have conditions.{gm ? " For the rest, choose Add to turn order or Make a monster in its menu." : ""}</p> : null}
       </div>
-      {look === 1 && !question && !typing ? <p className="te-does small muted">{pointed ? `${pointed.name}: ${summaryOf(pointed)}` : "Point at one to see what it does."}</p> : null}
       <div className="te-now">
-        {now.length || waiting.length ? <span className="te-label">On {targets.length > 1 ? "them" : "it"} now</span> : <span className="small muted">Nothing on {targets.length > 1 ? "them" : "it"} right now.</span>}
+        {now.length || waiting.length ? <span className="te-label">On {them} now</span> : <span className="small muted">Nothing on {them} right now.</span>}
         {now.map((x) => (
-          <span key={x.name} className={`chip effect ${x.bad ? "bad-one" : ""} ${x.secret ? "secret" : ""}`} title={x.title}>
+          <span key={x.name} className={`chip effect ${x.bad ? "bad-one" : ""} ${x.secret ? "secret" : ""} ${x.end.length ? "" : "stays"}`} title={x.title}>
             <span className="te-now-name">{x.name}</span>
             {x.left ? <span className="fr-left"> {x.left}</span> : null}
             {x.on.length < targets.length ? <span className="muted"> on {x.on.length}</span> : null}
@@ -394,7 +407,7 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
             </button>
           ) : null}
         </span>
-        {plain ? null : (
+        {plain || nobody ? null : (
           <button type="button" className="small te-more" title="The full window: how long, a save first, a note, or one you make up" onClick={() => setMore({})}>
             More options
           </button>

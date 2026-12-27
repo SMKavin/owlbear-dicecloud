@@ -73,6 +73,8 @@ export type Made =
   | { on: "fight"; id: string; who?: string[] }
   | { on: "monster"; token: string; id: string }
   | { on: "sheet"; token?: string; character: string; player?: string; id: string }
+  /** A condition on a token without a sheet or a stat block. */
+  | { on: "condition"; token: string; key: string }
   /** Not an effect: whoever cast it stopped concentrating on this, as the DM said no. */
   | { on: "focus"; source: Whose; player: string; name: string };
 
