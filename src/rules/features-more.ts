@@ -86,7 +86,7 @@ export const FEATURES_MORE: EffectDef[] = [
   feature("Mantle of Whispers", "Bard (Whispers)", HOUR, "self", { fx: { check: plus(5, "deception") }, note: "Looks like someone it saw die, and knows what they'd tell a casual acquaintance. The bonus is for keeping up the disguise." }),
   feature("Shadow Lore", "Bard (Whispers)", HOURS(8), "foe", { most: 1, save: WIS, conds: ["charmed"], ends: ["hurt"], note: "Obeys, for fear that its secret gets out, but won't risk its life or fight for the bard." }),
   feature("Mantle of Majesty", "Bard (Glamour)", MIN, "self", { conc: true, note: "Can cast Command as a bonus action each turn, without a slot. Whoever it has charmed fails the save." }),
-  feature("Unbreakable Majesty", "Bard (Glamour)", MIN, "self", { note: "Whoever attacks it for the first time in a turn makes a Charisma save, or must choose someone else. Whoever makes it has disadvantage on saves against its spells on its next turn. Ends if it's incapacitated." }),
+  feature("Unbreakable Majesty", "Bard (Glamour)", MIN, "self", { ends: ["down"], note: "Whoever attacks it for the first time in a turn makes a Charisma save, or must choose someone else. Whoever makes it has disadvantage on saves against its spells on its next turn. Ends if it's incapacitated." }),
   feature("Universal Speech", "Bard (Eloquence)", HOUR, "ally", { note: "Understands the bard, whatever languages it knows." }),
   feature("Spirit Tale", "Bard (Spirits)", (p) => (p.pick === "Clever Animal" ? TEN : p.pick === "Avenger" ? MIN : ["Beguiler", "Phantom", "Mind-Bender"].includes(p.pick) ? ROUND : LASTS), "any", {
     most: 1,

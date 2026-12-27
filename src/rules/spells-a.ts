@@ -289,7 +289,7 @@ export const SPELLS_A: EffectDef[] = [
   spell("Freedom of Movement", 4, HOUR, "ally", { most: 1, fx: { free: true, cantBe: ["paralyzed", "restrained"] }, note: "5 feet of movement gets it out of a grapple or manacles. No penalties underwater." }),
   conc("Friends", 0, MIN, "self", { fx: { check: say("advantage with the one creature it was cast at", CHA) }, note: "When it ends, that creature knows and turns hostile." }),
 
-  conc("Gaseous Form", 3, HOUR, "ally", { most: 1, fx: { speed: 0, fly: 10, resist: ["all*"], save: adv(STR, DEX, CON), cantBe: ["prone"], cant: ["speak", "cast", "attack"] }, note: "A misty cloud that hovers and passes through small gaps. Ends at 0 hit points." }),
+  conc("Gaseous Form", 3, HOUR, "ally", { most: 1, ends: ["down"], fx: { speed: 0, fly: 10, resist: ["all*"], save: adv(STR, DEX, CON), cantBe: ["prone"], cant: ["speak", "cast", "attack"] }, note: "A misty cloud that hovers and passes through small gaps." }),
   conc("Gate", 9, MIN, "none", { note: "A portal to a place on another plane. Speaking a creature's name pulls it through." }),
   spell("Geas", 5, (p) => (p.level >= 9 ? LASTS : p.level >= 7 ? 365 * DAY : 30 * DAY), "foe", { most: 1, scales: true, save: WIS, conds: ["charmed"], hit: { dice: "5d10", type: "psychic" }, note: "5d10 psychic damage, at most once a day, when it acts against the command. Remove Curse, Greater Restoration or Wish ends it." }),
   spell("Gentle Repose", 2, 10 * DAY, "none", { note: "A corpse doesn't decay and can't become undead. Its time to be raised doesn't run." }),

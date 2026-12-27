@@ -389,8 +389,10 @@ async function followUp(store: CharacterStore, card: RollCard, after: RollAfterm
   const ended = await endAfter(endingsOf(after, card), [...after.used.map((u) => u.id), ...stoppedBy(after, store)], on, from);
   if (ended.length) void notify(`${ended.join(", ")} ended.`, "INFO");
   const follow = settings.placeEffects ? followOf(after, card, store) : undefined;
+  // (Until somebody says who it's on, it's on the character: DiceCloud has put it there)
+  if (!follow || follow.how === "ask") store.keepTime();
   if (!follow) return;
-  if (follow.how === "ask") void notify(`Who is ${follow.title} on? Open the sheet and use "+ Effect".`, "INFO");
+  if (follow.how === "ask") void notify(`Who is ${follow.title} on? Open the sheet and use "Add effect".`, "INFO");
   else void notify((await putSelf(follow, { combatant: on.combatant, token: on.tokens[0], character: store.id, name: store.sheet?.name }, from)).text, "INFO");
 }
 

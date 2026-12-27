@@ -4,12 +4,13 @@
  * or feature itself puts on somebody. (AfterRoll.tsx shows what's left to
  * decide.)
  */
+import { ancestors } from "../../dicecloud/normalize";
 import type { RollCard, RollEntry } from "../../engine/rollCard";
 import type { Offer } from "../../engine/situation";
 import { did, tellSheet } from "../../dm/fightStore";
 import { ask, THE_GM, type Whose } from "../../obr/ask";
 import type { RollAftermath } from "../../obr/makeRoll";
-import { type AttackKind, type EffectDef, type Ending, type Hit, diceAt, endsWith, findDef, growsWithSlot, hitOf, isInstant, onlyOffers, paramsOf, sameEffect, titleOf } from "../../rules";
+import { type AttackKind, type EffectDef, type Ending, type Hit, diceAt, endsWith, entryFor, growsWithSlot, hitOf, isInstant, onlyOffers, paramsOf, sameEffect, titleOf } from "../../rules";
 import { type ExtraPart, doubled } from "../../sheet/rollJobs";
 import { askOf, readShots } from "../../sheet/shots";
 import type { CharacterStore } from "../../sheet/store";
@@ -19,11 +20,6 @@ import { getSceneSnapshot } from "../sceneStore";
 import { type Caster, casterOfSheet, dcFor, numFor, pickFor } from "./caster";
 import type { EffectStart } from "./EffectWindow";
 import { type From, type Placed, placeEffect } from "./place";
-
-/** The entry an action or a spell of the sheet stands for: "Channel Divinity: Sacred Weapon" is Sacred Weapon. */
-export function entryFor(name: string) {
-  return findDef(name) ?? findDef(name.replace(/^(channel divinity|maneuvers?|battle master|cunning action|ki|action|bonus action|reaction)\s*[:\-–]\s*/i, ""));
-}
 
 const totals = (card: Pick<RollCard, "entries">, kinds: readonly RollEntry["kind"][]) => card.entries.flatMap((e) => (kinds.includes(e.kind) && typeof e.total === "number" ? [e.total] : []));
 
@@ -76,11 +72,14 @@ export interface Follow {
   start: EffectStart;
 }
 
-export function followOf(after: Pick<RollAftermath, "did" | "applied">, card: Pick<RollCard, "entries">, store: CharacterStore): Follow | undefined {
+export function followOf(after: Pick<RollAftermath, "did">, card: Pick<RollCard, "entries">, store: CharacterStore): Follow | undefined {
   const { did: done } = after;
   const found = done && entryFor(done.name);
   // (What only deals or heals leaves nothing on anyone: see strike.ts)
   if (!done || !found || isInstant(found.def)) return undefined;
+  // A button that came with a buff (Moonbeam's damage, each turn) is part of an effect that's there already, or was: some are gone once they're used
+  const used = store.prop(done.propId);
+  if (!used || ancestors(store.char!, used).some((p) => p.type === "buff")) return undefined;
   const { def } = found;
   // A spell is a spell; an action may use one too (a wand), or be a feature
   if (done.kind === "spell" && def.kind !== "spell") return undefined;
@@ -106,8 +105,6 @@ export function followOf(after: Pick<RollAftermath, "did" | "applied">, card: Pi
   const title = titleOf(def.name, pick);
   if (def.on === "none") return { def, title, how: def.picks && !pick ? "ask" : "place", start };
   if (def.on !== "self") return { def, title, how: "ask", start };
-  // DiceCloud put its own on the character, with its numbers
-  if (after.applied.some((n) => sameEffect(n, def.name))) return undefined;
   // The action rolled what the effect would only offer
   if (done.kind === "action" && onlyOffers(def, start) && totals(card, ["damage", "roll"]).length) return undefined;
   return { def, title, how: def.picks && !pick ? "ask" : "self", start };

@@ -88,8 +88,12 @@ export interface NowOn {
 
 /** How long DiceCloud may take to answer before it's asked again (by another page: this one may be closed). */
 const ANSWER_MS = 60_000;
+/** How long a buff that was asked for counts as on while DiceCloud sends it. */
+export const COMING_MS = 15_000;
 /** After it has brought a buff back or taken one off, what it says may be a little behind. */
 const BEHIND_MS = 10_000;
+/** The window that asks who a spell is on isn't there any more after this long. */
+export const UNANSWERED_MS = 600_000;
 /** How long an ended copy is remembered, for an Undo. */
 const UNDO_MS = 3600_000;
 
@@ -188,11 +192,12 @@ export function judge(copies: readonly Copy[], now: NowOn, helps: (c: Copy) => b
     if (seen) {
       if (c.past || c.gone) return c;
       const token = seen === SHEET ? undefined : now.fight?.token;
-      return c.seen === seen && c.token === token && !c.off && !!c.others === onOthers ? c : { ...c, seen, token, off: undefined, others: onOthers || undefined };
+      if (c.seen === seen && c.token === token && !c.off && !!c.others === onOthers) return c;
+      return { ...c, seen, token, others: onOthers || undefined, ...(c.off ? { off: undefined, asked: undefined, why: undefined } : {}) };
     }
     // Not seen on anybody so far: the window may still be asking who it's on
     if (c.off || !(c.seen || c.gone || (onOthers && !forCaster))) return c;
-    return { ...c, off: at, gone: undefined };
+    return ended(c, at);
   });
 }
 
@@ -206,25 +211,55 @@ export function todo(c: Copy): "on" | "off" | "back" | undefined {
 /** ...and it's time to ask for that: not while it's answering, and after a failure only when the player says so. */
 export const isDue = (c: Copy, now: number): boolean => !!todo(c) && !c.why && (!c.asked || now - c.asked > ANSWER_MS);
 
+/** Nobody has said who it's on yet. */
+export const isWaiting = (c: Copy): boolean => !c.seen && !c.off && !c.others && !c.hand && !c.gone;
+
 /** When to look at the copies again though nothing changes, in milliseconds: another page may have been closed over its work, or a copy hasn't come. */
 export function nextLook(copies: readonly Copy[], now: number, live: boolean): number | undefined {
   const waits = copies.flatMap((c) => {
     if (isDue(c, now)) return [1500];
     if (todo(c) && c.asked) return [c.asked + ANSWER_MS - now + 100];
-    return !live && isMissing(c, now) ? [6000] : [];
+    if (!live && isMissing(c, now)) return [6000];
+    const open = c.at + UNANSWERED_MS - now;
+    return isWaiting(c) && open > 0 ? [open + 100] : [];
   });
   return waits.length ? Math.max(100, Math.min(...waits)) : undefined;
 }
 
 /** DiceCloud was asked for it a moment ago, and hasn't sent it. */
-export const isMissing = (c: Copy, now: number): boolean => !c.id && !c.why && now - c.at < ANSWER_MS;
+export const isMissing = (c: Copy, now: number): boolean => !c.id && !c.why && now - (c.asked || c.at) < ANSWER_MS;
+
+/** ...so recently that it counts as on already: a second click mustn't add another. */
+export const isComing = (c: Copy, now: number): boolean => !c.off && isMissing(c, now) && now - (c.asked || c.at) < COMING_MS;
+
+/** The GM's browser has to end its effect, which is in the fight: it isn't asked again while it may still answer. */
+export const isToEnd = (c: Copy, fight: string | undefined, now: number): boolean => !!c.gone && !!fight && c.seen === fight && !(c.asked && now - c.asked < ANSWER_MS);
+
+/** Two copies of notes are about the same buff. */
+export const sameNote = (a: Pick<Copy, "of" | "at">, b: Pick<Copy, "of" | "at">): boolean => a.of === b.of && a.at === b.at;
 
 /** DiceCloud has done what it was asked for. */
 export function done(c: Copy, what: ReturnType<typeof todo>, now: number): Copy {
+  // (A buff it has put on is still to come: see isComing)
+  if (what === "on") return { ...c, why: undefined };
   const next = { ...c, asked: undefined, why: undefined };
-  if (what === "off") return { ...next, out: now };
-  return what === "back" ? { ...next, out: undefined, since: now + BEHIND_MS } : next;
+  return what === "off" ? { ...next, out: now } : { ...next, out: undefined, since: now + BEHIND_MS };
 }
+
+/** It couldn't be done. That only matters while there's still something to do. */
+export function failed(c: Copy, why: string): Copy {
+  const next = { ...c, asked: undefined, why };
+  return todo(next) ? next : { ...next, why: undefined };
+}
+
+/** What isn't in DiceCloud yet because it couldn't be saved. */
+export const isUnsaved = (c: Copy): boolean => !!c.why && !!todo(c);
+
+/** To be asked for once more. */
+export const askAgain = (c: Copy): Copy => (c.why ? { ...c, why: undefined, asked: c.id || c.off ? undefined : 0 } : c);
+
+/** It's over, for whatever reason. */
+export const ended = (c: Copy, at: number): Copy => ({ ...c, off: c.off ?? at, gone: undefined, asked: undefined, why: undefined });
 
 /** The notes that are still needed. `asOf`: how new DiceCloud's data is. */
 export function stillNeeded(copies: readonly Copy[], now: number, asOf: number): Copy[] {
@@ -262,22 +297,23 @@ function spellOf(char: CharacterData, buff: DCProp): DCProp | undefined {
  * as the library says, or its own words in DiceCloud. `place`: it does
  * nothing to the caster (a spell on an enemy). Undefined: nobody knows.
  */
-export function lastsFor(char: CharacterData, c: Copy): { rounds: number; place?: boolean } | undefined {
+export function lastsFor(char: CharacterData, c: Copy): { name: string; pick?: string; level?: number; rounds: number; place?: boolean } | undefined {
   const buff = buffOf(char, c);
   const found = [c.from, c.name].map(findDef).find((f) => f && !isInstant(f.def));
   if (found) {
     const { def } = found;
-    const rounds = roundsOf(def, paramsOf(def, { pick: found.pick ?? def.picks?.[0], level: c.level }));
-    return rounds ? { rounds, place: def.on === "foe" || def.on === "none" || undefined } : undefined;
+    const pick = found.pick ?? def.picks?.[0];
+    const rounds = roundsOf(def, paramsOf(def, { pick, level: c.level }));
+    return rounds ? { name: def.name, pick, level: c.level, rounds, place: def.on === "foe" || def.on === "none" || undefined } : undefined;
   }
   // (Its library says that it ends by itself)
   if (!buff || buff.hideRemoveButton) return undefined;
   const rounds = roundsIn(buff.duration) || roundsIn(spellOf(char, buff)?.duration);
-  if (rounds) return { rounds };
+  if (rounds) return { name: c.name, rounds };
   // Only there for what's done right after casting: each of its buttons takes it off (Toll the Dead's damage)
   const buttons = buttonsIn(char, buff);
   const spent = buttons.length > 0 && buttons.every((a) => descendants(char, a._id).some((p) => p.type === "buffRemover" && p.targetParentBuff));
-  return spent ? { rounds: 1 } : undefined;
+  return spent ? { name: c.name, rounds: 1 } : undefined;
 }
 
 /**

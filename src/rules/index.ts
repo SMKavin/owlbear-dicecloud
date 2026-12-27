@@ -93,6 +93,11 @@ export function sameEffect(a: string, b: string): boolean {
   return !!x && x === findDef(b)?.def;
 }
 
+/** The entry an action or a spell of a sheet stands for: "Channel Divinity: Sacred Weapon" is Sacred Weapon. */
+export function entryFor(name: string): Found | undefined {
+  return findDef(name) ?? findDef(name.replace(/^(channel divinity|maneuvers?|battle master|cunning action|ki|action|bonus action|reaction)\s*[:\-–]\s*/i, ""));
+}
+
 /** What it's called with its choice made: "Bull's Strength", "Hex (Strength)", "Exhaustion 3". */
 export function titleOf(name: string, pick?: string): string {
   const found = findDef(name);

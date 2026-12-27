@@ -8,6 +8,7 @@
  */
 import type { CharacterData, DCProp } from "../dicecloud/types";
 import type { PropView } from "../engine/scope";
+import type { Copy } from "./copies";
 import type { OwnEffect } from "./ownEffects";
 
 export interface Override {
@@ -55,6 +56,10 @@ export interface LocalState {
   taken?: { fight: string; effects: Record<string, number> };
   /** The last turns that were counted, so two tabs don't count one twice. */
   turnsTaken?: string[];
+  /** DiceCloud's copies of what was used here: they end with its effects (see copies.ts). */
+  copies?: Copy[];
+  /** The buffs that were on it before that was so, to ask about those that are left over. */
+  old?: string[];
   /** When hit points last went down without the character being hurt. */
   quiet?: number;
   /** Notes from the GM's browser that are done with (see obr/inbox.ts). */

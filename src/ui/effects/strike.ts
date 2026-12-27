@@ -7,11 +7,11 @@ import type { ActionUse } from "../../dm/actionEffects";
 import type { RollCard } from "../../engine/rollCard";
 import type { Cast, CastAsk, Dealt, Shot, Whose } from "../../obr/ask";
 import type { RollAftermath } from "../../obr/makeRoll";
-import { type AttackKind, findDef, hitOf, isInstant, paramsOf } from "../../rules";
+import { type AttackKind, entryFor, findDef, hitOf, isInstant, paramsOf } from "../../rules";
 import type { CharacterStore } from "../../sheet/store";
 import { askOf, perRay, readShots } from "../../sheet/shots";
 import { readJSON, writeJSON } from "../../storage";
-import { entryFor, followOf } from "./after";
+import { followOf } from "./after";
 import { casterOfSheet, dcFor } from "./caster";
 import type { Creature } from "./creatures";
 
@@ -46,7 +46,7 @@ function isMagic(store: CharacterStore, propId: string | undefined): boolean {
 }
 
 /** What a roll from a sheet deals to somebody who hasn't been named yet. Undefined: nothing, or its effect's window asks for them already. */
-export function strikeOf(after: Pick<RollAftermath, "did" | "applied">, card: Pick<RollCard, "id" | "title" | "entries">, store: CharacterStore, withEffect: boolean): Strike | undefined {
+export function strikeOf(after: Pick<RollAftermath, "did">, card: Pick<RollCard, "id" | "title" | "entries">, store: CharacterStore, withEffect: boolean): Strike | undefined {
   const read = readShots(card);
   if (!read.shots.length) return undefined;
   const { did } = after;

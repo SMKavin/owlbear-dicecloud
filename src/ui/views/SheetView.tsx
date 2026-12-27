@@ -306,9 +306,9 @@ export function SheetView({
         </div>
       </header>
 
-      {status.syncError ? (
+      {store.notSaved ? (
         <div className="banner error">
-          {status.syncError}
+          {store.notSaved}
           <span className="banner-actions">
             {store.canWrite && store.unsavedChanges ? (
               <button type="button" className="link-btn" onClick={() => store.saveLocalChanges()}>

@@ -36,6 +36,15 @@ export interface Placed {
 
 const isSheets = (store: CharacterStore | undefined, w: Whose | undefined) => !!store?.editable && !!w?.character && w.character === store.id;
 
+/**
+ * Something of the open sheet's own character goes on somebody: on others
+ * only, it leaves nothing on the character. (What a blow deals doesn't stay
+ * on anyone: that says nothing about the character.)
+ */
+export function sayWho(cast: Pick<Cast, "name" | "pick" | "source" | "strike" | "targets">, store: CharacterStore | undefined) {
+  if (!cast.strike && isSheets(store, cast.source)) store!.putOnSomebody(cast, cast.targets.some((t) => isSheets(store, t)));
+}
+
 /** Whether somebody else concentrates on this right now, as far as this browser can tell. */
 async function theyHold(who: Whose, name: string): Promise<boolean> {
   const on = who.character ? concentrationSeen(who.character, getSceneSnapshot().items, await getEveryone())?.on : undefined;
@@ -74,6 +83,7 @@ async function onSheet(cast: Cast, store: CharacterStore): Promise<Placed> {
 export async function placeEffect(cast: Cast, from: From): Promise<Placed> {
   const { store, role } = from;
   if (!cast.targets.length) return { text: "Choose who it's on.", failed: true };
+  sayWho(cast, store);
   // (Just cast, and with a save against it: that's asked of them like of anyone)
   const parts = partsOf(cast);
   if (store && cast.targets.every((t) => isSheets(store, t)) && !(cast.fresh && decidesAnything(parts))) return onSheet(cast, store);

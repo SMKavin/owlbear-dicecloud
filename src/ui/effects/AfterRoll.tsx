@@ -45,6 +45,10 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
   const [pick, setPick] = useState<string>();
   /** The spell's effect is on somebody by now. */
   const [placed, setPlaced] = useState(false);
+  /** ...or the window that asks for it was answered, at least: as it closes, the state is still the old one. */
+  const answered = useRef(false);
+  /** When the last roll was made. */
+  const rolledAt = useRef(0);
   const seen = useRef<string>();
   const now = useRef({ on, creatures });
   now.current = { on, creatures };
@@ -92,7 +96,9 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
     const ended = await endAfter(what, [...after.used.map((u) => u.id), ...stoppedBy(after, store)], here, from);
     const over = ended.length ? `${names(ended)} ended.` : "";
     const f = app.settings.placeEffects ? followOf(after, card, store) : undefined;
+    // (Whatever nobody says any more of who it's on: DiceCloud's copy is on the character, for as long as it lasts)
     if (!f) {
+      store.keepTime();
       if (over) app.showToast(over);
       return;
     }
@@ -105,11 +111,13 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
     }
     // Nobody else is here: a spell for friends can only be on the caster, one for enemies on nobody
     if (f.how === "ask" && f.def.on === "foe") {
+      store.keepTime();
       if (over) app.showToast(over);
       return;
     }
     if (f.how === "ask" && f.def.picks && !f.start.pick) return ask(f);
     const put = await putSelf(f, whose, from);
+    if (put.failed) store.keepTime();
     setPlaced(!put.failed);
     const text = f.how === "place" && !put.failed ? `${f.title} is there.` : put.text;
     app.showToast([over, text].filter(Boolean).join(" "), put.failed ? "error" : "info", put.undo ? { label: "Undo", run: put.undo, done: `${f.title} taken back.` } : undefined);
@@ -122,6 +130,10 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
     setRolledDice(false);
     setPick(undefined);
     setPlaced(false);
+    // Nobody will be asked about the one before any more
+    if (!answered.current && rolledAt.current) store.keepTime(rolledAt.current);
+    answered.current = false;
+    rolledAt.current = aftermath.card.time;
     setAsking(undefined);
     settle(aftermath).catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
     // Once for each roll, with what's on the sheet by then
@@ -219,11 +231,15 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
       title={asking.start.name === follow?.def.name || !asking.start.name ? undefined : `${titleOf(asking.start.name, asking.start.pick)}: on whom?`}
       onPlaced={(with_) => {
         if (asking.start.name !== follow?.def.name) return;
+        answered.current = true;
         setPlaced(true);
         setPick(with_);
         if (asking.start.dice) setRolledDice(true);
       }}
-      onClose={() => setAsking(undefined)}
+      onClose={() => {
+        setAsking(undefined);
+        if (!answered.current && asking.start.name === follow?.def.name) store.keepTime();
+      }}
     />
   ) : undefined;
   return { extras, dialog };

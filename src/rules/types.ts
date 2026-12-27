@@ -187,10 +187,10 @@ export interface Hit {
 
 /**
  * What can end an effect before its time: it attacks, it casts a spell (or
- * only one that harms), it's hurt, its temporary hit points are gone, or it
- * takes a long rest.
+ * only one that harms), it's hurt, its temporary hit points are gone, it
+ * drops to 0 hit points, or it takes a long rest.
  */
-export type Ending = "attack" | "cast" | "harm" | "hurt" | "temp" | "rest";
+export type Ending = "attack" | "cast" | "harm" | "hurt" | "temp" | "down" | "rest";
 
 export type EffectKind = "condition" | "situation" | "spell" | "feature" | "item";
 
