@@ -3,7 +3,8 @@
  * shouldn't count any more, but DiceCloud takes a moment to hear of it and to
  * work its numbers out again, and can't at all while it doesn't answer. With
  * each number it says which effects are in it, so what a buff added can be
- * left out here.
+ * left out here. (It takes the buff off first and counts after that: a number
+ * may still have effects in it that aren't there any more.)
  *
  * (Only the numbers the buff changes itself. What follows from them, such as
  * a skill from an ability score, comes with DiceCloud's next answer.)
@@ -16,6 +17,7 @@ interface OnIt {
   _id?: string;
   operation?: string;
   amount?: { value?: unknown };
+  text?: string;
 }
 
 /** The effects DiceCloud has counted in an attribute, a skill or a calculation. */
@@ -45,7 +47,7 @@ export function totalOf(prop: DCProp, list: readonly OnIt[]): number {
   return prop.decimal ? total : Math.floor(total);
 }
 
-/** The character without these buffs and what's in them. */
+/** The character without these buffs and what's in them. The same one, if nothing is different. */
 export function without(char: CharacterData, buffs: readonly string[]): CharacterData {
   const gone = new Set<string>();
   for (const id of buffs) {
@@ -53,12 +55,9 @@ export function without(char: CharacterData, buffs: readonly string[]): Characte
     gone.add(id);
     for (const p of descendants(char, id)) gone.add(p._id);
   }
-  if (!gone.size) return char;
-  const kept = <T extends OnIt>(list: T[]) => list.filter((e) => !gone.has(e._id ?? ""));
+  const kept = <T extends OnIt>(list: T[]) => list.filter((e) => !e._id || (char.byId.has(e._id) && !gone.has(e._id)));
   /** The list itself, in whichever way DiceCloud keeps it. */
   const lists = (x: any) => ({ ...(Array.isArray(x.effects) ? { effects: kept(x.effects) } : {}), ...(Array.isArray(x.effectIds) ? { effectIds: x.effectIds.filter((id: string) => !gone.has(id)) } : {}) });
-  const words = new Set([...gone].map((id) => char.byId.get(id)!.text));
-
   /** A number DiceCloud has worked out in a way that can't be followed here stays as it is. */
   const recount = (prop: DCProp): DCProp => {
     let out = prop;
@@ -75,7 +74,10 @@ export function without(char: CharacterData, buffs: readonly string[]): Characte
       if (some(all, "advantage", "disadvantage") && lean(all) === (Number(prop.advantage) || 0)) out.advantage = lean(left);
       if (some(all, "fail") && !some(left, "fail")) out.fail = 0;
       if (some(all, "passiveAdd") && sum(all, "passiveAdd") === prop.passiveBonus) out.passiveBonus = sum(left, "passiveAdd");
-      if (Array.isArray(prop.conditionalBenefits)) out.conditionalBenefits = prop.conditionalBenefits.filter((text) => !words.has(text));
+      if (Array.isArray(prop.conditionalBenefits)) {
+        const words = all.filter((e) => !left.includes(e)).map((e) => e.text ?? char.byId.get(e._id!)?.text);
+        out.conditionalBenefits = prop.conditionalBenefits.filter((text) => !words.includes(text));
+      }
     }
     // An attack bonus, damage: what's calculated has a list of its own
     for (const [key, calc] of Object.entries(prop)) {
@@ -89,5 +91,7 @@ export function without(char: CharacterData, buffs: readonly string[]): Characte
     }
     return out;
   };
-  return { ...char, ...treeOf(char.props.filter((p) => !gone.has(p._id)).map(recount)) };
+  const left = char.props.filter((p) => !gone.has(p._id));
+  const now = left.map(recount);
+  return !gone.size && now.every((p, i) => p === left[i]) ? char : { ...char, ...treeOf(now) };
 }

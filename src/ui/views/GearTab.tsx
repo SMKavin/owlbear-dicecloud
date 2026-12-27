@@ -3,6 +3,7 @@ import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
 import { tidyNumber } from "../../engine/format";
 import { Collapsible, Counter, Empty, Section } from "../components";
+import { Cards, Controls } from "../Controls";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 import { AddButton, RemoveButton } from "../AddDialog";
@@ -32,6 +33,7 @@ function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCPr
               )
             ) : null}
             {item.weight ? <span className="muted small"> {tidyNumber(item.weight * Math.max(quantity, 1))} lb</span> : null}
+            <Controls store={store} of={item} />
           </span>
           <span className="item-controls">
             {item.type === "item" ? (
@@ -55,6 +57,7 @@ function ItemRow({ store, item, depth = 0 }: { store: CharacterStore; item: DCPr
     >
       {description ? <Markdown text={description} /> : null}
       {item.value ? <p className="muted small">Value: {tidyNumber(item.value)} gp each</p> : null}
+      <Cards of={item} />
       <div className="row-tools">
         {description ? <ShareButton store={store} prop={item} /> : <span />}
         <RemoveButton store={store} prop={item} noun={item.type === "container" ? "and everything in it" : undefined} />
@@ -120,6 +123,8 @@ export function GearTab({ store }: { store: CharacterStore }) {
             </span>
           }
         >
+          <Controls store={store} of={container} />
+          <Cards of={container} />
           {items.length ? items.filter((i) => !coinIds.has(i._id)).map((i) => <ItemRow key={i._id} store={store} item={i} />) : <Empty>Empty</Empty>}
         </Section>
       ))}

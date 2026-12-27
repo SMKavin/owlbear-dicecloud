@@ -26,6 +26,20 @@ export function renderMarkdown(text: string): string {
   });
 }
 
+const plain = new Map<string, string>();
+/** The text without DiceCloud's formatting signs, for a line that has room for no more: "equals **15**" → "equals 15". */
+export function plainText(text: string | undefined): string {
+  if (!text) return "";
+  let out = plain.get(text);
+  if (out === undefined) {
+    const page = document.createElement("template");
+    page.innerHTML = renderMarkdown(text).replace(/<br\s*\/?>|<\/(?:p|li|h\d|td|th|tr|blockquote)>/g, "$& ");
+    out = (page.content.textContent ?? "").replace(/\s+/g, " ").trim();
+    plain.set(text, out);
+  }
+  return out;
+}
+
 export function Markdown({ text, className, inline }: { text?: string; className?: string; inline?: boolean }) {
   const html = useMemo(() => (text ? renderMarkdown(text) : ""), [text]);
   if (!text) return null;

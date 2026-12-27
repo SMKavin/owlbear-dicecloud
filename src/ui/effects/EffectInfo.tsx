@@ -15,6 +15,7 @@ import type { CharacterStore } from "../../sheet/store";
 import { type ClickKeys, useApp } from "../context";
 import { Dialog } from "../components";
 import { Icon } from "../Icon";
+import { Markdown } from "../Markdown";
 import { diceFor } from "./after";
 import { casterOfSheet, dcFor } from "./caster";
 import { type Holder, changeShown, endShown, savedAgainst } from "./change";
@@ -43,6 +44,7 @@ export function EffectInfo({
   store,
   fight,
   view,
+  said,
   children,
   onClose,
 }: {
@@ -53,6 +55,8 @@ export function EffectInfo({
   /** The fight: who else it's on (the GM can change that). */
   fight?: CombatState;
   view?: FightView;
+  /** What DiceCloud says of it, for one that the library here doesn't know. */
+  said?: string;
   /** More about it on this page (whether the sheet counts it). */
   children?: ReactNode;
   onClose: () => void;
@@ -169,7 +173,9 @@ export function EffectInfo({
             <li key={l}>{l}</li>
           ))}
         </ul>
-      ) : chip.note ? null : (
+      ) : chip.note ? null : said ? (
+        <Markdown text={said} />
+      ) : (
         <p className="muted">Nobody said what it does.</p>
       )}
       {conds.length ? <p className="small">Gives: {conds.map((c) => conditionLabel(c)).join(", ")}.</p> : null}

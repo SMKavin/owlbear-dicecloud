@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useContext } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
@@ -9,8 +9,7 @@ import { defensesOn, scoreWith, sensesOn, thingsOn } from "../../engine/situatio
 import type { Ability } from "../../rules";
 import { useApp } from "../context";
 import { OnCharacterContext, RollHints } from "../OnCharacter";
-import { Counter, Dialog, Empty, Pips, ProficiencyDot, RollChip, Section } from "../components";
-import { Icon } from "../Icon";
+import { Counter, Empty, Pips, ProficiencyDot, RollChip, Section } from "../components";
 
 const ABBR: Record<string, string> = {
   strength: "STR",
@@ -54,7 +53,6 @@ export function AttributeTracker({ store, prop, label }: { store: CharacterStore
 export function MainTab({ store }: { store: CharacterStore }) {
   const app = useApp();
   const sheet = store.sheet!;
-  const [rest, setRest] = useState<"shortRest" | "longRest">();
   const swap = !!store.char?.creature.settings?.swapStatAndModifier;
   const on = useContext(OnCharacterContext);
 
@@ -186,59 +184,6 @@ export function MainTab({ store }: { store: CharacterStore }) {
       <Defenses store={store} />
 
       <ProficiencyLists store={store} />
-
-      {store.editable ? (
-        <Section title="Rest">
-          <div className="row gap wrap">
-            {!store.char?.creature.settings?.hideRestButtons ? (
-              <>
-                <button type="button" onClick={() => setRest("shortRest")}>
-                  <Icon name="coffee" size={16} /> Short rest
-                </button>
-                <button type="button" onClick={() => setRest("longRest")}>
-                  <Icon name="moon" size={16} /> Long rest
-                </button>
-              </>
-            ) : null}
-            {sheet.events.map((ev) => (
-              <button
-                type="button"
-                key={ev._id}
-                onClick={(e) => void app.roll(store, { kind: "action", propId: ev._id }, e)}
-              >
-                <Icon name="bolt" size={16} /> {propTitle(ev)}
-              </button>
-            ))}
-          </div>
-        </Section>
-      ) : null}
-
-      {rest ? (
-        <Dialog
-          title={rest === "longRest" ? "Long rest" : "Short rest"}
-          onClose={() => setRest(undefined)}
-          actions={
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                const kind = rest;
-                setRest(undefined);
-                void app.roll(store, { kind: "rest", rest: kind });
-              }}
-            >
-              Take the rest
-            </button>
-          }
-        >
-          <p>
-            {rest === "longRest"
-              ? "Restores everything DiceCloud resets on a long rest (usually hit points, spell slots and most abilities) and half of your hit dice."
-              : "Restores everything DiceCloud resets on a short rest."}
-          </p>
-          {store.canWrite ? <p className="hint">This is saved to DiceCloud too.</p> : null}
-        </Dialog>
-      ) : null}
     </div>
   );
 }

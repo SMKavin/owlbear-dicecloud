@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
 import type { CharacterStore } from "../../sheet/store";
-import type { DCProp } from "../../dicecloud/types";
 import { propTitle } from "../../dicecloud/normalize";
-import { activeCopies } from "../../dicecloud/effects";
-import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../../engine/effects";
-import { characterUrl } from "../../dicecloud/api";
 import { passiveScore } from "../../sheet/model";
 import { deathSaves, setDeathSaves } from "../../sheet/rollJobs";
 import { signed } from "../../engine/format";
@@ -32,10 +28,12 @@ import { Dialog, DockedCard, IconButton, Pips, Spinner } from "../components";
 import { TurnBanner } from "../TurnOrder";
 import { ArtDialog, CharacterPicture, useArt } from "../CharacterArt";
 import { type SheetRef, openBigSheet } from "../panels";
-import { DiceCloudBox } from "../DiceCloudBox";
+import { EventButton, PlacesContext } from "../Controls";
+import { DiceCloudDialog, FromDiceCloud, useHidden } from "../FromDiceCloud";
+import { RestButton, RestDialog } from "../Rest";
+import { placesOf } from "../../sheet/places";
 import { AdjustedStat, EffectsBox, OnCharacterContext } from "../OnCharacter";
 import { Icon } from "../Icon";
-import { Markdown } from "../Markdown";
 import { RollCardView } from "../RollCardView";
 import { MainTab } from "./MainTab";
 import { ActionsTab } from "./ActionsTab";
@@ -108,7 +106,9 @@ export function SheetView({
   const [tab, setTab] = useState<Tab>("main");
   const [hpOpen, setHpOpen] = useState(false);
   const [formulaOpen, setFormulaOpen] = useState(false);
-  const [buff, setBuff] = useState<DCProp>();
+  const [resting, setResting] = useState(false);
+  const [cloudOpen, setCloudOpen] = useState(false);
+  const hide = useHidden(store.id);
   const [artOpen, setArtOpen] = useState(false);
   const [art] = useArt(store.editable ? store.id : undefined);
   const on = useSituation(store);
@@ -186,6 +186,7 @@ export function SheetView({
     );
   }
 
+  const places = placesOf(store.char!, sheet);
   const hp = sheet.hp;
   const temp = sheet.tempHp;
   const viewer = !store.editable;
@@ -257,7 +258,7 @@ export function SheetView({
     ) : (
       <Icon name={status.live === "live" ? "cloud" : "cloudOff"} size={16} />
     );
-  const liveTitle =
+  const liveText =
     status.pendingWrites > 0
       ? "Saving to DiceCloud…"
       : status.live === "live"
@@ -266,10 +267,16 @@ export function SheetView({
           : "Live: updates from DiceCloud appear automatically"
         : status.refreshError
           ? `Couldn't refresh: ${status.refreshError}`
-          : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}. Click to refresh.`;
+          : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}`;
+  const openCloud = () => {
+    setCloudOpen(true);
+    if (status.live !== "live") void store.refresh();
+  };
+  const rest = <RestButton store={store} moments={places.moments} onOpen={() => setResting(true)} />;
 
   return (
     <OnCharacterContext.Provider value={situation}>
+    <PlacesContext.Provider value={places}>
     <div className={`sheet sheet-${mode}`}>
       <header className="sheet-head">
         <CharacterPicture store={store} src={art.portrait?.url ?? portrait ?? sheet.picture} onEdit={store.editable ? () => setArtOpen(true) : undefined} />
@@ -290,7 +297,7 @@ export function SheetView({
           </button>
           <IconButton icon={VIS_ICON[app.visibility]} label={VIS_LABEL[app.visibility]} onClick={() => app.setVisibility(VIS_NEXT[app.visibility])} active={app.visibility !== "public"} />
           <IconButton icon="d20" label="Roll a formula" onClick={() => setFormulaOpen(true)} />
-          <button type="button" className={`icon-btn live-${status.live}`} title={liveTitle} onClick={() => void store.refresh()}>
+          <button type="button" className={`icon-btn live-${status.live}`} title={`${liveText}. Click for more`} aria-label="DiceCloud" onClick={openCloud}>
             {liveIcon}
           </button>
           {mode === "popover" && inOwlbear ? (
@@ -356,20 +363,25 @@ export function SheetView({
 
       <div className="vitals">
         {hp ? (
-          <button type="button" className={`hp-block ${dying ? "dying" : ""}`} onClick={() => !viewer && setHpOpen(true)} disabled={viewer} title={hpChanged ? `Change hit points. Maximum ${points!.max} now: ${points!.ownMax} on the sheet. ${points!.because.join(", ")}` : "Change hit points"}>
-            <span className="hp-label">
-              <Icon name="heart" size={14} /> HP
-            </span>
-            <span className="hp-numbers">
-              <b>{hpValue}</b>
-              <span className={hpChanged ? (points!.max > points!.ownMax ? "hp-max raised" : "hp-max lowered") : "muted"}>/{hpMax}</span>
-              {tempValue ? <span className="temp-hp">+{tempValue}</span> : null}
-            </span>
-            <span className="hp-bar">
-              <span style={{ width: `${hpPct}%` }} className={hpPct <= 25 ? "low" : hpPct <= 50 ? "mid" : ""} />
-            </span>
-          </button>
-        ) : null}
+          <div className="hp-corner">
+            <button type="button" className={`hp-block ${dying ? "dying" : ""}`} onClick={() => !viewer && setHpOpen(true)} disabled={viewer} title={hpChanged ? `Change hit points. Maximum ${points!.max} now: ${points!.ownMax} on the sheet. ${points!.because.join(", ")}` : "Change hit points"}>
+              <span className="hp-label">
+                <Icon name="heart" size={14} /> HP
+              </span>
+              <span className="hp-numbers">
+                <b>{hpValue}</b>
+                <span className={hpChanged ? (points!.max > points!.ownMax ? "hp-max raised" : "hp-max lowered") : "muted"}>/{hpMax}</span>
+                {tempValue ? <span className="temp-hp">+{tempValue}</span> : null}
+              </span>
+              <span className="hp-bar">
+                <span style={{ width: `${hpPct}%` }} className={hpPct <= 25 ? "low" : hpPct <= 50 ? "mid" : ""} />
+              </span>
+            </button>
+            {rest}
+          </div>
+        ) : (
+          rest
+        )}
         <div className="stat-grid">
           {sheet.ac !== undefined ? <AdjustedStat label="AC" base={sheet.ac} now={acWith(on.counted, sheet.ac, acParts(store.char, sheet))} /> : null}
           {sheet.initiative ? (
@@ -412,12 +424,12 @@ export function SheetView({
               Death save
             </button>
           )}
+          {viewer ? null : places.dying.map((e) => <EventButton key={e._id} store={store} event={e} />)}
         </div>
       ) : null}
 
       <TurnBanner onOpen={onTurnOrder} characterId={store.id} onRoll={sheet.initiative ? (e) => void doInitiative(e) : undefined} />
       <EffectsBox store={store} on={on} />
-      <DiceCloudBox store={store} onBuff={setBuff} />
 
       <nav className="tabs" role="tablist">
         {tabs.map((t) => (
@@ -446,11 +458,7 @@ export function SheetView({
             }
           />
         ) : null}
-        <p className="footer-link">
-          <a href={characterUrl(store.id, app.settings.dicecloudUrl)} target="_blank" rel="noopener noreferrer">
-            Open in DiceCloud
-          </a>
-        </p>
+        {tab === "main" ? <FromDiceCloud store={store} others={places.others} hide={hide} /> : null}
       </main>
 
       {app.lastCard && tab !== "log" ? (
@@ -486,52 +494,12 @@ export function SheetView({
           }}
         />
       ) : null}
-      {buff ? <EffectDialog store={store} buff={buff} onClose={() => setBuff(undefined)} /> : null}
+      {resting ? <RestDialog store={store} moments={places.moments} onClose={() => setResting(false)} /> : null}
+      {cloudOpen ? <DiceCloudDialog store={store} others={places.others} hide={hide} status={liveText} onClose={() => setCloudOpen(false)} /> : null}
       {artOpen ? <ArtDialog store={store} onClose={() => setArtOpen(false)} /> : null}
     </div>
+    </PlacesContext.Provider>
     </OnCharacterContext.Provider>
-  );
-}
-
-/** An effect's description, with ways to end it or drop extra copies. */
-function EffectDialog({ store, buff, onClose }: { store: CharacterStore; buff: DCProp; onClose: () => void }) {
-  const char = store.char!;
-  const copies = activeCopies(char, buff);
-  // Effects inside features (not applied by an action) have no copies on the character
-  const removable = copies.length ? copies : [buff];
-  const count = removable.length;
-  const stuck = effectBlockedBecause(char, store.view, buff);
-  // An effect an action applied can always be ended (the action brings it
-  // back); others follow the library's choice to hide removing them
-  const endable = store.canWrite && (appliedByAction(char, store.view, buff) || canOfferEnd(buff, count, stuck));
-  const end = (which: DCProp[]) => {
-    store.endEffect(which);
-    onClose();
-  };
-  return (
-    <Dialog
-      title={propTitle(buff)}
-      onClose={onClose}
-      actions={
-        endable ? (
-          <>
-            {count > 1 && !stuck ? (
-              <button type="button" className="ghost" onClick={() => end(removable.slice(1))}>
-                Remove extra copies
-              </button>
-            ) : null}
-            <button type="button" className="danger" onClick={() => end(removable)}>
-              End this effect
-            </button>
-          </>
-        ) : undefined
-      }
-    >
-      {count > 1 ? <p className="blocked-reason">This effect was added {count} times, so it counts {count} times.</p> : null}
-      {stuck ? <p className="blocked-reason">{stuck}. Nothing in it can be used right now.</p> : null}
-      <Markdown text={buff.description?.value || buff.description?.text || "No description."} />
-      {!store.canWrite ? <p className="hint">Effects are removed in DiceCloud, or here once you log in to DiceCloud in the settings.</p> : null}
-    </Dialog>
   );
 }
 

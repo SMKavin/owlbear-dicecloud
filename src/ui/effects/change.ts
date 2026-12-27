@@ -4,6 +4,7 @@
  * its player's sheet, or on the monster).
  */
 import OBR from "@owlbear-rodeo/sdk";
+import type { DCProp } from "../../dicecloud/types";
 import type { FightEffectChip } from "../../dm/combat";
 import { changeEffect, endEffect, endMonsterEffects, freeFrom, giveMonster, putBack, setMonsterEffect, tellSheet, tryToEnd } from "../../dm/fightStore";
 import { readInstance } from "../../dm/instances";
@@ -12,6 +13,8 @@ import { inOwlbear } from "../../obr/env";
 import { readVitals } from "../../obr/ids";
 import type { SheetNote } from "../../obr/inbox";
 import { titleOf } from "../../rules";
+import { isFor } from "../../sheet/copies";
+import type { OnCharacter } from "../../sheet/onCharacter";
 import type { CharacterStore } from "../../sheet/store";
 import type { From } from "./place";
 
@@ -82,6 +85,32 @@ export async function endShown(chip: FightEffectChip, holder: Holder, from: From
   if (all || !holder.combatant) await endEffect(chip.id);
   else await freeFrom(chip.id, holder.combatant, "removed");
   return () => putBack(chip.id);
+}
+
+/**
+ * End buffs that DiceCloud has on the character, with what they belong to
+ * here. If that's in the turn order, it's ended there, and DiceCloud's copy
+ * goes with it. Returns how to bring everything back.
+ */
+export async function endBuffs(buffs: readonly DCProp[], on: Pick<OnCharacter, "effects" | "combatant" | "tokens">, store: CharacterStore, role: From["role"]): Promise<Undo | undefined> {
+  const holder = { combatant: on.combatant, token: on.tokens[0], character: store.id, name: store.sheet?.name };
+  // (Somebody else's Bless isn't what DiceCloud's own is from)
+  const chips = on.effects.filter((e) => !e.sheet && (e.mine || e.source || !e.from));
+  const inFight = new Map<FightEffectChip, DCProp>();
+  for (const c of store.copies) {
+    const buff = !c.off && c.id ? buffs.find((b) => b._id === c.id) : undefined;
+    const chip = buff && chips.find((e) => isFor(c, e.on));
+    if (chip) inFight.set(chip, buff);
+  }
+  const undo: Undo[] = [];
+  for (const chip of inFight.keys()) {
+    const back = await endShown(chip, holder, { role, store }, !!chip.mine || !!chip.source);
+    if (back) undo.push(back);
+  }
+  const rest = buffs.filter((b) => ![...inFight.values()].includes(b));
+  const back = store.endEffect(rest);
+  if (back) undo.push(async () => back());
+  return undo.length ? () => Promise.all(undo.map((u) => u())) : undefined;
 }
 
 /** Change how long it lasts (null: until it's removed), or its choice. */

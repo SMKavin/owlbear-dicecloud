@@ -1,0 +1,48 @@
+/* DiceCloud's switches and buttons on what they belong to (Controls.tsx) */
+.dc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+}
+.dc-switch {
+  gap: 7px;
+  padding: 3px 9px 3px 7px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--text-2);
+}
+.dc-switch.on {
+  color: var(--text);
+}
+.mini-switch {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 11px;
+  border-radius: 999px;
+  background: var(--text-3);
+}
+.mini-switch::after {
+  content: "";
+  position: absolute;
+  top: 1.5px;
+  left: 1.5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--paper);
+  transition: left 0.12s;
+}
+.dc-switch.on .mini-switch {
+  background: var(--primary);
+}
+.dc-switch.on .mini-switch::after {
+  left: 10.5px;
+}
+.dc-card {
+  margin-top: 6px;
+  font-size: 12.5px;
+}

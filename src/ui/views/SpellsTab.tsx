@@ -8,6 +8,7 @@ import { ordinal, signed } from "../../engine/format";
 import type { SpellCastOptions } from "../../engine/executor";
 import { type ClickKeys, useApp } from "../context";
 import { Collapsible, Dialog, Empty, Pips, Section } from "../components";
+import { Cards, Controls } from "../Controls";
 import { Markdown } from "../Markdown";
 import { actionPreview, attackOwn, resourceInfo, UsesPips } from "./ActionsTab";
 import { RollHints } from "../OnCharacter";
@@ -110,6 +111,8 @@ export function SpellsTab({ store }: { store: CharacterStore }) {
               ) : null
             }
           >
+            {list ? <Controls store={store} of={list} /> : null}
+            {list ? <Cards of={list} /> : null}
             {[...byLevel.keys()].sort((a, b) => a - b).map((level) => (
               <div key={level} className="spell-level">
                 <h4>{levelLabel(level)}</h4>
@@ -191,6 +194,7 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
                 </span>
               ) : null}
             </span>
+            <Controls store={store} of={spell} />
           </div>
           <div className="action-controls">
             {attack !== undefined ? <RollHints kind="attack" attack={attackKinds(char, spell)} own={attackOwn(spell)} /> : null}
@@ -210,6 +214,7 @@ function SpellRow({ store, spell, onCast }: { store: CharacterStore; spell: DCPr
       </p>
       {summary ? <Markdown text={summary} /> : null}
       {description && description !== summary ? <Markdown text={description} className="muted-md" /> : null}
+      <Cards of={spell} />
       <div className="row-tools">
         <span className="row gap">
           <ShareButton store={store} prop={spell} />

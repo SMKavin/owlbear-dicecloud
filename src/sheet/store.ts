@@ -1855,7 +1855,7 @@ export class CharacterStore {
   }
 
   /** On a long rest regain half your total hit dice (at least one), biggest dice first. */
-  private hitDiceRecovery(): { prop: DCProp; value: number }[] {
+  hitDiceRecovery(): { prop: DCProp; value: number }[] {
     const sheet = this.sheet;
     if (!sheet) return [];
     const dice = sheet.hitDice.filter((d) => d.reset !== "longRest" && d.reset !== "shortRest").sort((a, b) => {
