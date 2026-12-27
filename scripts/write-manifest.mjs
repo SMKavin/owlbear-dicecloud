@@ -19,7 +19,7 @@ const manifest = {
   author: "DiceCloud Sheets for Owlbear",
   description:
     "Use your DiceCloud character sheet in Owlbear Rodeo: roll checks, attacks and spells, track HP, slots and resources.",
-  icon: `${base}icon.svg`,
+  icon: `${base}icon-large.svg`,
   background_url: `${base}background.html`,
   action: {
     title: "DiceCloud Sheet",
