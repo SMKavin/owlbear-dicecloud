@@ -413,7 +413,7 @@ function onMessage(message: FrameMessage) {
   }
   if (message.type === "place-keys") {
     const { keys, hidden, written } = message;
-    void startPlacingKeys({ keys, hidden, written }).catch((err) => void notify(`Couldn't start placing the keys: ${(err as Error)?.message || err}`, "ERROR"));
+    void startPlacingKeys({ keys, hidden, written }).catch((err) => void notify(`Couldn't put the places on the map: ${(err as Error)?.message || err}`, "ERROR"));
   }
   if (message.type === "placing") placingStep(message.step);
 }
