@@ -2117,14 +2117,17 @@ async function endOwnOf(tokenId: string, which: (e: OwnEffect) => boolean): Prom
   const [item] = (await sceneReady()) ? await OBR.scene.items.getItems([tokenId]) : [];
   const gone = (item && readInstance(item)?.fx?.filter(which)) ?? [];
   if (!gone.length) return [];
-  const ids = new Set(gone.map((e) => e.id));
-  await updateInstance(tokenId, (inst) => {
-    const rest = (inst.fx ?? []).filter((e) => !ids.has(e.id));
-    inst.fx = rest.length ? rest : undefined;
-    const temp = Math.max(0, ...gone.map((e) => e.temp ?? 0));
-    if (temp) inst.tempHp = takeBack({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, temp).tempHp;
-  });
+  await updateInstance(tokenId, (inst) => endFor(inst, gone.map((e) => e.id)));
   return gone.map((e) => titleOf(e.name, e.pick));
+}
+
+/** A monster is rid of these of its own effects, and of the temporary hit points they gave. */
+function endFor(inst: MonsterInstance, ids: readonly string[]) {
+  const gone = (inst.fx ?? []).filter((e) => ids.includes(e.id));
+  const rest = (inst.fx ?? []).filter((e) => !gone.includes(e));
+  inst.fx = rest.length ? rest : undefined;
+  const temp = Math.max(0, ...gone.map((e) => e.temp ?? 0));
+  if (temp) inst.tempHp = takeBack({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, temp).tempHp;
 }
 
 export async function endMonsterEffects(tokenId: string, ids: readonly string[]) {
@@ -2140,14 +2143,41 @@ export async function setMonsterEffect(tokenId: string, id: string, change: Part
 
 /** Put effects on a monster itself, outside the turn order. */
 export async function giveMonster(tokenId: string, effects: readonly OwnEffect[]): Promise<void> {
-  await updateInstance(tokenId, (inst) => {
-    for (const e of effects) {
-      const fx = e.mine || e.place ? {} : fxOfEffect(e);
-      const temp = fx.temp === undefined ? 0 : rollGift(fx.temp).total;
-      const r = give({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, fx, temp);
-      inst.hp = r.pool.hp;
-      inst.tempHp = r.pool.tempHp;
-      inst.fx = putOn(inst.fx ?? [], { ...e, temp: r.gave || undefined });
+  await updateInstance(tokenId, (inst) => giveTo(inst, effects));
+}
+
+function giveTo(inst: MonsterInstance, effects: readonly OwnEffect[]) {
+  for (const e of effects) {
+    const fx = e.mine || e.place ? {} : fxOfEffect(e);
+    const temp = fx.temp === undefined ? 0 : rollGift(fx.temp).total;
+    const r = give({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, fx, temp);
+    inst.hp = r.pool.hp;
+    inst.tempHp = r.pool.tempHp;
+    inst.fx = putOn(inst.fx ?? [], { ...e, temp: r.gave || undefined });
+  }
+}
+
+/** Effects a creature keeps itself that are put on it or ended, by id. */
+export interface Kept {
+  add?: OwnEffect[];
+  end?: string[];
+}
+
+/**
+ * Change what creatures keep themselves, by token: on the monster, or by way
+ * of a note for the character's sheet. All in one go, so it's on all of them
+ * or on none if the page is closed meanwhile.
+ */
+export async function changeKept(what: ReadonlyMap<string, Kept>): Promise<void> {
+  if (!what.size || !(await sceneReady())) return;
+  await OBR.scene.items.updateItems([...what.keys()], (drafts) => {
+    for (const d of drafts) {
+      const change = what.get(d.id)!;
+      const monster = changeInstanceOn(d, (inst) => {
+        if (change.end) endFor(inst, change.end);
+        if (change.add) giveTo(inst, change.add);
+      });
+      if (!monster) leaveNote(d.metadata, { ...change, id: newNoteId(), t: Date.now() });
     }
   });
 }

@@ -12,13 +12,13 @@ import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import { type Answer, type Cast, type Whose, ask } from "../obr/ask";
 import { letGo } from "../obr/casters";
 import { inOwlbear, notify, whenReady } from "../obr/env";
-import { readLink, readVitals } from "../obr/ids";
+import { readLink } from "../obr/ids";
 import { type PartyMember, hasCharacter } from "../obr/party";
 import { findDef, heldBy, parentOf, sameEffect } from "../rules";
 import { type Call, type CallDone, type Made, type Parts, avoided, callTitle, plainly, whoOf } from "./calls";
 import { alsoMade, changeCall, dropCall, isBusy, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
+import { ownOn } from "./combat";
 import { loadCombat, whoIs } from "./fightStore";
-import { readInstance } from "./instances";
 import { needsConcentration, tellCaster } from "./placing";
 import type { DmSettings } from "./tokens";
 
@@ -154,8 +154,7 @@ async function letConcentrationGo({ id, cast, player }: Call): Promise<Made[]> {
   if (others || (caster && state.effects.some((e) => e.concentration && e.source === caster && is(e)))) return [];
   for (const item of await sceneItems()) {
     const own = readLink(item.metadata)?.characterId === source.character;
-    const fx = readInstance(item)?.fx ?? readVitals(item.metadata)?.fx ?? [];
-    if (fx.some((e) => e.conc && is(e) && (e.by ? e.by.id === source.character : own))) return [];
+    if (ownOn(item).some((e) => e.conc && is(e) && (e.by ? e.by.id === source.character : own))) return [];
   }
   await tellCaster(source, player.id, { conc: { name: null, was: held } });
   return [{ on: "focus", source, player: player.id, name: held }];

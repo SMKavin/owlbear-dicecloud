@@ -8,7 +8,9 @@ import { useEffect, useState } from "react";
 import type { Call } from "../../dm/calls";
 import { whoOf } from "../../dm/calls";
 import { settleCall } from "../../dm/callStore";
+import { needsConcentration } from "../../dm/placing";
 import { refuse } from "../../dm/requests";
+import { heldBy, sameEffect } from "../../rules";
 import { TokenPicture } from "../components";
 import { useApp } from "../context";
 import { useScene } from "../sceneStore";
@@ -42,6 +44,9 @@ export function RequestCard({ call, creatures: known, onOpen }: { call: Call; cr
   const { lines, conds, length } = saysOf(call.cast!);
   const cant = useImmunities(call.who.flatMap((w) => creatureOf(creatures, w.whose) ?? []))(conds);
   const harm = harmWords(call);
+  const from = call.source && creatureOf(creatures, call.source);
+  // (Cast from the sheet, it's the new one they concentrate on already)
+  const drops = from?.concentration && needsConcentration(call.cast!) && !sameEffect(from.concentration, heldBy(call.cast!.name)) ? from.concentration : undefined;
   const pictures = [...new Map(call.who.map((w) => [w.whose.token ?? w.whose.character ?? w.whose.name, w.whose])).values()];
   return (
     <div className="call request" role="group" aria-label={`${call.player?.name} asks: ${call.title} on ${whoOf(call)}`}>
@@ -63,6 +68,7 @@ export function RequestCard({ call, creatures: known, onOpen }: { call: Call; cr
       </div>
       {lines.length || harm ? <p className="rq-does small">{sentences([harm, ...lines])}</p> : null}
       {cant ? <p className="rq-does small warn-text">{cant}</p> : null}
+      {drops ? <p className="rq-does small warn-text">{`If you add it, ${from!.name} stops concentrating on ${drops}.`}</p> : null}
       <div className="call-do">
         <button type="button" className="primary small rq-yes" disabled={busy} onClick={() => run(() => settleCall(call.id))}>
           Add

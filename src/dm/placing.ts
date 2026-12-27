@@ -6,17 +6,18 @@
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import { type Cast, NoAnswer, type Whose, ask } from "../obr/ask";
+import { concentrationSeen } from "../obr/casters";
 import { inOwlbear, whenReady } from "../obr/env";
 import { readLink } from "../obr/ids";
 import type { SheetNote } from "../obr/inbox";
-import { type PartyMember, getPartyMembers, hasCharacter } from "../obr/party";
-import { concOf, findDef, heldBy, paramsOf, titleOf } from "../rules";
-import { type OwnEffect, newEffectId, ownFrom } from "../sheet/ownEffects";
+import { type PartyMember, getEveryone, getPartyMembers, hasCharacter } from "../obr/party";
+import { concOf, findDef, heldBy, paramsOf, sameEffect, titleOf } from "../rules";
+import { type OwnEffect, newEffectId, ownFrom, same } from "../sheet/ownEffects";
 import { loadCharacters } from "../storage";
 import type { Made } from "./calls";
-import { type CombatState, type NewEffect, effectFrom } from "./combat";
+import { type CombatState, type NewEffect, effectFrom, ownOn } from "./combat";
 import { conditionsByToken, setTokenCondition } from "./conditions";
-import { bringBack, endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
+import { type Kept, bringBack, changeKept, endEffect, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 
 export interface Put {
@@ -32,14 +33,16 @@ export interface Put {
 
 /** Take an effect back from where it was put: it was a mistake, so nothing follows on it. */
 export async function takeBack(made: readonly Made[]): Promise<void> {
+  const own = new Map<string, Kept>();
+  for (const m of made) if ((m.on === "monster" || m.on === "sheet") && m.token) changeFor(own, m.token, { end: [m.id], add: m.was });
+  await changeKept(own);
   for (const m of made) {
     if (m.on === "fight") await endFor(m.id, m.who);
     else if (m.on === "instead") await bringBack(m.of);
     else if (m.on === "focus") await tellCaster(m.source, m.player, { conc: { name: m.name, again: true } });
-    else if (m.on === "monster") await endMonsterEffects(m.token, [m.id]);
+    else if (m.on === "held") await tellCaster(m.source, m.player, { conc: { name: null, was: m.name } });
     else if (m.on === "condition") await setTokenCondition(m.token, m.key, false);
-    else if (m.token) await tellSheet(m.token, { end: [m.id] });
-    else if (m.player) await ask(m.player, { op: "sheet", character: m.character, note: { end: [m.id] } }).catch(() => undefined);
+    else if (m.on === "sheet" && !m.token && m.player) await ask(m.player, { op: "sheet", character: m.character, note: { end: [m.id] } }).catch(() => undefined);
   }
 }
 
@@ -92,6 +95,13 @@ export function inTheFight(state: CombatState | undefined, cast: Pick<Cast, "sou
   return { fighting, alone, source };
 }
 
+/** One thing more to change of what a token's creature keeps itself. */
+function changeFor(own: Map<string, Kept>, token: string, { add = [], end = [] }: Kept) {
+  const had = own.get(token);
+  const all = { add: [...(had?.add ?? []), ...add], end: [...(had?.end ?? []), ...end] };
+  own.set(token, { add: all.add.length ? all.add : undefined, end: all.end.length ? all.end : undefined });
+}
+
 const sameCreature = (a: Whose | undefined, b: Whose) => !!a && ((!!a.token && a.token === b.token) || (!!a.character && a.character === b.character));
 
 /** The player who has a character, to ask their browser. */
@@ -100,8 +110,12 @@ export function ownerOf(character: string, items: readonly Item[], members: read
   return link?.ownerId ?? members.find((m) => hasCharacter(m, character))?.id;
 }
 
-/** Put it on one creature that keeps its own effects. Returns why it couldn't be, or where it went (nowhere, if it had it). */
-async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Promise<string | Made | undefined> {
+/**
+ * Put it on one creature that keeps its own effects. `own`: what's to change
+ * on tokens, for all of them in one go. Returns why it couldn't be, or where
+ * it goes (nowhere, if it had it).
+ */
+async function putAlone(cast: Cast, target: Whose, items: readonly Item[], own: Map<string, Kept>): Promise<string | Made | undefined> {
   const name = target.name ?? "It";
   // A sheet is its player's, and a token everybody's
   if (cast.secret) return `${name} isn't in the turn order: only there can you have one that nobody else sees`;
@@ -112,10 +126,12 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
   // From nobody in particular: then nobody concentrates on it either
   const effect: OwnEffect = { ...ownFrom(cast.source ? cast : { ...cast, conc: false }, self || !cast.source ? undefined : { id: cast.source.character, name: by ?? "someone" }), id: newEffectId(), at: Date.now() };
   if (effect.conc && effect.by?.id && cast.since) effect.since = cast.since;
+  const had = ownOn(token).filter((e) => same(e, effect));
+  const was = had.length ? had : undefined;
   if (token && readInstance(token)) {
-    await giveMonster(token.id, [effect]);
+    changeFor(own, token.id, { add: [effect] });
     if (self && effect.conc) await setConcentrationOn(token.id, heldBy(cast.name));
-    return { on: "monster", token: token.id, id: effect.id };
+    return { on: "monster", token: token.id, id: effect.id, was };
   }
   const character = target.character ?? readLink(token?.metadata)?.characterId;
   if (!character) {
@@ -129,8 +145,8 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
   }
   if (token) {
     // Its player's browser takes it from there, now or when they're back
-    await tellSheet(token.id, { add: [effect] });
-    return { on: "sheet", token: token.id, character, id: effect.id };
+    changeFor(own, token.id, { add: [effect] });
+    return { on: "sheet", token: token.id, character, id: effect.id, was };
   }
   const owner = ownerOf(character, items, await getPartyMembers()) ?? (loadCharacters().some((c) => c.id === character) ? await OBR.player.getId() : undefined);
   const away = `${name}'s player isn't here, and there's no token of theirs on this map`;
@@ -176,8 +192,9 @@ export async function putEffect(cast: Cast, { joins, apart }: { joins?: string; 
   if (fighting.length) out.got.push(...cast.targets.filter((t) => !alone.includes(t)));
   if (alone.length) {
     const items = (await OBR.scene.isReady()) ? await OBR.scene.items.getItems() : [];
+    const own = new Map<string, Kept>();
     for (const t of alone) {
-      const done = await putAlone(cast, t, items);
+      const done = await putAlone(cast, t, items, own);
       if (typeof done === "string") out.off.push(done);
       else {
         if (done) out.made.push(done);
@@ -185,8 +202,29 @@ export async function putEffect(cast: Cast, { joins, apart }: { joins?: string; 
         out.got.push(t);
       }
     }
+    await changeKept(own);
+    const held = !fighting.length && (await holdFor(cast, out.got, items));
+    if (held) out.made.push(held);
   }
   return out;
+}
+
+/**
+ * In the turn order, whoever it's from concentrates on it from then on.
+ * Outside it their sheet has to be told, if it wasn't cast there: without
+ * its caster's concentration it would be over in a moment.
+ */
+async function holdFor(cast: Cast, on: readonly Whose[], items: readonly Item[]): Promise<Made | undefined> {
+  const { source } = cast;
+  // (A sheet that has it on itself knows)
+  if (!source?.character || cast.since !== undefined || !on.length || on.some((t) => sameCreature(source, t)) || !needsConcentration(cast)) return undefined;
+  const name = heldBy(cast.name);
+  const everyone = await getEveryone();
+  const seen = concentrationSeen(source.character, items, everyone)?.on;
+  const player = ownerOf(source.character, items, everyone);
+  if (!player || (seen && sameEffect(seen, name))) return undefined;
+  await tellCaster(source, player, { conc: { name } });
+  return { on: "held", source, player, name };
 }
 
 /** "Bless on Bob and Ann", for a message. */

@@ -64,7 +64,8 @@ export const reachesInto = (def: EffectDef, p: Params): boolean => !!fxOf(def, p
  * Who it's most likely from: one of the open sheet's own spells from its
  * character; a place nobody has to be in from the one it's added for; and
  * for the GM a spell from whoever's turn it is, if they're on the right side
- * of it: friends for a blessing, foes for a curse.
+ * of it: friends for a blessing, foes for a curse. Not on somebody hidden:
+ * players would see its caster concentrate on it.
  */
 export function likelyFrom(def: EffectDef, on: readonly Creature[], o: { creatures: readonly Creature[]; store?: CharacterStore; gm: boolean; pick?: string }): Creature | undefined {
   if (def.on === "self") return undefined;
@@ -75,7 +76,7 @@ export function likelyFrom(def: EffectDef, on: readonly Creature[], o: { creatur
   if (own && (mine || (def.on === "none" && !reachesInto(def, paramsOf(def, { pick: o.pick ?? def.picks?.[0] }))))) return own;
   if (!o.gm || def.kind !== "spell") return undefined;
   const up = o.creatures.find((c) => c.turn);
-  const fits = (t: Creature) => (def.on === "foe" ? t.kind !== up!.kind : def.on !== "ally" || t.kind === up!.kind);
+  const fits = (t: Creature) => (!t.hidden || !!up!.hidden) && (def.on === "foe" ? t.kind !== up!.kind : def.on !== "ally" || t.kind === up!.kind);
   return up && on.every(fits) ? up : undefined;
 }
 

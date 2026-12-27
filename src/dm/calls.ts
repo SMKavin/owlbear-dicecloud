@@ -13,6 +13,7 @@ import type { Cast, Dealt, Harm, Shot, Whose } from "../obr/ask";
 import type { OpenCall } from "../obr/openCalls";
 import { type Ability, type EffectDef, type Hit, type Params, diceAt, findDef, hitOf, isInstant, paramsOf, saveOf, titleOf } from "../rules";
 import type { Advantage } from "../engine/rollCard";
+import type { OwnEffect } from "../sheet/ownEffects";
 import type { Ended } from "./fightStore";
 import { reachedBy } from "./reach";
 
@@ -74,11 +75,14 @@ export type Made =
   | { on: "fight"; id: string; who?: string[] }
   /** Not where it went, but what it took the place of in the turn order: the spell its caster held before. */
   | { on: "instead"; of: Ended }
-  | { on: "monster"; token: string; id: string }
-  | { on: "sheet"; token?: string; character: string; player?: string; id: string }
+  /** `was`: what it took the place of there, the same one from before or another level of it. */
+  | { on: "monster"; token: string; id: string; was?: OwnEffect[] }
+  | { on: "sheet"; token?: string; character: string; player?: string; id: string; was?: OwnEffect[] }
   /** A condition on a token without a sheet or a stat block. */
   | { on: "condition"; token: string; key: string }
-  /** Not an effect: whoever cast it stopped concentrating on this, as the DM said no. */
+  /** Not an effect: whoever it's from concentrates on it now, as their sheet was told. */
+  | { on: "held"; source: Whose; player: string; name: string }
+  /** ...or stopped concentrating on it, as the DM said no. */
   | { on: "focus"; source: Whose; player: string; name: string };
 
 /** Whose a character is, when only the DM can say (handOver.ts). */

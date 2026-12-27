@@ -22,7 +22,7 @@ import { dropPlayerAsk, hearAsk, noteSent, readPlayerAsks, sentTo } from "../src
 import { findDef } from "../src/rules";
 import { type Creature, creaturesHere, plainCreature } from "../src/ui/effects/creatures";
 import { placeEffect } from "../src/ui/effects/place";
-import { asksOf, castOf, quickHits, shortList } from "../src/ui/effects/quick";
+import { asksOf, castOf, likelyFrom, quickHits, shortList } from "../src/ui/effects/quick";
 import { askingWords } from "../src/ui/effects/words";
 
 const image = (id: string, metadata: Record<string, unknown> = {}) => ({ id, type: "IMAGE", name: id, visible: true, metadata, layer: "CHARACTER", position: { x: 0, y: 0 }, image: { url: `https://x/${id}.png`, width: 10, height: 10, mime: "image/png" } }) as unknown as Item;
@@ -87,6 +87,16 @@ describe("what it has to ask", () => {
     // The same spell on one more, and one that needs no concentration
     expect(asksOf({ def: def("Bless") }, cleric, {})).toBeUndefined();
     expect(asksOf({ def: def("Mage Armor") }, cleric, {})).toBeUndefined();
+  });
+
+  it("whose it is by itself: whoever's turn it is, unless players would learn of a hidden one by that", () => {
+    const up = { key: "m", name: "Mira", kind: "character", turn: true } as unknown as Creature;
+    const goblin = { key: "g", name: "Goblin", kind: "monster" } as unknown as Creature;
+    const spy = { ...goblin, key: "s", name: "Spy", hidden: true };
+    const by = (on: Creature[], turn = up) => likelyFrom(def("Hold Person"), on, { creatures: [turn, goblin, spy], gm: true })?.name;
+    expect([by([goblin]), by([spy]), by([goblin, spy])]).toEqual(["Mira", undefined, undefined]);
+    // Nobody sees who does it either
+    expect(by([spy], { ...up, hidden: true })).toBe("Mira");
   });
 
   it("puts on what the rules say, and says no more than that", () => {

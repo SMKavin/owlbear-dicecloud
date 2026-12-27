@@ -399,6 +399,23 @@ describe("without a fight", () => {
     expect([kept("ben"), kept("o1"), told()]).toEqual([["Haste"], ["Haste"], [["p1", "The GM put Haste on ben and o1."]]]);
   });
 
+  it("a caster whose sheet doesn't hold the spell yet begins to with the DM's yes, and stops with the Undo", async () => {
+    // Asked for from a token's menu: nothing was cast on the sheet
+    await asks(ANN, cast("Bless", ["ben", "o1"], { fresh: undefined }));
+    await asks(ANN, cast("Haste", ["o1"], { fresh: undefined }));
+    await asks(ANN, cast("Prone", ["o1"], { fresh: undefined }));
+    expect(focus()).toEqual([]);
+    const [bless, ...more] = await asked();
+    await yes(bless.id);
+    expect(focus()).toEqual([["p1", { name: "Bless" }]]);
+    await undoCall(bless.id);
+    await table.settle();
+    expect(focus()[1]).toEqual(["p1", { name: null, was: "Bless" }]);
+    // One it holds already, and one nobody has to concentrate on
+    for (const c of more) await yes(c.id);
+    expect(focus()).toHaveLength(2);
+  });
+
   it("a caster who moves on to the next spell isn't waited for", async () => {
     await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
     const look = async () => followRequests(table.items, await getEveryone());

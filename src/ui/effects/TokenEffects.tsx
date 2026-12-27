@@ -93,7 +93,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   const full = !!more;
   useEffect(() => {
     if (full) return;
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && close();
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && void close();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [full]);
@@ -119,7 +119,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
         // (Its own spell on somebody else, or on a place)
         if (e.source || e.place) continue;
         const def = findDef(e.on.name)?.def;
-        add(t.key, { name: e.name, title: effectTitle(e), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, gm || t.mine || theirs(e.id) ? () => endShown(e, { ...t.whose, monster: t.kind === "monster" }, from, false) : undefined);
+        add(t.key, { name: e.name, title: effectTitle(e), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, gm || t.mine || theirs(e.id) ? () => endShown(e, { ...t.whose, monster: t.kind === "monster", owner: t.mine ? app.player.id : undefined }, from, false) : undefined);
       }
       for (const c of conditions) {
         const end = async () => {
@@ -145,6 +145,8 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
       .catch((err) => app.showToast((err as Error)?.message || String(err), "error"))
       .finally(() => setBusy((b) => new Set([...b].filter((x) => x !== name))));
   };
+  /** What was clicked last is still under way: it's done with the window, so that goes first. (Not for ever: an answer may be long in coming) */
+  const close = () => Promise.race([line.current, new Promise((done) => setTimeout(done, 3000))]).then(shut);
   const undoing = (undo: readonly (() => Promise<unknown>)[], done: string): ToastAction | undefined =>
     undo.length
       ? {
@@ -184,9 +186,9 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
       const again = !!def.picks || concOf(def, paramsOf(def, { pick: w.pick }));
       const who = again ? targets : targets.filter((t) => !hasIt(def, t));
       if (!who.length) return app.showToast(`${title} is on ${targets.length > 1 ? "them" : targets[0].name} already.`);
-      // Another level takes the place of the one they have, and Undo brings that back
+      // Another level takes the place of the one they have, and Undo brings that back. (With one that's only asked for, the GM's yes does that)
       const was: (() => Promise<unknown>)[] = [];
-      if (def.kind === "condition" && def.picks) for (const end of having(def).flatMap((x) => x.end)) was.push((await end()) ?? (async () => undefined));
+      if (def.kind === "condition" && def.picks && !others) for (const end of having(def).flatMap((x) => x.end)) was.push((await end()) ?? (async () => undefined));
       if (def.on === "self" && !others) for (const t of who) await on(castOf(w, t, t === targets[0] ? caster : (t.caster ?? {})), [t]);
       else await on(castOf(w, source, caster), who);
       if (failed) for (const back of was) await back();
@@ -296,7 +298,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
       ) : question.of === "from" ? (
         <>
           {row("up", question.who.name, "", `Stops concentrating on ${question.stops}`, () => go({ ...want, from: question.who }))}
-          {row("nobody", "Nobody in particular", "", "It ends when its time is up, or when you take it off", () => go({ ...want, from: null }))}
+          {others ? null : row("nobody", "Nobody in particular", "", "It ends when its time is up, or when you take it off", () => go({ ...want, from: null }))}
         </>
       ) : (
         <form
@@ -331,7 +333,8 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   );
 
   return (
-    <div className="te" onKeyDown={onKeys}>
+    // The second click of a double click would take off again what the first put on
+    <div className="te" onKeyDown={onKeys} onClickCapture={(e) => e.detail > 1 && e.stopPropagation()}>
       <div className="te-head">
         <span className="te-pics">
           {targets.slice(0, 3).map((t) => (
@@ -342,7 +345,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
           <b title={listNames(targets.map((t) => t.name))}>Effects on {targets.length === 1 ? targets[0].name : `${targets.length} tokens`}</b>
           {nobody ? null : asking ? <span className="small muted">{asking.hint}</span> : hidden ? <span className="small muted">Hidden: players learn nothing of this</span> : targets.length > 1 ? <span className="small muted">{listNames(targets.map((t) => t.name))}</span> : null}
         </div>
-        <IconButton icon="close" label="Close" size={16} onClick={close} />
+        <IconButton icon="close" label="Close" size={16} onClick={() => void close()} />
       </div>
       <div className="te-search" hidden={nobody}>
         <Icon name="search" size={16} />
@@ -420,4 +423,4 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   );
 }
 
-const close = () => (inOwlbear ? void OBR.popover.close(EFFECTS_WINDOW) : window.close());
+const shut = () => (inOwlbear ? void OBR.popover.close(EFFECTS_WINDOW) : window.close());

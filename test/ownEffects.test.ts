@@ -21,6 +21,7 @@ import { situationOf } from "../src/sheet/onCharacter";
 import { type OwnEffect, afterRest, countDown, ownFrom, putOn } from "../src/sheet/ownEffects";
 import { CharacterStore, followTableRules, setIgnored } from "../src/sheet/store";
 import { DEFAULT_SETTINGS, writeJSON } from "../src/storage";
+import { onSheet } from "../src/ui/effects/place";
 
 const ID = "TestCreature12345";
 
@@ -205,6 +206,18 @@ describe("a list of effects", () => {
     // Its own side of a Hex on somebody isn't being hexed
     list = putOn(list, e("Hex", { id: "mine", pick: "Strength", mine: true, onto: "Goblin" }));
     expect(list).toHaveLength(4);
+  });
+
+  it("put on once more, and that undone: the one from before is there, with the time it had left", async () => {
+    const s = await makeStore();
+    const me = { character: ID, name: s.sheet!.name };
+    const cast = { name: "Bless", source: me, targets: [me] };
+    await onSheet(cast, s);
+    s.passTime(4);
+    const again = await onSheet(cast, s);
+    expect(s.effects.map((e) => [e.name, e.left])).toEqual([["Bless", 10]]);
+    await again.undo!();
+    expect([s.effects.map((e) => [e.name, e.left]), s.state.concentration?.name]).toEqual([[["Bless", 6]], "Bless"]);
   });
 
   it("counts down at the start or the end of a turn, once for each turn", () => {

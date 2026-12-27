@@ -13,7 +13,7 @@ import { getPlayer } from "../../obr/env";
 import { getEveryone, hasCharacter } from "../../obr/party";
 import { noteSent } from "../../obr/playerAsks";
 import { heldBy, sameEffect, titleOf } from "../../rules";
-import { newEffectId, ownFrom } from "../../sheet/ownEffects";
+import { newEffectId, ownFrom, same } from "../../sheet/ownEffects";
 import type { CharacterStore } from "../../sheet/store";
 import { getSceneSnapshot } from "../sceneStore";
 import { listNames } from "./words";
@@ -66,12 +66,18 @@ export async function onSheet(cast: Cast, store: CharacterStore): Promise<Placed
   const self = isSheets(store, cast.source);
   // From nobody in particular, or somebody who doesn't concentrate on it: then it ends by itself or by hand
   const told = self || (cast.source && (await theyHold(cast.source, cast.name))) ? cast : { ...cast, conc: false };
-  const { added, gifts } = store.addEffects([ownFrom(told, self || !cast.source ? undefined : { id: cast.source.character, name: cast.source.name ?? "someone" })]);
+  const effect = ownFrom(told, self || !cast.source ? undefined : { id: cast.source.character, name: cast.source.name ?? "someone" });
+  const was = store.effects.filter((e) => same(e, effect));
+  const { added, gifts } = store.addEffects([effect]);
   if (!added.length) return { text: "This sheet can't be changed here.", failed: true };
   const got = gifts.flatMap((g) => [g.temp ? (g.temp.kept ? `${g.temp.total} temporary hit points${/d/.test(g.temp.text) ? ` (${g.temp.text})` : ""}` : `It already has more temporary hit points than ${g.temp.total}`) : "", g.heals ? `${g.heals} hit points` : ""]).filter(Boolean);
   return {
     text: [`${titleOf(cast.name, cast.pick)} on ${store.sheet?.name ?? "the character"}.`, got.length ? `${got.join(", ")}.` : "", healed ?? ""].filter(Boolean).join(" "),
-    undo: async () => store.endEffects(added.map((e) => e.id), "undone"),
+    undo: async () => {
+      store.endEffects(added.map((e) => e.id), "undone");
+      // The one from before, whose place it took
+      store.addEffects(was);
+    },
   };
 }
 
