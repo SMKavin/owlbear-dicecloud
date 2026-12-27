@@ -24,6 +24,7 @@ import { MapNotes, PageButton } from "./PageButton";
 import { PasteKeys } from "./PasteKeys";
 import { PlaceCard } from "./PlaceCard";
 import { usePlacing } from "./PlacingBar";
+import { Safe } from "./Safe";
 import { type Place, type Places as PlacesOf, matchPlace, usePlaces } from "./usePlaces";
 import { VaultPages } from "./Vault";
 import { useVault } from "./vaultStore";
@@ -295,12 +296,7 @@ export function Places() {
         </button>
       )}
       {query.trim() ? null : <OtherExtensions gmVault={gmVault} />}
-      {places.length ? (
-        <p className="pl-safe">
-          <Icon name="lock" size={14} />
-          <span>What's written in a place reaches every player's browser with the map, though only what you share is shown to them. Real secrets belong on a page of your vault: those stay in this browser.</span>
-        </p>
-      ) : null}
+      {places.length ? <Safe /> : null}
     </div>
   );
 }

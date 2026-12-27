@@ -8,13 +8,14 @@ import { PLACES_DRAFT } from "../../dm/placesKept";
 import type { KeyContent } from "../../obr/placeItems";
 import { readJSON, writeJSON } from "../../storage";
 import { useCardSpace } from "../components";
+import { Safe } from "./Safe";
 
 const HINT: Partial<Record<PartKind, string>> = {
   read: "What the players see, hear and smell when they come in. You read it to them.",
   features: "What can be found or used, and what it takes: a lever, DC 14 Athletics",
   creatures: "2x Goblin, 1x Bugbear (asleep)",
   treasure: "What's here to take",
-  notes: "What only you know",
+  notes: "For you: what's behind it, and what happens next",
   play: "forest https://youtu.be/… or [forest](https://youtu.be/…)",
   page: "The name of a page in your vault",
 };
@@ -180,6 +181,7 @@ export function KeyForm({
           <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Players don't see the number on the map
         </label>
       ) : null}
+      {id === "new" && !taken.length ? <Safe /> : null}
       <div className="pl-form-foot" ref={foot}>
         <button type="submit" className="primary" disabled={busy || !name.trim() || (!changed && id !== "new")}>
           {save}

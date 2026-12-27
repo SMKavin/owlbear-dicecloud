@@ -17,6 +17,7 @@ import { useApp } from "../context";
 import { useLibrary } from "../dm/hooks";
 import { usePlacing } from "./PlacingBar";
 import { type Places, usePicks } from "./usePlaces";
+import { Safe } from "./Safe";
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 const SAID: Record<Planned["state"], string> = { new: "new", changed: "new text", same: "same as now" };
@@ -231,6 +232,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
           ) : null}
         </>
       ) : null}
+      {there.length || plan.length || placing ? null : <Safe />}
       {plan.length || placing ? (
         <div className="pl-foot" ref={foot}>
           {placing ? (
@@ -250,7 +252,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
                 {toClick.length ? `Place ${many(toClick.length, "new key")} on the map` : placed.length ? `Put ${many(placed.length, "new key")} on the map` : `Change ${many(changed.length, "text")}`}
               </button>
               <span className="muted small">
-                {toClick.length ? "You click each number's place, one after the other." : ""}
+                {toClick.length > 1 ? "You click each number's place, one after the other." : toClick.length ? "You click its place on the map." : ""}
                 {(toClick.length || placed.length) && changed.length ? ` ${changed.length === 1 ? `${changed[0].key.name} gets its` : `${changed.length} others get their`} new text.` : ""}
               </span>
             </>
