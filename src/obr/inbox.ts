@@ -24,6 +24,8 @@ export interface SheetNote {
   pass?: { rounds: number; say?: string };
   /** Damage it took with no hit points left (or over and above them): failed death saves. `back`: so many of those are taken back. */
   struck?: { n: number; crit?: boolean; back?: number };
+  /** What its token said of it while it was somebody else's (dm/handOver.ts): what the sheet doesn't know of yet goes on it. */
+  had?: { fx?: OwnEffect[]; conc?: { name: string; at?: number } };
   /** What the player is told ("The GM ended Bob's concentration on Bless."). */
   say?: string;
 }

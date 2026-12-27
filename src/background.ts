@@ -212,7 +212,8 @@ function schedulePartyPublish(delay = 700) {
 
 async function publishPartyNow() {
   const characters: PartyCharacter[] = [];
-  for (const c of loadCharacters().slice(0, 8)) {
+  const all = loadCharacters();
+  for (const c of all.slice(0, 8)) {
     const state = readJSON<Partial<LocalState>>(`state.${c.id}`, {});
     let vitals = vitalsCache.get(c.id);
     if (!vitals) {
@@ -240,7 +241,7 @@ async function publishPartyNow() {
       updatedAt: state.updatedAt || c.addedAt || 0,
     });
   }
-  const info: PartyInfo = { v: 1, characters, updatedAt: Date.now() };
+  const info: PartyInfo = { v: 1, characters, more: all.length > 8 ? all.slice(8).map((c) => c.id) : undefined, updatedAt: Date.now() };
   try {
     await publishParty(info);
   } catch (err) {

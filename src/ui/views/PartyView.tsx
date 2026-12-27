@@ -5,6 +5,7 @@ import { Icon } from "../Icon";
 import { getPartyMembers, onPartyChange, PartyCharacter, PartyMember } from "../../obr/party";
 import { openSheet } from "../panels";
 import { getSelectedTokenIds, linkTokens } from "../../obr/tokens";
+import { sayWhose } from "../../dm/handOver";
 import type { FightRow } from "../../dm/combat";
 import { readLink } from "../../obr/ids";
 import { conditionLabel } from "../../dm/conditionNames";
@@ -14,6 +15,7 @@ import { useFight, useOnToken, useScene } from "../dm/hooks";
 import { inOwlbear } from "../../obr/env";
 import { useShowsCards } from "../cardsInSight";
 import { PartyTools } from "../dm/PartyTools";
+import { WhoseToken } from "../dm/WhoseToken";
 import { CallCards } from "../effects/CallCards";
 import { EffectChip } from "../effects/Chip";
 import { useCreatures } from "../effects/creatures";
@@ -57,6 +59,8 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
     }
     try {
       await linkTokens(ids, { characterId: c.id, name: c.name, ownerId: owner.id, ownerName: owner.name });
+      // (Somebody else may have the character too: the DM has just said whose it is)
+      await sayWhose(c.id, owner);
       app.showToast(`Linked ${ids.length === 1 ? "the token" : `${ids.length} tokens`} to ${c.name}. ${owner.name}'s sheet keeps it up to date.`);
     } catch {
       app.showToast("Couldn't link that token", "error");
@@ -89,7 +93,7 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
               <p className="muted small">No DiceCloud characters yet{m.info ? "" : " (they haven't opened DiceCloud Sheets, or have an older version)"}.</p>
             ) : (
               m.info.characters.map((c) => (
-                <PartyRow key={c.id} c={c} owner={m.id} row={inFight(c)} token={tokenOf(c)} onOpen={() => open(c, m)} onLink={() => void link(c, m)} onAdd={() => setAdding(creatures.find((x) => x.whose.character === c.id)?.key)} />
+                <PartyRow key={c.id} c={c} owner={m.id} members={members} row={inFight(c)} token={tokenOf(c)} onOpen={() => open(c, m)} onLink={() => void link(c, m)} onAdd={() => setAdding(creatures.find((x) => x.whose.character === c.id)?.key)} />
               ))
             )}
           </section>
@@ -100,7 +104,7 @@ export function PartyView({ onBack }: { onBack?: () => void }) {
   );
 }
 
-function PartyRow({ c, owner, row, token, onOpen, onLink, onAdd }: { c: PartyCharacter; owner: string; row?: FightRow; token?: string; onOpen: () => void; onLink: () => void; onAdd: () => void }) {
+function PartyRow({ c, owner, members, row, token, onOpen, onLink, onAdd }: { c: PartyCharacter; owner: string; members: readonly PartyMember[]; row?: FightRow; token?: string; onOpen: () => void; onLink: () => void; onAdd: () => void }) {
   const { state, view } = useFight();
   const { effects, conditions } = useOnToken(token ?? "");
   const [shown, setShown] = useState<string>();
@@ -137,6 +141,7 @@ function PartyRow({ c, owner, row, token, onOpen, onLink, onAdd }: { c: PartyCha
             Saves: {ABILITIES.map((a, i) => `${a.slice(0, 3).toUpperCase()} ${signed(c.saves![i])}`).join(" · ")}
           </span>
         ) : null}
+        <WhoseToken character={c.id} name={c.name} members={members} />
         <span className="fr-chips-line">
           {row ? <RowHints row={row} /> : null}
           {conditions.map((x) => (

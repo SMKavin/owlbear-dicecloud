@@ -4,6 +4,7 @@
  * things in step while the DM plays:
  *  - Owlbear's own copies of a monster token become monsters of their own;
  *  - monsters made by older versions move onto their tokens;
+ *  - a token goes to the player who has its character (handOver.ts);
  *  - players' initiative rolls join the turn order, and so do tokens added
  *    to Owlbear's own Initiative Tracker;
  *  - tokens say whether they're in the turn order, and show their AC with
@@ -31,6 +32,7 @@ import { conditionsByToken, setConcentratingMarker, showOwnEffects } from "./con
 import { outdatedHp, poolOf, updateMarks } from "./tokenMarks";
 import { characterConcentration, ownOn } from "./combat";
 import { hostAsks } from "./askHost";
+import { handOver } from "./handOver";
 import { publishCalls } from "./callStore";
 import { publishRules } from "./tableRules";
 import { followTurns, monstersHealed, monstersHurt, stealthRolled } from "./automation";
@@ -39,6 +41,7 @@ import { onDm } from "./store";
 import { readHpNote } from "../obr/bubbles";
 import { getEveryone, onPartyChange } from "../obr/party";
 import { SETTLE_MS, letGo } from "../obr/casters";
+import { readInbox } from "../obr/inbox";
 import { openPanel } from "../ui/panels";
 import { showPage, showPageInSight } from "../ui/showPage";
 import { writeJSON } from "../storage";
@@ -241,14 +244,16 @@ function startWatchers(): () => void {
     await updateMarks(fighters, state, conditionsOf, outdatedHp(fighters, state, conditionsOf, (owner) => here.has(owner)));
   };
 
-  /** Hit points last seen on each token: when they fall, somebody was hurt. */
-  let pools: Map<string, { hp: number; maxHp?: number; tempHp: number; quiet: number; by?: number }> | undefined;
+  /** Hit points last seen on each token, and whose sheet wrote them: when they fall, somebody was hurt. */
+  let pools: Map<string, { hp: number; maxHp?: number; tempHp: number; quiet: number; by?: number; from?: string }> | undefined;
   const followDamage = async (items: Item[]) => {
     const now: NonNullable<typeof pools> = new Map();
     for (const item of items) {
       const pool = poolOf(item);
       const [note, sheet] = [readHpNote(item.metadata), readVitals(item.metadata)?.quiet ?? 0];
-      if (pool) now.set(item.id, { ...pool, quiet: Math.max(note.quiet ?? 0, sheet), by: sheet ? undefined : note.by });
+      // (Not yet the new player's, while what was on it is still on its way to their sheet)
+      const from = readVitals(item.metadata) && !readInbox(item.metadata).some((n) => n.had) ? readLink(item.metadata)?.ownerId : undefined;
+      if (pool) now.set(item.id, { ...pool, quiet: Math.max(note.quiet ?? 0, sheet), by: sheet ? undefined : note.by, from });
     }
     const before = pools;
     pools = now;
@@ -263,7 +268,8 @@ function startWatchers(): () => void {
     for (const [token, b] of now) {
       const a = before?.get(token);
       if (a && b.hp + b.tempHp > a.hp + a.tempHp) healed.set(token, { ...b, undone: !cured(token) });
-      if (!a) continue;
+      // Another sheet's numbers aren't a blow
+      if (!a || (b.from && b.from !== a.from)) continue;
       // What went with an effect that ended isn't a blow (and there may have been one besides)
       const lost = a.hp + a.tempHp - b.hp - b.tempHp - (b.quiet === a.quiet ? 0 : (b.by ?? Infinity));
       if (lost <= 0) continue;
@@ -353,6 +359,7 @@ function startWatchers(): () => void {
         const moved = await migrateLegacy(items);
         if (moved) void notify(`${moved} monster${moved === 1 ? "" : "s"} from an older version now keep${moved === 1 ? "s" : ""} their HP on the token`);
       },
+      () => handOver(items),
       () => takeInitiativeRolls(items),
       () => followTracker(items),
       () => followTokens(items),
@@ -396,8 +403,12 @@ function startWatchers(): () => void {
       .then((items) => mine === scene && !latest && schedule(items))
       .catch(() => undefined);
   };
-  const stopParty = onPartyChange(() => {
-    if (watchesCasters) lookAgain();
+  /** Who had which character: with another list, a token may be somebody else's. */
+  let had: string | undefined;
+  const stopParty = onPartyChange((members) => {
+    const has = JSON.stringify(members.map((m) => [m.id, m.name, m.role, m.info?.characters.map((c) => c.id), m.info?.more]));
+    if (watchesCasters || has !== had) lookAgain();
+    had = has;
   });
   const turns = followTurns();
   /** Nothing of one scene may be worked on in the next. */
@@ -431,7 +442,10 @@ function startWatchers(): () => void {
     await publishRules().catch((err) => console.warn("Couldn't put the table's rules on the scene", err));
     await publishCalls().catch((err) => console.warn("Couldn't put the open rolls on the scene", err));
   };
-  const stopSettings = onDm("settings", () => void tell());
+  const stopSettings = onDm("settings", () => {
+    void tell();
+    lookAgain();
+  });
   // Saves the settings say are rolled at once, on somebody's turn
   let auto: ReturnType<typeof setTimeout> | undefined;
   let looking: Promise<unknown> = Promise.resolve();

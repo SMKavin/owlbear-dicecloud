@@ -12,11 +12,11 @@ import { type Dealt, type Shot, type Whose, ask } from "../obr/ask";
 import { inOwlbear, getPlayer, whenReady } from "../obr/env";
 import { CALLS_KEY, type OpenCall, readOpenCalls } from "../obr/openCalls";
 import { publishCard } from "../obr/rollLog";
-import { type PartyMember, getEveryone } from "../obr/party";
+import { type PartyMember, getEveryone, hasCharacter } from "../obr/party";
 import { readLink } from "../obr/ids";
 import { leaveNote, newNoteId } from "../obr/inbox";
 import { readBubbleStats, readHpNote, writeBubbleStats, writeHpNote } from "../obr/bubbles";
-import { type Call, type CallDone, type Called, type HpDone, askWords, avoided, halves, isDecided, judged, openCallOf, outcomeText, plainly, shareOf, toRoll } from "./calls";
+import { type Call, type CallDone, type Called, type HpDone, type WhoseAsk, askWords, avoided, halves, isDecided, judged, openCallOf, outcomeText, plainly, shareOf, toRoll } from "./calls";
 import { type Share, dealTo, hitEntries, rollScaled, shotsFrom } from "./casting";
 import { endConcentrationOn, rollSaves, rollSpellAttacks, sizeUp, struckAt } from "./fightStore";
 import { changeInstanceOn, updateInstance } from "./instanceStore";
@@ -99,7 +99,7 @@ export async function publishCalls(): Promise<void> {
 /** Who rolls for a character: the player who has it here. A player before the GM, who may have a copy of the sheet. */
 export function playerFor(character: string | undefined, owner: string | undefined, everyone: readonly Pick<PartyMember, "id" | "name" | "role" | "info">[]): { id: string; name: string } | undefined {
   if (!character) return undefined;
-  const have = everyone.filter((m) => m.info?.characters.some((c) => c.id === character));
+  const have = everyone.filter((m) => hasCharacter(m, character));
   // (Whoever linked its token and is here has it as well, though their browser hasn't said so yet)
   const best = have.find((m) => m.role === "PLAYER" && m.id === owner) ?? have.find((m) => m.role === "PLAYER") ?? have.find((m) => m.id === owner) ?? have[0] ?? everyone.find((m) => m.id === owner);
   return best && { id: best.id, name: best.name };
@@ -145,6 +145,20 @@ export async function openCall(n: NewCall): Promise<Call> {
   if (call.asked) await rollCall(call.id, "auto");
   else await settleIfClear(call.id);
   return (await loadCalls()).find((c) => c.id === call.id) ?? call;
+}
+
+/** Whose characters' tokens only the DM can say (handOver.ts): these questions, and no others. `about`: only what's asked about this one changes. */
+export async function askWhose(asks: readonly WhoseAsk[], about?: string): Promise<void> {
+  const key = (a: WhoseAsk | undefined) => JSON.stringify(a);
+  const wanted = asks.map(key);
+  const old = (list: readonly Call[]) => list.filter((c) => c.whose && (about === undefined || c.whose.character === about) && !wanted.includes(key(c.whose)));
+  const more = (list: readonly Call[]) => asks.filter((a) => !list.some((c) => key(c.whose) === key(a)));
+  const now = await loadCalls();
+  if (!old(now).length && !more(now).length) return;
+  await change((list) => {
+    for (const c of old(list)) list.splice(list.indexOf(c), 1);
+    for (const whose of more(list)) list.push({ id: newId("c"), at: Date.now(), room: roomNow(), title: whose.name, maybe: `Whose is ${whose.name}?`, who: [], whose });
+  });
 }
 
 /** How many hit points of creatures it reaches: the DM's own Sleep. */

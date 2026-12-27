@@ -70,6 +70,17 @@ export interface HpDone {
 /** Where an effect went, to take it back. */
 export type Made = { on: "fight"; id: string } | { on: "monster"; token: string; id: string } | { on: "sheet"; token?: string; character: string; player?: string; id: string };
 
+/** Whose a character is, when only the DM can say (handOver.ts). */
+export interface WhoseAsk {
+  character: string;
+  /** What it's called. */
+  name: string;
+  /** Whose its token is so far: the DM's, a player's who isn't here, or one's who doesn't have the character any more. */
+  from: { id: string; name?: string; is: "dm" | "away" | "without" };
+  /** Those who have it. */
+  to: { id: string; name: string }[];
+}
+
 export interface CallDone {
   at: number;
   /** What came of it, a line for each. */
@@ -123,6 +134,8 @@ export interface Call {
   maybe?: string;
   /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no. (`maybe` is what the DM is told.) */
   request?: boolean;
+  /** Not a roll: whose a character's tokens are. */
+  whose?: WhoseAsk;
   /** An aura: how near they are to it. */
   near?: number;
   /** ...and what's remembered of whoever saves: they're safe from it for a day. */

@@ -15,6 +15,7 @@ import { loadSettings } from "../storage";
 import { alone } from "./alone";
 import type { PlayerInfo } from "./env";
 import { type TokenVitals, VITALS_KEY, readLink, readVitals } from "./ids";
+import { readInbox } from "./inbox";
 import { type VitalsUpdate, linkedTokens, readBubbles, writeVitalsToTokens } from "./tokens";
 
 interface Numbers {
@@ -50,6 +51,9 @@ export function editOf(item: Pick<Item, "id" | "metadata">): TokenEdit | undefin
   const now = readBubbles(item);
   return was && differ(was, now) ? { token: item.id, at: was.at, was, now } : undefined;
 }
+
+/** It was somebody else's until now (dm/handOver.ts): what's on it is for the sheet to look at first, see myCharacters.ts. */
+const justHandedOver = (item: Pick<Item, "metadata">) => readInbox(item.metadata).some((n) => n.had);
 
 const KEYS = ["hp", "maxHp", "ownMax", "tempHp", "quiet", "ac", "acFrom", "armored", "conc", "concAt", "ds", "init", "initAdv", "dex", "has", "fx", "def", "saves", "mods", "skills", "passive", "dc", "cast", "lvl", "cls"] as const satisfies readonly (keyof Vitals)[];
 
@@ -110,7 +114,7 @@ export class VitalsKeeper {
     const edited = new Set<string>();
     const linked: string[] = [];
     for (const item of items) {
-      if (!this.owns(item)) continue;
+      if (!this.owns(item) || justHandedOver(item)) continue;
       const { characterId } = readLink(item.metadata)!;
       if (!item.metadata[VITALS_KEY]) {
         // Newly linked (by the GM from the Party page, say): show its HP and AC on it now
@@ -174,7 +178,7 @@ export class VitalsKeeper {
 
   private async write(characterId: string, vitals: Vitals, tries = 3): Promise<void> {
     const { syncBubbles } = loadSettings();
-    const tokens = (await linkedTokens(characterId)).filter((t) => this.owns(t));
+    const tokens = (await linkedTokens(characterId)).filter((t) => this.owns(t) && !justHandedOver(t));
     // Somebody dealt damage a moment ago, and it isn't on the sheet yet: that first
     if (syncBubbles) for (const t of tokens) this.look(characterId, t);
     if (syncBubbles && this.pending.get(characterId)?.length) return this.take(characterId);

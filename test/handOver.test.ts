@@ -1,0 +1,252 @@
+// @vitest-environment jsdom
+/** Whose a character's tokens are: the DM's browser hands a link over to the player who has the character. */
+import "fake-indexeddb/auto";
+import type { Item } from "@owlbear-rodeo/sdk";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
+
+import { rawFixture } from "./helpers";
+import { type FakePlayer, table } from "./fakeOwlbear";
+import { loadCalls } from "../src/dm/callStore";
+import { openCallOf } from "../src/dm/calls";
+import { choiceOf, handOver, loadSaid, sayNot, sayWhose, whoseIs } from "../src/dm/handOver";
+import { dmSet } from "../src/dm/store";
+import { BUBBLES_KEY, INBOX_KEY, LINK_KEY, PARTY_KEY, type TokenLink, VITALS_KEY, readLink, readVitals } from "../src/obr/ids";
+import { readInbox } from "../src/obr/inbox";
+import { needsTheDm } from "../src/obr/rollPrompt";
+import { type PartyMember, fitParty, hasCharacter, readParty } from "../src/obr/party";
+import { VitalsKeeper } from "../src/obr/vitals";
+import { ownFrom } from "../src/sheet/ownEffects";
+import { CharacterStore } from "../src/sheet/store";
+import { DEFAULT_SETTINGS } from "../src/storage";
+
+const ID = "TestCreature12345";
+const has = (...ids: string[]) => ({ v: 1 as const, characters: ids.map((id) => ({ id, name: `The ${id}`, updatedAt: 1 })), updatedAt: 1 });
+const member = (id: string, name: string, ids?: string[], role: "GM" | "PLAYER" = "PLAYER"): PartyMember => ({ id, name, color: "#fff", role, info: ids && has(...ids) });
+const GINA = member("gm", "Gina", ["wiz"], "GM");
+const by = (ownerId: string, ownerName?: string): TokenLink => ({ characterId: "wiz", name: "Wizard", ownerId, ownerName });
+
+describe("whose a token is", () => {
+  it("the DM linked it: the one player who has the character gets it", () => {
+    expect(whoseIs(by("gm", "Gina"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", ["bob"])])).toEqual({ to: { id: "ana", name: "Ana" } });
+    // Nobody has it, or nobody has said so yet
+    expect(whoseIs(by("gm"), [GINA, member("ana", "Ana", ["bob"]), member("ben", "Ben")])).toBeUndefined();
+  });
+
+  it("a player who has it keeps it, whoever has a copy", () => {
+    expect(whoseIs(by("ana"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", ["wiz"])])).toBeUndefined();
+    // Their browser hasn't said yet what it has
+    expect(whoseIs(by("ana"), [GINA, member("ana", "Ana"), member("ben", "Ben", ["wiz"])])).toBeUndefined();
+  });
+
+  it("a player who isn't here doesn't lose it to somebody with a copy: the DM is asked, once", () => {
+    const here = [GINA, member("ben", "Ben", ["wiz"])];
+    expect(whoseIs(by("ana", "Ana"), here)).toEqual({ ask: [{ id: "ben", name: "Ben" }] });
+    expect(whoseIs(by("ana", "Ana"), here, { not: ["ana>ben"] })).toBeUndefined();
+    // Somebody else who has it: that's another question
+    expect(whoseIs(by("ana", "Ana"), [...here, member("cid", "Cid", ["wiz"])], { not: ["ana>ben"] })).toEqual({ ask: [{ id: "cid", name: "Cid" }] });
+    expect(whoseIs(by("ana", "Ana"), here, { keeper: { id: "ben", name: "Ben" } })).toEqual({ to: { id: "ben", name: "Ben" } });
+  });
+
+  it("the same player with another login has it back by itself", () => {
+    expect(whoseIs(by("ana", "Ana"), [GINA, member("ana-2", " ana ", ["wiz"]), member("ben", "Ben", ["wiz"])])).toEqual({ to: { id: "ana-2", name: " ana " } });
+    // Two of that name: nobody can tell
+    expect(whoseIs(by("ana", "Ana"), [GINA, member("ana-2", "Ana", ["wiz"]), member("ana-3", "Ana", ["wiz"])])).toEqual({ ask: [{ id: "ana-2", name: "Ana" }, { id: "ana-3", name: "Ana" }] });
+    expect(whoseIs(by("ana"), [GINA, member("x", "", ["wiz"])])).toEqual({ ask: [{ id: "x", name: "" }] });
+  });
+
+  it("two have it: what the DM says counts, and nothing before", () => {
+    const here = [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", ["wiz"])];
+    expect(whoseIs(by("gm"), here)).toEqual({ ask: [{ id: "ana", name: "Ana" }, { id: "ben", name: "Ben" }] });
+    const ben = { keeper: { id: "ben", name: "Ben" } };
+    expect(whoseIs(by("gm"), here, ben)).toEqual({ to: { id: "ben", name: "Ben" } });
+    expect(whoseIs(by("ana"), here, ben)).toEqual({ to: { id: "ben", name: "Ben" } });
+    expect(whoseIs(by("ben"), here, ben)).toBeUndefined();
+    // Their own: a character of the DM's that a player has looked at once
+    expect(whoseIs(by("gm"), here, { keeper: { id: "gm", name: "Gina" } })).toBeUndefined();
+  });
+
+  it("who the DM said isn't here, or hasn't got it any more", () => {
+    const ben = { keeper: { id: "ben", name: "Ben" } };
+    // Linked by the DM meanwhile: it waits for Ben
+    expect(whoseIs(by("gm"), [GINA, member("ana", "Ana", ["wiz"])], ben)).toBeUndefined();
+    // Ana linked it herself, and Ben isn't here to mind
+    expect(whoseIs(by("ana"), [GINA, member("ana", "Ana", ["wiz"])], ben)).toBeUndefined();
+    expect(whoseIs(by("ben", "Ben"), [GINA, member("ana", "Ana", ["wiz"])], ben)).toEqual({ ask: [{ id: "ana", name: "Ana" }] });
+    // Ben took the character off his list
+    expect(whoseIs(by("gm"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", [])], ben)).toEqual({ to: { id: "ana", name: "Ana" } });
+    expect(whoseIs(by("ben", "Ben"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", [])])).toEqual({ ask: [{ id: "ana", name: "Ana" }] });
+  });
+});
+
+describe("a player's list in the room", () => {
+  it("names the characters there's no room for by their ids", () => {
+    const long = (id: string) => ({ id, name: `${id} ${"long name ".repeat(9)}`, summary: "s".repeat(120), picture: `https://x/${"p".repeat(300)}.png`, updatedAt: 1 });
+    const ids = Array.from({ length: 8 }, (_, i) => `character-${i}`);
+    const info = fitParty({ v: 1, characters: ids.map(long), more: ["another", "one more"], updatedAt: 1 });
+    expect(info.characters.length).toBeLessThan(8);
+    expect(JSON.stringify(info).length).toBeLessThanOrEqual(3000);
+    const m = { info: readParty({ [PARTY_KEY]: info }) };
+    for (const id of [...ids, "another", "one more"]) expect(hasCharacter(m, id), id).toBe(true);
+    expect(hasCharacter(m, "somebody else's")).toBe(false);
+    expect(hasCharacter({ info: undefined }, "another")).toBe(false);
+  });
+});
+
+const ANA: FakePlayer = { id: "ana", name: "Ana", color: "#0f0", role: "PLAYER", connectionId: "c1", metadata: { [PARTY_KEY]: has(ID) } };
+const BEN: FakePlayer = { ...ANA, id: "ben", name: "Ben", connectionId: "c2" };
+const token = (id: string, owner: string, more: Record<string, unknown> = {}, ownerName = "Gina") =>
+  ({ id, type: "IMAGE", name: id, visible: true, layer: "CHARACTER", metadata: { [LINK_KEY]: { characterId: ID, name: "Wizard", ownerId: owner, ownerName }, ...more } }) as unknown as Item;
+const owner = (id: string) => readLink(table.item(id).metadata)?.ownerId;
+const cards = async () => (await loadCalls()).filter((c) => c.whose);
+
+describe("handing tokens over", () => {
+  beforeEach(async () => {
+    table.reset();
+    localStorage.clear();
+    await dmSet("settings", {});
+    await dmSet("calls", []);
+    await dmSet("keepers", {});
+    table.others = [ANA];
+  });
+
+  it("happens by itself, once, and is said once", async () => {
+    table.setItems([token("t1", "gm"), token("t2", "gm"), token("t3", "ana")]);
+    await handOver(table.items);
+    expect([owner("t1"), owner("t2"), readLink(table.item("t1").metadata)?.ownerName]).toEqual(["ana", "ana", "Ana"]);
+    expect(table.notices).toEqual(["Wizard's token goes by Ana's sheet now, because Ana has that character. You can change that on the Party page."]);
+    const { writes } = table;
+    await handOver(table.items);
+    expect([table.writes, table.notices.length, (await cards()).length]).toEqual([writes, 1, 0]);
+  });
+
+  it("not if the DM doesn't want that", async () => {
+    await dmSet("settings", { handOver: false });
+    table.setItems([token("t1", "gm")]);
+    await handOver(table.items);
+    expect(owner("t1")).toBe("gm");
+    // By hand it goes on
+    await sayWhose(ID, ANA);
+    expect(owner("t1")).toBe("ana");
+  });
+
+  it("two have the character: the DM says whose it is, on a card players hear nothing of", async () => {
+    table.others = [ANA, BEN];
+    table.setItems([token("t1", "gm")]);
+    await handOver(table.items);
+    await handOver(table.items);
+    expect(owner("t1")).toBe("gm");
+    const [card, ...more] = await cards();
+    expect([card.whose?.to.map((x) => x.name), more.length, needsTheDm(card), openCallOf(card, true)]).toEqual([["Ana", "Ben"], 0, true, undefined]);
+    await sayWhose(ID, BEN);
+    expect([owner("t1"), (await cards()).length]).toEqual(["ben", 0]);
+    // The next one the DM links goes the same way
+    table.setItems([...table.items, token("t2", "gm")]);
+    await handOver(table.items);
+    expect(owner("t2")).toBe("ben");
+    // ...and it can always be changed
+    await sayWhose(ID, ANA);
+    await handOver(table.items);
+    expect([owner("t1"), owner("t2")]).toEqual(["ana", "ana"]);
+  });
+
+  it("somebody with a copy while its player isn't here: asked once, and forgotten when they're back", async () => {
+    table.others = [BEN];
+    table.setItems([token("t1", "ana", {}, "Ana")]);
+    await handOver(table.items);
+    expect([(await cards()).map((c) => c.whose?.from), owner("t1")]).toEqual([[{ id: "ana", name: "Ana", is: "away" }], "ana"]);
+    table.others = [ANA, BEN];
+    await handOver(table.items);
+    expect(await cards()).toEqual([]);
+    table.others = [BEN];
+    await handOver(table.items);
+    const [again] = await cards();
+    await sayNot(again.whose!);
+    expect(await cards()).toEqual([]);
+    await handOver(table.items);
+    expect([(await cards()).length, owner("t1")]).toEqual([0, "ana"]);
+    expect((await loadSaid())[ID]).toEqual({ not: ["ana>ben"] });
+  });
+
+  it("what the Party page offers: nothing where there's nothing to choose", () => {
+    const here = [GINA, member("ana", "Ana", ["wiz"])];
+    expect(choiceOf("wiz", [], here)).toBeUndefined();
+    expect(choiceOf("wiz", [by("ana")], [member("gm", "Gina", [], "GM"), member("ana", "Ana", ["wiz"])])).toBeUndefined();
+    // The DM has a copy: it may be theirs
+    expect(choiceOf("wiz", [by("ana", "Ana")], here)).toEqual({ now: { id: "ana", name: "Ana" }, could: [{ id: "ana", name: "Ana" }, { id: "gm", name: "Gina" }] });
+    const two = [...here, member("ben", "Ben", ["wiz"])];
+    expect(choiceOf("wiz", [], two)?.now).toBeUndefined();
+    expect(choiceOf("wiz", [], two, { keeper: { id: "ben", name: "Ben" } })?.now).toEqual({ id: "ben", name: "Ben" });
+    expect(choiceOf("wiz", [by("dan", "Dan")], here)).toEqual({ now: { id: "dan", name: "Dan" }, away: true, could: [{ id: "ana", name: "Ana" }, { id: "gm", name: "Gina" }] });
+  });
+});
+
+describe("what was on the token goes along", () => {
+  let ana: CharacterStore;
+  let keeper: VitalsKeeper;
+  const bubble = () => (table.item("t1").metadata[BUBBLES_KEY] as Record<string, unknown>)["health"];
+  const takes = () => {
+    const said = ana.takeNotes(readInbox(table.item("t1").metadata));
+    table.edit("t1", (i) => void delete i.metadata[INBOX_KEY]);
+    return said;
+  };
+  /** As the DM's copy of the sheet left it. */
+  const kept = (more: Record<string, unknown> = {}) => ({
+    [VITALS_KEY]: { hp: 11, maxHp: 44, tempHp: 0, updatedAt: 5, ...more },
+    [BUBBLES_KEY]: { health: 11, "max health": 44, "temporary health": 0 },
+  });
+
+  beforeEach(async () => {
+    table.reset();
+    localStorage.clear();
+    await dmSet("settings", {});
+    await dmSet("keepers", {});
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(rawFixture()), { status: 200, headers: { "Content-Type": "application/json" } })));
+    ana = new CharacterStore(ID, { settings: DEFAULT_SETTINGS, account: undefined });
+    await ana.load({ live: false });
+    table.others = [ANA];
+    keeper = new VitalsKeeper({ me: () => ({ id: "ana" }), storeFor: async () => ana });
+  });
+
+  it("the sheet's numbers count from then on, and the DM's copy of it writes nothing more", async () => {
+    table.setItems([token("t1", "gm", kept())]);
+    const dms = new VitalsKeeper({ me: () => ({ id: "gm" }), storeFor: async () => ana });
+    await handOver(table.items);
+    await keeper.itemsChanged(table.items);
+    // (What was on the token is looked at first)
+    expect(bubble()).toBe(11);
+    takes();
+    await keeper.publish(ID, ana);
+    expect([bubble(), readVitals(table.item("t1").metadata)?.hp]).toEqual([34, 34]);
+    ana.setVitals({ hp: 20 });
+    await dms.publish(ID, ana);
+    expect(bubble()).toBe(34);
+    await keeper.publish(ID, ana);
+    expect(bubble()).toBe(20);
+  });
+
+  it("effects the sheet doesn't have yet go on it, and a spell it holds goes on", async () => {
+    const fx = [
+      { ...ownFrom({ name: "Blinded" }), id: "o1", at: 3 },
+      { ...ownFrom({ name: "Haste" }), id: "o2", at: 3 },
+      { ...ownFrom({ name: "Poisoned" }), id: "o3", at: 3 },
+    ];
+    ana.addEffects([ownFrom({ name: "Poisoned", note: "her own" })]);
+    table.setItems([token("t1", "gm", kept({ fx, conc: "Haste", concAt: 77 }))]);
+    await handOver(table.items);
+    const said = takes();
+    expect(ana.effects.map((e) => [e.name, e.id === "o3"])).toEqual([["Poisoned", false], ["Blinded", false], ["Haste", false]]);
+    expect(said).toHaveLength(2);
+    expect([ana.state.concentration?.name, ana.vitals().conc, ana.vitals().concAt]).toEqual(["Haste", "Haste", 77]);
+  });
+
+  it("a sheet that concentrates on something itself goes on with that", async () => {
+    ana.addEffects([ownFrom({ name: "Bless" })]);
+    const fx = [{ ...ownFrom({ name: "Haste" }), id: "o2", at: 3 }];
+    table.setItems([token("t1", "gm", kept({ fx, conc: "Haste", concAt: 77 }))]);
+    await handOver(table.items);
+    takes();
+    expect([ana.state.concentration?.name, ana.effects.map((e) => e.name)]).toEqual(["Bless", ["Bless"]]);
+  });
+});

@@ -12,7 +12,7 @@ import { addToCall, answerCall, changeCall, findCall, openCall, rollCall } from 
 import { notify } from "../obr/env";
 import { concentrationSeen } from "../obr/casters";
 import { pluginId, readLink, readVitals } from "../obr/ids";
-import { getPartyMembers, readParty } from "../obr/party";
+import { getPartyMembers, hasCharacter, readParty } from "../obr/party";
 import { heldBy, sameEffect } from "../rules";
 import { characterConcentration, findCombatant } from "./combat";
 import { advanceTurn, did, endEffect, freeFrom, loadCombat, noteRoll, putBack, setReaction, settleTodo, tryToEnd, whoIs } from "./fightStore";
@@ -26,19 +26,19 @@ async function belongsTo(asker: Asker, who: Whose | undefined): Promise<boolean>
   if (!who) return false;
   const state = await loadCombat();
   const token = who.token ?? (state && whoIs(state, who)?.tokenId);
+  const players = await OBR.party.getPlayers();
+  const hasIt = (character: string) => hasCharacter({ info: readParty(players.find((p) => p.id === asker.id)?.metadata) }, character);
   if (token) {
     const [item] = (await OBR.scene.isReady()) ? await OBR.scene.items.getItems([token]) : [];
     const link = readLink(item?.metadata);
     if (link && link.ownerId === asker.id) return true;
     if (link) {
       // Linked by the GM, who has a copy of the sheet: it's the character of the player who has it here
-      const players = await OBR.party.getPlayers();
       const gms = [await OBR.player.getId(), ...players.filter((p) => p.role === "GM").map((p) => p.id)];
-      return gms.includes(link.ownerId) && !!readParty(players.find((p) => p.id === asker.id)?.metadata)?.characters.some((c) => c.id === link.characterId);
+      return gms.includes(link.ownerId) && hasIt(link.characterId);
     }
   }
-  const player = (await OBR.party.getPlayers()).find((p) => p.id === asker.id);
-  return !!who.character && !!readParty(player?.metadata)?.characters.some((c) => c.id === who.character);
+  return !!who.character && hasIt(who.character);
 }
 
 const NOT_YOURS: Answer = { ok: false, text: "That character isn't yours." };

@@ -83,6 +83,12 @@ export const AUTOMATION: { title: string; of: { key: Switch; label: string; hint
       { key: "dropAt0", label: "Characters at 0 hit points are unconscious", hint: "Unconscious and Prone go on their sheet and token, damage counts as a failed death save, and healing wakes them." },
     ],
   },
+  {
+    title: "Tokens",
+    of: [
+      { key: "handOver", label: "A token goes by the sheet of the player who has its character", hint: "Also if you linked it, or if they're back with another Owlbear login. Their sheet keeps its hit points, and they hear when it's their turn. If two players have the character, or its player isn't here, you're asked. The Party page shows whose it is." },
+    ],
+  },
   { title: "After a fight", of: [{ key: "xp", label: "Work out the experience points", hint: "What the monsters that went down are worth, and each character's share. Players only see it if you tell them." }] },
 ];
 

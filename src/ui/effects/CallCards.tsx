@@ -12,6 +12,7 @@ import type { Hit } from "../../rules";
 import { findDef } from "../../rules";
 import { TokenPicture } from "../components";
 import { useApp } from "../context";
+import { WhoseCard } from "../dm/WhoseToken";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { creatureOf, useCreatures } from "./creatures";
@@ -213,6 +214,7 @@ export function CallCard({ call, bare }: { call: Call; bare?: boolean }) {
   }
 
   if (call.request && call.cast) return <RequestCard call={call} creatures={creatures} />;
+  if (call.whose) return <WhoseCard call={call} />;
 
   if (call.maybe) {
     const heals = !!call.harm?.dealt?.[0]?.full[0]?.heal;

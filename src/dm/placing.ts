@@ -8,7 +8,7 @@ import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import { type Cast, NoAnswer, type Whose, ask } from "../obr/ask";
 import { inOwlbear, whenReady } from "../obr/env";
 import { readLink } from "../obr/ids";
-import { type PartyMember, getPartyMembers } from "../obr/party";
+import { type PartyMember, getPartyMembers, hasCharacter } from "../obr/party";
 import { concOf, findDef, heldBy, paramsOf, titleOf } from "../rules";
 import { type OwnEffect, newEffectId, ownFrom } from "../sheet/ownEffects";
 import { loadCharacters } from "../storage";
@@ -77,7 +77,7 @@ const sameCreature = (a: Whose | undefined, b: Whose) => !!a && ((!!a.token && a
 /** The player who has a character, to ask their browser. */
 export function ownerOf(character: string, items: readonly Item[], members: readonly PartyMember[]): string | undefined {
   const link = items.map((i) => readLink(i.metadata)).find((l) => l?.characterId === character);
-  return link?.ownerId ?? members.find((m) => m.info?.characters.some((c) => c.id === character))?.id;
+  return link?.ownerId ?? members.find((m) => hasCharacter(m, character))?.id;
 }
 
 /** Put it on one creature that keeps its own effects. Returns why it couldn't be, or where it went. */
