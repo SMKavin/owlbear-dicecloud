@@ -1,18 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <!-- For the list of extensions: a character sheet and a golden d20. In white, for the room's toolbar: icon.svg -->
+  <!-- For the list of extensions, and the browser tab: a character sheet and a golden d20. In white, for the room's toolbar: icon.svg -->
   <linearGradient id="violet" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="128"><stop stop-color="#8a64f0"/><stop offset="1" stop-color="#5a34c0"/></linearGradient>
   <rect width="128" height="128" rx="28" fill="url(#violet)"/>
   <g transform="rotate(-6 54 62)">
     <path fill="#fff7e8" d="M27 11h41l22 22v74a6 6 0 0 1-6 6H27a6 6 0 0 1-6-6V17a6 6 0 0 1 6-6Z"/>
     <path fill="#ead8b8" d="m68 11 22 22H74a6 6 0 0 1-6-6Z"/>
     <rect x="30" y="21" width="30" height="32" rx="5" fill="#ddd0fa"/>
-    <path fill="#7f60d6" d="M45 27a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13ZM33 53a12 12 0 0 1 24 0Z"/>
+    <path fill="#7f60d6" d="M45 27a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13ZM34 53a11 12 0 0 1 22 0Z"/>
     <path fill="none" stroke="#a791e0" stroke-width="6" stroke-linecap="round" d="M33 65h36M33 78h26M33 91h18"/>
   </g>
   <!-- The die: a rim in the colour behind it, then its faces, lit from the upper left -->
   <path fill="url(#violet)" stroke="url(#violet)" stroke-width="10" d="M84 50 113.4 67V101L84 118 54.6 101V67Z"/>
   <path fill="#ffb52e" d="M84 50 113.4 67V101L84 118 54.6 101V67Z"/>
-  <path fill="#ffe08a" d="M84 63 65.8 94.5 54.6 67ZM84 50V63L54.6 67Z"/>
+  <path fill="#ffe08a" d="M84 63 65.8 94.5 54.6 67Z"/>
+  <path fill="#ffd466" d="M84 50V63L54.6 67Z"/>
   <path fill="#ffcb52" d="M84 63 102.2 94.5H65.8ZM54.6 67 65.8 94.5 54.6 101Z"/>
   <path fill="#ffc03a" d="M84 50 113.4 67 84 63Z"/>
   <path fill="#ec971b" d="M113.4 67V101L102.2 94.5Z"/>
