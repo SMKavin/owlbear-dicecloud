@@ -13,6 +13,7 @@ import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { getPlayer, inOwlbear, whenReady } from "../obr/env";
 import { FIGHT_CHANNEL, FIGHT_KEY, INIT_ROLL_KEY, IN_FIGHT_KEY, pluginId, readLink, readVitals } from "../obr/ids";
 import { type SheetNote, leaveNote, newNoteId } from "../obr/inbox";
+import { readRules } from "../obr/openCalls";
 import { publishCard } from "../obr/rollLog";
 import { RandomDice } from "../engine/dice";
 import { d20Result } from "../engine/executor";
@@ -1042,8 +1043,9 @@ function handOver(state: CombatState, ctx: Ctx, back = false) {
  * End the fight: its effects end with it, and the conditions and pictures
  * they gave; those that last longer stay with whoever they're on (Mage
  * Armor goes to the character's sheet). What anyone is concentrating on
- * stays (Hex lasts an hour, fight or no fight). Initiative rolls are used
- * up: the next fight needs new ones. Returns the state, for undo.
+ * stays (Hex lasts an hour, fight or no fight); a character's sheet lets go
+ * of what's over by itself. Initiative rolls are used up: the next fight
+ * needs new ones. Returns the state, for undo.
  */
 export async function endCombat(): Promise<CombatState | undefined> {
   let last: readonly Item[] = [];
@@ -1103,6 +1105,9 @@ export async function restoreCombat(state: CombatState) {
     for (const e of state.effects) {
       applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add: add.filter((x) => !ctx.has(t, x, state)) })), ctx);
       addEffectMarkers(state, e, ctx);
+      // Its caster's sheet let go of it: a spell of a minute was over with the fight
+      const source = findCombatant(state, e.source);
+      if (e.concentration && source && !ctx.concentration(source)) ctx.setConcentration(source, heldBy(e.name));
     }
     // Rolls made since then still count as looked at
     state.rolls = { ...(state.rolls ?? {}), ...(now?.rolls ?? {}) };
@@ -2028,28 +2033,34 @@ export interface Hurt {
   dropped?: boolean;
 }
 
+/** Damage ends it: Sleep, Armor of Agathys once its temporary hit points are gone, a rage at 0 hit points. */
+const endsHurt = (e: Pick<Effect, "name" | "pick" | "level" | "num">, h: Hurt): boolean => endsWith(e, "hurt") || (h.bare && endsWith(e, "temp")) || (!!h.dropped && endsWith(e, "down"));
+
 /** What damage means for the effects on someone: Sleep ends, a poisoned sleeper wakes, Tasha's laughter gets another save. */
-function hurtMatters(e: Pick<Effect, "name" | "pick" | "level" | "num" | "again" | "conditions">, bare: boolean): boolean {
+function hurtMatters(e: Pick<Effect, "name" | "pick" | "level" | "num" | "again" | "conditions">, h: Hurt): boolean {
   const again = againFor(e);
-  return endsWith(e, "hurt") || (bare && endsWith(e, "temp")) || (!!findDef(e.name)?.def.wakes && e.conditions.includes("unconscious")) || !!again?.hurt || again?.at === "hurt";
+  return endsHurt(e, h) || (!!findDef(e.name)?.def.wakes && e.conditions.includes("unconscious")) || !!again?.hurt || again?.at === "hurt";
 }
 
 /** These were hurt (or their hit points fell for good): what ends with it, who wakes, and the saves that are due. */
-export async function wereHurt(hurt: readonly Hurt[]) {
+export async function wereHurt(blows: readonly Hurt[]) {
   const state = await loadCombat();
+  // (Some tables leave it to themselves what 0 hit points mean)
+  const down = blows.some((h) => h.dropped) && readRules(await OBR.scene.getMetadata()).at0;
+  const hurt = blows.map((h) => ({ ...h, dropped: h.dropped && down }));
   const about = (s: CombatState, h: Hurt) => {
     const c = combatantForToken(s, h.token);
-    return c ? s.effects.filter((e) => e.targets.includes(c.id) && hurtMatters(e, h.bare)) : [];
+    return c ? s.effects.filter((e) => e.targets.includes(c.id) && hurtMatters(e, h)) : [];
   };
-  for (const h of hurt) await endOwnOf(h.token, (e) => !e.mine && (endsWith(e, "hurt") || (h.bare && endsWith(e, "temp"))));
+  for (const h of hurt) await endOwnOf(h.token, (e) => !e.mine && endsHurt(e, h));
   if (!state || !hurt.some((h) => about(state, h).length)) return;
   await changeCombat((s, ctx) => {
     for (const h of hurt) {
       const c = combatantForToken(s, h.token);
       if (!c) continue;
       for (const e of about(s, h)) {
-        if (endsWith(e, "hurt") || (h.bare && endsWith(e, "temp"))) {
-          free(s, ctx, e, c.id, h.bare && !endsWith(e, "hurt") ? "its temporary hit points are gone" : "it was hurt");
+        if (endsHurt(e, h)) {
+          free(s, ctx, e, c.id, endsWith(e, "hurt") ? "it was hurt" : h.bare && endsWith(e, "temp") ? "its temporary hit points are gone" : "it dropped to 0 hit points");
           continue;
         }
         if (findDef(e.name)?.def.wakes && e.conditions.includes("unconscious")) wake(s, ctx, e, c);

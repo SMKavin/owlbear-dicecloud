@@ -133,6 +133,14 @@ export function storedConditions(metadata: Record<string, unknown> | undefined):
   return stringList(metadata?.[CONDITIONS_KEY]);
 }
 
+/** On a token: the Condition Markers pictures shown for effects its creature keeps itself (see showOwnEffects). */
+export const SHOWN_KEY = pluginId("shown");
+
+/** Those pictures, by the names conditions go by. */
+export function shownForEffects(metadata: Record<string, unknown> | undefined): string[] {
+  return stringList(metadata?.[SHOWN_KEY]);
+}
+
 /** The monster on a token, or undefined if it isn't one (this version's kind). */
 export function readInstance(item: Pick<Item, "id" | "metadata" | "visible">): MonsterInstance | undefined {
   const r = record(item.metadata);

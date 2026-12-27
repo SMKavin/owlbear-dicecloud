@@ -4,17 +4,20 @@
  * locally and, when logged in with edit rights, back to DiceCloud.
  */
 import { DiceCloudError, fetchCreature } from "../dicecloud/api";
-import { activeCopies, changesTheSheet, countsNow } from "../dicecloud/effects";
+import { activeCopies, changesTheSheet, countsNow, onCharacter } from "../dicecloud/effects";
 import { type DocRef, getLive } from "../dicecloud/live";
 import type { LibrarySearch } from "../dicecloud/library";
-import { descendants, normalizeCharacter, propTitle } from "../dicecloud/normalize";
+import { ancestors, descendants, normalizeCharacter, propTitle } from "../dicecloud/normalize";
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
+import { without } from "../dicecloud/without";
 import type { StateChange } from "../engine/executor";
+import { inWords } from "../engine/format";
 import type { PropView } from "../engine/scope";
 import { type Defenses, type On, type Situation, cannot, maxHpWith, situationKey } from "../engine/situation";
-import { type Ending, type Fx, type TurnMod, condsOf, endsWith, findDef, fxOf, heldBy, leavesMore, onlyOffers, paramsOf, sameEffect, titleOf } from "../rules";
+import { type Ending, type Fx, type TurnMod, condsOf, endsWith, entryFor, findDef, fxOf, heldBy, leavesMore, onlyOffers, paramsOf, sameEffect, titleOf } from "../rules";
 import type { SheetNote } from "../obr/inbox";
 import type { TokenEdit } from "../obr/vitals";
+import { alone } from "../obr/alone";
 import { background } from "../obr/tab";
 import {
   Account,
@@ -27,13 +30,15 @@ import {
   saveSnapshot,
   writeJSON,
 } from "../storage";
-import { HOURS } from "../rules/build";
+import { HOURS, MIN } from "../rules/build";
+import { COMING_MS, type Copy, type Named, type NowOn, SHEET, UNANSWERED_MS, askAgain, compare, done, ended, failed, helpsCaster, isComing, isDue, isFor, isLeftOver, isLost, isMissing, isToEnd, isUnsaved, isWaiting, judge, lastsFor, nextLook, sameNote, stillNeeded, sureAt, todo, usedAgain } from "./copies";
 import { Sheet, buildSheet } from "./model";
 import { abilityModifiers, acParts, classLevels, defensesOf, passives, saveBonuses, skillBonuses, spellNumbers } from "./numbers";
-import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, overAfter, ownFrom, putOn, rollGift, timePasses, turnsByItself } from "./ownEffects";
+import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, overAfter, ownFrom, putOn, rollGift, same, timePasses, turnsByItself } from "./ownEffects";
 import {
   type DeathSaveCount,
   LocalState,
+  type Over,
   concentrationDC,
   computeAttributeDamage,
   distributeHealth,
@@ -48,14 +53,17 @@ import {
 
 /** The effect a character has while it's at 0 hit points. */
 export const AT_ZERO = "at0";
+/** What keeps a barbarian on their feet then. */
+const RAGES_ON = "Rage Beyond Death";
 /** Whether this table does that by itself (a setting of the GM's, on the scene). */
 let countsZero: () => boolean = () => true;
 export function followTableRules(atZero: () => boolean) {
   countsZero = atZero;
 }
 
-/** How many changes made on tokens a sheet remembers (see editFromToken). */
+/** How many changes made on tokens a sheet remembers (see editFromToken), and how many blows that ended something. */
 const TOKEN_EDITS = 24;
+const BLOWS = 5;
 
 export type LiveStatus = "off" | "connecting" | "live" | "unavailable";
 
@@ -133,6 +141,8 @@ export interface Gift {
 
 type Listener = () => void;
 
+const reasonOf = (err: unknown): string => (err as Error)?.message || String(err);
+
 const ignoredKey = (characterId: string) => `ignored.${characterId}`;
 
 /** Effects and conditions the player doesn't want counted for this character. */
@@ -147,23 +157,38 @@ export function setIgnored(characterId: string, on: On, ignored: boolean) {
   writeJSON(ignoredKey(characterId), list.length ? list.slice(-20) : undefined);
 }
 
-/** How long an applied effect counts as active while DiceCloud sends it back. */
-const APPLY_WAIT_MS = 15_000;
+/** The copy of a character another page saved may be this much older than it says: its data was on the way. */
+const SNAPSHOT_MS = 30_000;
+/** What's on the character is only worth remembering as "from before" while it's this fresh. */
+const FRESH_MS = 60_000;
+/** What one tab saves takes a moment to reach the others. */
+const TABS_MS = 30;
 /**
  * How long a change counts as saved after DiceCloud accepts it, while its
  * live update is on the way (live updates are batched for a quarter second).
  */
 const SETTLE_MS = 1500;
 
+/** What was used: a spell with its slot's level, an action. */
+export interface Used {
+  name: string;
+  level?: number;
+}
+
 export class CharacterStore {
+  /** The character as the sheet shows it: without DiceCloud's copies of effects that are over. */
   char?: CharacterData;
+  /** ...and as DiceCloud has it. */
+  private server?: CharacterData;
+  /** It's at least as new as this. */
+  private asOf = 0;
+  /** What `char` was made of. */
+  private shown?: { from: CharacterData; without: string };
   state: LocalState;
   status: StoreStatus = { loading: true, live: "off", pendingWrites: 0 };
   private settings: Settings;
   private account?: Account;
   private listeners = new Set<Listener>();
-  /** Effect templates sent to DiceCloud to apply, and when (until the copy arrives). */
-  private applying = new Map<string, number>();
   /** Properties DiceCloud just saved, and when, until its live update brings them */
   private settling = new Map<string, number>();
   private version = 0;
@@ -172,9 +197,14 @@ export class CharacterStore {
   private stopLive?: () => void;
   private stopStorage?: () => void;
   private refreshTimer?: ReturnType<typeof setTimeout>;
+  private copyTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
   /** What the fight and the token have on the character, as whoever shows the sheet found it. */
   private outside: Situation = [];
+  /** The fight on this scene. */
+  private fight?: string;
+  /** How to put back what ended with the last fight, if the GM takes its end back. */
+  private overWith?: { fight: string; back: () => void };
 
   constructor(
     public readonly id: string,
@@ -186,7 +216,9 @@ export class CharacterStore {
     this.state = { ...emptyState(), ...readJSON<Partial<LocalState>>(`state.${id}`, {}) };
     this.stopStorage = onStorageKey(`state.${id}`, () => {
       this.state = { ...emptyState(), ...readJSON<Partial<LocalState>>(`state.${id}`, {}) };
+      this.show();
       this.bump();
+      this.lookLater();
     });
   }
 
@@ -242,11 +274,14 @@ export class CharacterStore {
   updateSettings(settings: Settings) {
     this.settings = settings;
     this.bump();
+    this.tend();
   }
 
   updateAccount(account: Account | undefined) {
     this.account = account;
     this.bump();
+    // What ended while nobody was logged in
+    this.tend();
   }
 
   get canWrite(): boolean {
@@ -277,7 +312,7 @@ export class CharacterStore {
     const snap = await loadSnapshot(this.id);
     if (snap && !this.char) {
       try {
-        this.setData(snap.data, snap.fetchedAt);
+        this.setData(snap.data, snap.fetchedAt, snap.fetchedAt - SNAPSHOT_MS);
       } catch (err) {
         console.warn("Cached character couldn't be read", err);
       }
@@ -293,23 +328,32 @@ export class CharacterStore {
     const snap = await loadSnapshot(this.id);
     if (!snap || this.disposed || (this.char && snap.fetchedAt <= (this.status.lastFetched ?? 0))) return;
     try {
-      this.setData(snap.data, snap.fetchedAt);
+      this.setData(snap.data, snap.fetchedAt, snap.fetchedAt - SNAPSHOT_MS);
     } catch (err) {
       console.warn("Cached character couldn't be read", err);
     }
   }
 
-  private setData(data: ApiCreatureResponse, fetchedAt: number) {
-    const char = normalizeCharacter(data, { creatureId: this.id, fetchedAt });
-    this.char = char;
-    this.settleApplying();
+  /** `asOf`: DiceCloud had it like this then, or later. */
+  private setData(data: ApiCreatureResponse, fetchedAt: number, asOf = fetchedAt) {
+    const before = this.server;
+    this.server = normalizeCharacter(data, { creatureId: this.id, fetchedAt });
+    this.asOf = asOf;
+    // (Another page may have changed something since)
+    this.fresh();
+    this.show();
+    const copies = this.lookAtCopies(before);
     this.reconcile();
     // This update carries what was just saved: what's still different is unsaved
     this.settling.clear();
     this.status = { ...this.status, loading: false, error: undefined, lastFetched: fetchedAt };
-    // Healed in DiceCloud itself
-    if (this.editable && this.wakeUp()) return this.saveState();
-    this.bump();
+    // Healed in DiceCloud itself, or an effect was taken off there
+    if (this.editable && (copies || this.wakeUp())) this.saveState();
+    else {
+      this.bump();
+      this.tend();
+    }
+    this.keepTime(Date.now() - UNANSWERED_MS);
   }
 
   /**
@@ -326,10 +370,11 @@ export class CharacterStore {
   /** Fetch fresh data over REST. */
   async refresh() {
     try {
+      const asked = Date.now();
       const data = await fetchCreature(this.id, { token: this.account?.token, url: this.settings.dicecloudUrl });
       if (this.disposed) return;
       const now = Date.now();
-      this.setData(data, now);
+      this.setData(data, now, asked);
       void saveSnapshot(this.id, data, now);
       this.setStatus({ refreshError: undefined, sharedFrom: undefined });
     } catch (err) {
@@ -383,6 +428,7 @@ export class CharacterStore {
     this.stopLive?.();
     this.stopStorage?.();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    if (this.copyTimer) clearTimeout(this.copyTimer);
     this.listeners.clear();
   }
 
@@ -401,14 +447,18 @@ export class CharacterStore {
     if (stored.updatedAt === undefined || stored.updatedAt === this.state.updatedAt) return;
     this.state = { ...emptyState(), ...stored };
     this.cached = undefined;
+    this.show();
   }
 
   private saveState() {
     this.wakeUp();
+    // Whatever has just changed: DiceCloud's copies end with their effects, and come back with them
+    this.matchCopies();
     this.cached = undefined;
     this.state = { ...this.state, updatedAt: Math.max(Date.now(), (this.state.updatedAt || 0) + 1) };
     if (this.editable) writeJSON(`state.${this.id}`, this.state);
     this.bump();
+    this.tend();
   }
 
   /** Drop overrides DiceCloud has caught up with. Returns whether any went. */
@@ -666,9 +716,10 @@ export class CharacterStore {
   /**
    * Apply the state changes produced by rolling an action or check. Returns
    * the names of things only DiceCloud can apply (buffs, buff removers) when
-   * we can't write to DiceCloud, so the sheet can say so.
+   * we can't write to DiceCloud, so the sheet can say so. `used`: what the
+   * player used, where it was that.
    */
-  apply(changes: StateChange[]): string[] {
+  apply(changes: StateChange[], used?: Used): string[] {
     const needsDiceCloud: string[] = [];
     if (!this.char || !this.editable || !changes.length) return needsDiceCloud;
     this.fresh();
@@ -693,16 +744,37 @@ export class CharacterStore {
         case "applyProp": {
           const prop = this.char.byId.get(change.propId);
           if (!prop) break;
+          let note: Copy | undefined;
           if (prop.type === "buff") {
             // Last line against a second copy: two quick clicks both got here
             if (activeCopies(this.char, prop).length || this.isApplying(prop._id)) break;
-            if (this.canWrite) this.markApplying(prop._id);
+            note = this.noteCopy(prop, used);
+          } else if (prop.type === "buffRemover" && prop.targetParentBuff) {
+            // A button that takes off the buff it came with: a copy goes with its effect, like every other
+            const buff = ancestors(this.char, prop).find((p) => p.type === "buff");
+            const copy = this.copies.find((c) => c.id === buff?._id && !c.off);
+            if (copy) {
+              this.copyIsOff(copy, true);
+              break;
+            }
           }
-          if (this.canWrite) {
-            this.write([prop._id], change.title, () => this.writer().doAction(this.id, prop._id, this.token));
-          } else {
+          if (!this.canWrite) {
             needsDiceCloud.push(change.title);
+            break;
           }
+          this.write([prop._id], change.title, () =>
+            this.writer()
+              .doAction(this.id, prop._id, this.token)
+              .catch((err: unknown) => {
+                if (note) this.changeCopy(note, (c) => failed(c, reasonOf(err)));
+                throw err;
+              }),
+          );
+          break;
+        }
+        case "alreadyOn": {
+          const prop = this.char.byId.get(change.propId);
+          if (prop) this.claimCopy(prop, used);
           break;
         }
         case "event":
@@ -825,6 +897,323 @@ export class CharacterStore {
   }
 
   // -------------------------------------------------------------------------
+  // DiceCloud's copies of what was used here (the rules are in copies.ts)
+  // -------------------------------------------------------------------------
+
+  get copies(): readonly Copy[] {
+    return this.state.copies ?? [];
+  }
+
+  /** The character without the copies whose effect is over, even while DiceCloud still has them. */
+  private show() {
+    const { server } = this;
+    if (!server) return;
+    const over = this.copies.flatMap((c) => ((c.off || c.gone) && c.id && server.byId.has(c.id) ? [c.id] : []));
+    if (this.char && this.shown?.from === server && this.shown.without === over.join()) return;
+    this.char = without(server, over);
+    this.shown = { from: server, without: over.join() };
+    this.cached = undefined;
+  }
+
+  /** Doesn't save them. */
+  private setCopies(copies: readonly Copy[]) {
+    const next = stillNeeded(copies, Date.now(), this.asOf);
+    if (JSON.stringify(next) === JSON.stringify(this.copies)) return;
+    this.state = { ...this.state, copies: next.length ? next : undefined };
+    this.show();
+  }
+
+  private noteChange(copy: Copy, change: (c: Copy) => Copy) {
+    this.setCopies(this.copies.map((c) => (sameNote(c, copy) ? change(c) : c)));
+  }
+
+  /** ...and saves them, as after an answer from DiceCloud. */
+  private changeCopy(copy: Copy, change: (c: Copy) => Copy) {
+    this.fresh();
+    const before = this.state;
+    this.noteChange(copy, change);
+    if (this.state !== before) this.saveState();
+    else this.tend();
+  }
+
+  /** Copies whose effect isn't on any more are over, and those whose effect is on again aren't. `look`: what the fight has, for whoever has looked at it. */
+  private matchCopies(look: Omit<NowOn, "own" | "conc"> = {}) {
+    const { server } = this;
+    if (!this.editable || !server || !this.copies.length) return;
+    this.setCopies(judge(this.copies, { own: this.effects, conc: this.state.concentration?.name, ...look }, (c) => helpsCaster(server, c)));
+  }
+
+  /** What DiceCloud's data says about its copies: one has come, or somebody took it off there. Returns whether that changes anything. */
+  private lookAtCopies(before: CharacterData | undefined): boolean {
+    const { server } = this;
+    if (!this.editable || !server) return false;
+    if (!this.state.old && Date.now() - this.asOf < FRESH_MS) {
+      this.state = { ...this.state, old: server.props.filter((p) => p.type === "buff" && onCharacter(server, p)).map((p) => p._id) };
+      // (That's no news about the character: it doesn't count as changed)
+      writeJSON(`state.${this.id}`, this.state);
+    }
+    const was = this.state;
+    const known = this.copies.filter((c) => c.gone);
+    this.setCopies(compare(this.copies, server, this.asOf, before));
+    for (const c of this.copies) if (c.gone && !known.some((x) => sameNote(x, c))) this.copyIsOff(c);
+    this.matchCopies();
+    return this.state !== was;
+  }
+
+  /** Remember a buff DiceCloud is asked for, or one that's `there` already. Undefined: it can't be asked now. */
+  private noteCopy(buff: DCProp, used?: Used, there?: DCProp): Copy | undefined {
+    // What a buff's own buttons put on belongs to it
+    const outer = ancestors(this.char!, buff).flatMap((a) => this.copies.find((c) => c.id === a._id) ?? [])[0];
+    const from = outer ? (outer.from ?? outer.name) : used && (entryFor(used.name)?.def.name ?? used.name);
+    const now = Date.now();
+    const at = Math.max(now, ...this.copies.map((c) => c.at + 1));
+    const copy: Copy = { of: buff._id, name: propTitle(buff), from, level: outer?.level ?? used?.level, at, ...(there ? { id: there._id, since: this.asOf, was: true } : { asked: now }) };
+    const copies = usedAgain(this.copies, copy);
+    this.setCopies(this.canWrite ? copies : copies.filter((c) => c !== copy));
+    if (!this.canWrite || there) return undefined;
+    // If DiceCloud never sends it, the button comes back after the wait
+    setTimeout(() => {
+      if (!this.disposed) this.bump();
+    }, COMING_MS + 50);
+    return copy;
+  }
+
+  /**
+   * Something was used whose buff is on in DiceCloud already, and nobody here
+   * knows from what: a Shield that was left over. If this one is on the
+   * character as well, they're one from now on, and end together.
+   */
+  private claimCopy(buff: DCProp, used?: Used) {
+    const there = activeCopies(this.char!, buff);
+    if (there.length && !there.some((p) => this.copies.some((c) => c.id === p._id))) this.noteCopy(buff, used, there[0]);
+  }
+
+  /**
+   * Whether an effect was just sent to DiceCloud to apply and its copy hasn't
+   * arrived yet. Counts as active, so a quick second click can't add another.
+   */
+  isApplying = (templateId: string): boolean => {
+    const now = Date.now();
+    return this.copies.some((c) => c.of === templateId && isComing(c, now));
+  };
+
+  /**
+   * A copy was taken off by itself: in DiceCloud, or by a button that came
+   * with it (`used`: it did what it was for). Its effect here ends too. In a
+   * fight only the GM's browser can do that: see obr/myCharacters.ts.
+   */
+  private copyIsOff(copy: Copy, used = false) {
+    const over = this.effects.filter((e) => !e.by && isFor(copy, e));
+    const { concentration, concentrationChecks } = this.state;
+    const holding = used && over.some((e) => leavesMore(e.name));
+    if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
+    if (holding) this.state = { ...this.state, concentration, concentrationChecks };
+    else if (this.state.concentration && isFor(copy, this.state.concentration)) this.dropConcentration();
+    const fighting = !!copy.seen && copy.seen !== SHEET;
+    this.noteChange(copy, (c) => (fighting ? { ...c, gone: true } : { ...ended(c, Date.now()), past: true }));
+  }
+
+  /** Copies that were taken off by themselves while this fight still has their effect. Whoever gets them has the GM's browser end it. */
+  copiesToEnd(fight: string | undefined): Copy[] {
+    this.fresh();
+    const now = Date.now();
+    const list = this.copies.filter((c) => isToEnd(c, fight, now));
+    if (!list.length) return [];
+    this.setCopies(this.copies.map((c) => (list.includes(c) ? { ...c, asked: now } : c)));
+    this.saveState();
+    return list;
+  }
+
+  /**
+   * Nobody says who something that was used is on, and nobody will be asked
+   * any more. DiceCloud has it on the character, so its time is kept here.
+   * `until`: only what was used by then.
+   */
+  keepTime(until = Infinity) {
+    if (!this.editable || !this.server) return;
+    const waiting = (c: Copy) => isWaiting(c) && c.at <= until;
+    if (!this.copies.some(waiting)) return;
+    this.fresh();
+    // (So a buff that was on before is this one's as well)
+    if (this.copies.some((c) => c.was && waiting(c))) {
+      this.setCopies(this.copies.map((c) => (c.was && waiting(c) ? { ...c, was: undefined } : c)));
+      this.saveState();
+    }
+    for (const c of this.copies.filter(waiting)) {
+      const lasts = lastsFor(this.server, c);
+      if (!lasts) continue;
+      const { added } = this.addEffects([ownFrom({ ...lasts, conc: false })]);
+      this.changeCopy(c, (x) => ({ ...x, kept: added[0]?.id }));
+    }
+  }
+
+  /** Something of its own was put on somebody (`self`: on the character too). On others only, DiceCloud's copy has no business here. */
+  putOnSomebody(effect: Named, self: boolean) {
+    if (!this.editable) return;
+    this.fresh();
+    const copy = [...this.copies].reverse().find((c) => {
+      const here = this.effects.some((e) => !e.by && !e.mine && e.id !== c.kept && isFor(c, e));
+      return !c.off && !c.hand && (!c.seen || c.seen === SHEET) && !here && isFor(c, effect);
+    });
+    if (!copy) return;
+    // Its time isn't only kept for want of a better answer now
+    if (copy.kept) this.state = { ...this.state, effects: this.effects.filter((e) => e.id !== copy.kept) };
+    this.changeCopy(copy, (c) => ({ ...c, kept: undefined, seen: c.kept ? undefined : c.seen, others: self ? undefined : true }));
+  }
+
+  /** So long has gone by that they're over: copies nobody said who they're on, and those last seen in a fight on another scene. */
+  private ageCopies(rounds: number) {
+    const { server } = this;
+    if (!server) return;
+    const now = Date.now();
+    this.setCopies(
+      this.copies.map((c) => {
+        const elsewhere = !!c.seen && c.seen !== SHEET && c.seen !== this.fight;
+        if (c.off || c.hand || (c.seen && !elsewhere)) return c;
+        const lasts = lastsFor(server, c);
+        return lasts && lasts.rounds <= rounds ? ended(c, now) : c;
+      }),
+    );
+  }
+
+  /**
+   * Have DiceCloud take off what's over, and bring back what's on again. The
+   * sheet may be open in several tabs, and the background page has it too:
+   * whoever comes first says so in the saved state, and does it.
+   */
+  private tend() {
+    if (this.disposed || !this.canWrite) return;
+    if (!this.copies.some((c) => isDue(c, Date.now()))) return this.lookLater();
+    const take = (): Copy[] => {
+      if (this.disposed) return [];
+      this.fresh();
+      const now = Date.now();
+      const due = this.copies.filter((c) => isDue(c, now));
+      if (!due.length) {
+        // Another tab is at it: should that one be closed over it, it's done here
+        this.lookLater();
+        return [];
+      }
+      this.state = { ...this.state, copies: this.copies.map((c) => (due.includes(c) ? { ...c, asked: now } : c)) };
+      this.saveState();
+      return due;
+    };
+    const locks = (globalThis.navigator as Navigator & { locks?: LockManager } | undefined)?.locks;
+    if (!locks?.request) return void take().forEach((c) => void this.carryOut(c));
+    void alone(`${this.id}/copies`, async () => {
+      const due = take();
+      if (due.length) await new Promise((r) => setTimeout(r, TABS_MS));
+      return due;
+    }).then((due) => due.forEach((c) => void this.carryOut(c)));
+  }
+
+  private async carryOut(copy: Copy) {
+    const what = todo(copy);
+    if (!what) return;
+    this.beginWrite([]);
+    try {
+      if (what === "off") await this.writer().removeProperty(copy.id!, this.token);
+      else if (what === "back") await this.writer().restoreProperty(copy.id!, this.token);
+      else {
+        // It may have come after all, and only the answer didn't
+        await this.refresh();
+        const now = this.copies.find((c) => sameNote(c, copy));
+        if (now && !now.id && !now.off) await this.writer().doAction(this.id, copy.of, this.token);
+      }
+      this.changeCopy(copy, (c) => done(c, what, Date.now()));
+    } catch (err) {
+      console.warn(`DiceCloud write failed (${copy.name}: ${what})`, err);
+      const why = reasonOf(err);
+      // DiceCloud has thrown it away for good: then it's put on afresh
+      if (what === "back" && /could not restore/i.test(why)) this.changeCopy(copy, (c) => ({ ...c, id: undefined, since: undefined, out: undefined, asked: 0 }));
+      else this.changeCopy(copy, (c) => failed(c, why));
+    } finally {
+      this.endWrite([]);
+    }
+  }
+
+  /** Look again in a while: the page that took something on may have been closed since, or a copy hasn't come. */
+  private lookLater() {
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = undefined;
+    const { server } = this;
+    if (this.disposed || !this.canWrite || !server) return;
+    const wait = nextLook(this.copies, Date.now(), this.status.live === "live", server);
+    if (wait === undefined) return;
+    this.copyTimer = setTimeout(() => {
+      this.copyTimer = undefined;
+      const now = Date.now();
+      const missing = this.status.live !== "live" && this.copies.some((c) => isMissing(c, now));
+      if (missing || this.copies.some((c) => isLost(c, this.server!) && sureAt(c) < now)) void this.refresh();
+      this.keepTime(now - UNANSWERED_MS);
+      this.tend();
+    }, wait);
+  }
+
+  /** The copies of a buff that are one too many: not the one its effect here belongs to. */
+  extraCopies(buff: DCProp): DCProp[] {
+    if (!this.char) return [];
+    const all = activeCopies(this.char, buff);
+    const one = all.find((p) => this.copies.some((c) => c.id === p._id)) ?? all[0];
+    return all.filter((p) => p !== one);
+  }
+
+  /**
+   * End buffs that are on the character in DiceCloud, and what the sheet has
+   * of them. Returns how to bring them back.
+   */
+  endEffect(buffs: readonly DCProp[]): (() => void) | undefined {
+    if (!this.canWrite || !buffs.length) return undefined;
+    const undo: ((() => void) | undefined)[] = [];
+    const ids = buffs.map((b) => b._id);
+    this.fresh();
+    for (const c of this.copies) {
+      if (!c.id || !ids.includes(c.id) || c.off) continue;
+      const effects = this.effects.filter((e) => !e.by && isFor(c, e)).map((e) => e.id);
+      if (effects.length) undo.push(this.removeEffects(effects));
+      if (this.state.concentration && isFor(c, this.state.concentration)) undo.push(this.stopConcentrating());
+    }
+    // Those that aren't from here, or that nothing here belongs to
+    const now = Date.now();
+    const byHand = ids.filter((id) => !this.copies.some((c) => c.id === id && c.off));
+    if (byHand.length) {
+      const others = this.copies.filter((c) => !c.id || !byHand.includes(c.id));
+      const were = this.copies.filter((c) => !others.includes(c));
+      this.state = {
+        ...this.state,
+        copies: [...others, ...byHand.map((id): Copy => ({ ...(were.find((c) => c.id === id) ?? { of: id, name: propTitle(buffs.find((b) => b._id === id)!), at: now, id, since: this.asOf }), off: now, hand: true }))],
+      };
+      this.show();
+      this.saveState();
+      undo.push(() => {
+        this.fresh();
+        // (One that was from here is again what it was)
+        this.setCopies(this.copies.map((c) => (c.hand && c.id && byHand.includes(c.id) ? { ...c, off: undefined, asked: undefined, why: undefined, hand: were.some((x) => x.id === c.id) ? undefined : true } : c)));
+        this.saveState();
+      });
+    }
+    return () => undo.reverse().forEach((back) => back?.());
+  }
+
+  /** Buffs that must be left over from before copies ended with their effects, for asking whether to take them off. */
+  leftovers(): DCProp[] {
+    const { char } = this;
+    const { old, concentration } = this.state;
+    if (!char || !old?.length || !this.canWrite) return [];
+    const on: Named[] = [...this.effects, ...(concentration ? [concentration] : [])];
+    return char.props.filter(
+      (p) => p.type === "buff" && old.includes(p._id) && !p.inactive && onCharacter(char, p) && !this.copies.some((c) => c.id === p._id) && isLeftOver(char, p) && !on.some((e) => isFor({ name: propTitle(p) }, e)),
+    );
+  }
+
+  /** The player keeps them: they aren't asked about again. */
+  keepLeftovers() {
+    this.fresh();
+    this.state = { ...this.state, old: [] };
+    this.saveState();
+  }
+
+  // -------------------------------------------------------------------------
   // Effects
   // -------------------------------------------------------------------------
 
@@ -832,8 +1221,13 @@ export class CharacterStore {
     return this.state.effects ?? [];
   }
 
-  /** What the fight and the token have on it now (only for hit points: the sheet's numbers and rolls are told by whoever makes them). */
-  setOutside(on: Situation) {
+  /**
+   * What the fight and the token have on it now (only for hit points: the
+   * sheet's numbers and rolls are told by whoever makes them). `fight`: the
+   * one on this scene.
+   */
+  setOutside(on: Situation, fight?: string) {
+    this.fight = fight;
     if (JSON.stringify(on) === JSON.stringify(this.outside)) return;
     this.outside = on;
     this.bump();
@@ -897,12 +1291,20 @@ export class CharacterStore {
       if (kept) this.setTempHitPoints(total, false);
       gift.temp = { total, text, kept };
     }
-    if (fx.heals) {
+    if (fx.heals && !this.raisesMaximum(effect)) {
       this.healBy(fx.heals);
       gift.heals = fx.heals;
     }
     this.cached = undefined;
     return { gift: gift.temp || gift.heals ? gift : undefined, temp: gift.temp?.kept ? gift.temp.total : undefined };
+  }
+
+  /** DiceCloud's copy of it raises the maximum itself, and with it what's left of the hit points: they aren't given twice. */
+  private raisesMaximum(effect: Named): boolean {
+    const { server } = this;
+    const hp = this.sheet?.hp?.variableName;
+    if (!server || !hp) return false;
+    return this.copies.some((c) => !c.off && !c.why && isFor(c, effect) && descendants(server, c.of).some((p) => p.type === "effect" && p.operation === "add" && Array.isArray(p.stats) && p.stats.includes(hp)));
   }
 
   /** Healing that isn't rolled on the sheet, with no more said about it. */
@@ -920,14 +1322,19 @@ export class CharacterStore {
   endEffects(ids: readonly string[], why?: "undone" | "used"): OwnEffect[] {
     if (!this.editable) return [];
     this.fresh();
-    const ended = this.effects.filter((e) => ids.includes(e.id));
-    if (!ended.length) return [];
-    const holding = why === "used" && ended.some((e) => leavesMore(e.name));
+    const over = this.effects.filter((e) => ids.includes(e.id));
+    if (!over.length) return [];
+    const holding = why === "used" && over.some((e) => leavesMore(e.name));
     const { concentration, concentrationChecks } = this.state;
-    this.settle({ list: this.effects.filter((e) => !ids.includes(e.id)), ended }, why !== "undone");
-    if (holding) this.state = { ...this.state, concentration, concentrationChecks };
+    // As if it had never been used: a buff that was on before stays
+    if (why === "undone") this.setCopies(this.copies.filter((c) => !c.was || !over.some((e) => !e.by && isFor(c, e))));
+    this.settle({ list: this.effects.filter((e) => !ids.includes(e.id)), ended: over }, why !== "undone");
+    if (holding) {
+      this.state = { ...this.state, concentration, concentrationChecks };
+      this.setCopies(this.copies.map((c) => (!c.off && !c.hand && over.some((e) => !e.by && isFor(c, e)) ? { ...ended(c, Date.now()), past: true } : c)));
+    }
     this.saveState();
-    return ended;
+    return over;
   }
 
   /**
@@ -935,54 +1342,108 @@ export class CharacterStore {
    * a slip of the finger; undefined: there was nothing to take off.
    */
   removeEffects(ids: readonly string[]): (() => void) | undefined {
+    return this.takingBack(() => this.endEffects(ids));
+  }
+
+  /** Do something that ends effects. Returns how to put them back as they were; undefined: nothing ended. */
+  private takingBack(end: () => unknown): (() => void) | undefined {
     this.fresh();
     const before = this.state;
-    const [hp, temp] = [this.hitPoints()?.value ?? 0, Number(this.sheet?.tempHp?.value) || 0];
-    const ended = this.endEffects(ids);
-    if (!ended.length) return undefined;
-    const lost = hp - (this.hitPoints()?.value ?? hp);
-    // What followed on them: Haste's lethargy
-    const had = new Set(before.effects?.map((e) => e.id));
-    const followed = new Set(this.effects.filter((e) => !had.has(e.id)).map((e) => e.id));
+    const had = this.poolNow();
+    end();
+    const over = this.overSince(before);
+    if (!over) return undefined;
+    const lost = had.hp - this.poolNow().hp;
     return () => {
       if (!this.editable) return;
       this.fresh();
-      const now = this.effects.filter((e) => !followed.has(e.id));
-      this.state = { ...this.state, effects: [...now, ...ended.filter((e) => !now.some((x) => x.id === e.id))] };
-      this.cached = undefined;
-      const conc = before.concentration;
-      if (conc && !this.state.concentration && ended.some((e) => e.conc && !e.by)) this.setConcentration(conc.name, conc.propId);
-      if (ended.some((e) => e.temp) && (Number(this.sheet?.tempHp?.value) || 0) < temp) this.setTempHitPoints(temp, false);
+      this.bringBack(over);
+      if (over.effects.some((e) => e.temp) && this.poolNow().temp < had.temp) this.setTempHitPoints(had.temp, false);
       if (lost > 0) this.healBy(lost);
       this.saveState();
     };
   }
 
+  /** What has ended since then. Undefined: nothing. */
+  private overSince(before: LocalState): Over | undefined {
+    const had = before.effects ?? [];
+    const effects = had.filter((e) => !this.effects.some((x) => x.id === e.id));
+    const concentration = this.state.concentration ? undefined : before.concentration;
+    if (!effects.length && !concentration) return undefined;
+    return { effects, concentration, came: this.effects.filter((e) => !had.some((x) => x.id === e.id)).map((e) => e.id) };
+  }
+
+  /** Put it back as it was: not what's on again anyway, nor what needs the concentration that's on something else by now. Returns those effects. */
+  private bringBack({ effects, came, concentration }: Over): OwnEffect[] {
+    if (concentration && !this.state.concentration) this.setConcentration(concentration.name, concentration.propId);
+    const conc = this.state.concentration?.name;
+    const now = this.effects.filter((e) => !came.includes(e.id));
+    const back = effects.filter((e) => !now.some((x) => x.id === e.id || same(x, e)) && !(e.conc && !e.by && conc && !sameEffect(heldBy(e.name), conc)));
+    const all = [...now, ...back];
+    this.state = { ...this.state, effects: all.length ? all : undefined };
+    this.cached = undefined;
+    return back;
+  }
+
   /** What it concentrates on is on somebody else, and can't have lasted that long. */
-  private outlasted(rounds: number): boolean {
+  private outlasted(rounds: number) {
     const conc = this.state.concentration;
-    if (!conc || this.effects.some((e) => e.conc && !e.by) || !overAfter(conc.name, rounds)) return false;
-    this.dropConcentration();
-    return true;
+    if (conc && !this.effects.some((e) => e.conc && !e.by) && overAfter(conc.name, rounds)) this.dropConcentration();
   }
 
   /** So many rounds went by outside a fight. Returns what ran out. */
   passTime(rounds: number): OwnEffect[] {
     if (!this.editable) return [];
     this.fresh();
-    const had = new Set(this.effects.map((e) => e.id));
-    const outlasted = this.outlasted(rounds);
+    const before = this.state;
+    this.forgetBlows();
+    this.outlasted(rounds);
+    this.ageCopies(rounds);
     const changed = timePasses(this.effects, rounds);
     if (!changed.ended.length && !changed.list.some((e) => e.left !== undefined)) {
-      if (outlasted) this.saveState();
+      if (this.state !== before) this.saveState();
       return [];
     }
+    this.runOut(changed, rounds);
+    this.saveState();
+    return changed.ended.filter((e) => !e.timer);
+  }
+
+  /** These ran out as so many rounds went by, and so did what followed on them and is shorter (Haste's lethargy). */
+  private runOut(changed: Changed, rounds: number) {
+    const had = new Set(this.effects.map((e) => e.id));
     this.settle(changed);
-    // What followed on one of them and is over by now as well (Haste's lethargy)
     const over = this.effects.filter((e) => !had.has(e.id) && e.left !== undefined && e.left <= rounds);
     if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
+  }
+
+  /**
+   * The fight it was in is over. A minute is over by the time everyone has
+   * caught their breath, so what doesn't last longer ends with the fight, as
+   * it does in the turn order (dm/fightStore.ts). Returns what that was.
+   */
+  fightOver(fight: string): string[] {
+    if (!this.editable || !this.sheet) return [];
+    const conc = this.state.concentration?.name;
+    let ended: OwnEffect[] = [];
+    const back = this.takingBack(() => {
+      ended = this.effects.filter((e) => e.left !== undefined && e.left <= MIN);
+      if (ended.length) this.runOut({ list: this.effects.filter((e) => !ended.includes(e)), ended }, MIN);
+      this.outlasted(MIN);
+    });
+    if (!back) return [];
+    this.overWith = { fight, back };
     this.saveState();
-    return changed.ended;
+    const names = ended.flatMap((e) => (e.timer ? [] : titleOf(e.name, e.pick)));
+    return conc && !this.state.concentration && !ended.some((e) => sameEffect(heldBy(e.name), conc)) ? [...names, conc] : names;
+  }
+
+  /** That fight goes on after all: what ended with it is back. */
+  fightGoesOn(fight: string) {
+    if (this.overWith?.fight !== fight) return;
+    const { back } = this.overWith;
+    this.overWith = undefined;
+    back();
   }
 
   /** Effects of its own that end because of what the character did: it attacked, it cast a spell. */
@@ -1032,7 +1493,7 @@ export class CharacterStore {
     if (counted) this.settle(changed);
     this.state = { ...this.state, turnsTaken: [...(this.state.turnsTaken ?? []), key].slice(-8) };
     this.saveState();
-    return { ended: changed.ended, gifts };
+    return { ended: changed.ended.filter((e) => !e.timer), gifts };
   }
 
   private turnGift(effect: string, turn: TurnMod): Gift | undefined {
@@ -1062,17 +1523,25 @@ export class CharacterStore {
    * background page of its player's browser sees it. Hit points that come
    * with an effect are taken once, and go when it ends. `fight`: its id;
    * undefined when there's none here (the character may be in one on another
-   * scene). `over`: that fight has ended.
+   * scene). `over`: that fight has ended. `look`: everything the fight has on
+   * the character, and from it on others.
    */
-  follow(on: Situation, given: readonly FightGift[], fight?: string, over = false): Gift[] {
+  follow(on: Situation, given: readonly FightGift[], fight?: string, over = false, look: Omit<NowOn, "own" | "conc"> = {}): Gift[] {
     if (!this.editable || !this.sheet) return [];
     this.fresh();
     this.outside = on;
+    this.fight = look.fight?.id ?? (over ? undefined : fight);
     this.cached = undefined;
-    if (!fight) {
-      this.bump();
-      return [];
-    }
+    const before = this.state;
+    const gifts = fight ? this.takeGifts(given, fight, over) : [];
+    this.matchCopies(look);
+    if (this.state !== before) this.saveState();
+    else this.bump();
+    return gifts;
+  }
+
+  /** The hit points of the fight's effects: given once, and gone with them. */
+  private takeGifts(given: readonly FightGift[], fight: string, over: boolean): Gift[] {
     const before = this.state;
     const gifts: Gift[] = [];
     const known = before.taken?.fight === fight ? before.taken.effects : {};
@@ -1090,7 +1559,7 @@ export class CharacterStore {
       taken[g.id] = 0;
       if (g.done) continue;
       const gift: Gift = { effect: g.title };
-      if (g.fx.heals) {
+      if (g.fx.heals && !this.raisesMaximum({ name: g.title })) {
         this.healBy(g.fx.heals);
         gift.heals = g.fx.heals;
       }
@@ -1106,8 +1575,6 @@ export class CharacterStore {
     if (JSON.stringify(next) !== JSON.stringify(before.taken)) this.state = { ...this.state, taken: next };
     this.capHp();
     this.loseFocus();
-    if (this.state !== before) this.saveState();
-    else this.bump();
     return gifts;
   }
 
@@ -1133,6 +1600,8 @@ export class CharacterStore {
         const ended = this.passTime(n.pass.rounds);
         said.push(`${n.pass.say ?? "Time went by"}.${ended.length ? ` Over for ${this.sheet.name}: ${ended.map((e) => titleOf(e.name, e.pick)).join(", ")}.` : ""}`);
       }
+      const back = n.blow ? this.unhit(n.blow) : [];
+      if (back.length) said.push(`${this.sheet.name}: the GM took a blow back. ${inWords(back)} ${back.length > 1 ? "go" : "goes"} on.`);
       if (n.struck?.back) {
         const { successes, failures } = this.deathCount();
         if (failures) {
@@ -1234,18 +1703,27 @@ export class CharacterStore {
     if (successes || failures) this.setDeathCount(0, 0);
   }
 
-  private poolNow(): { hp: number; temp: number } {
+  /** Its hit points as they are now, and the temporary ones. */
+  poolNow(): { hp: number; temp: number } {
     return { hp: this.hitPoints()?.value ?? 0, temp: Number(this.sheet?.tempHp?.value) || 0 };
   }
 
   /** At 0 hit points: unconscious, and prone. */
   private fall() {
     if (!countsZero() || this.effects.some((e) => e.id === AT_ZERO)) return;
+    this.knockedOut();
     const at = Date.now();
     const list: OwnEffect[] = [...this.effects, { ...ownFrom({ name: "Unconscious", rounds: null, note: "At 0 hit points." }), id: AT_ZERO, at }];
     if (!this.counted().some((x) => (typeof x === "string" ? x : x.name).toLowerCase() === "prone")) list.push({ ...ownFrom({ name: "Prone", rounds: null, note: "Fell at 0 hit points. Standing up takes half its speed." }), id: newEffectId(), at });
     this.state = { ...this.state, effects: list };
     this.cached = undefined;
+  }
+
+  /** Knocked out: a rage is over, unless its barbarian rages on at 0 hit points. */
+  private knockedOut() {
+    const ragesOn = this.effects.some((e) => sameEffect(e.name, RAGES_ON)) || !!this.char?.props.some((p) => p.type === "feature" && !p.inactive && sameEffect(propTitle(p), RAGES_ON));
+    const over = this.effects.filter((e) => !e.mine && endsWith(e, "down") && !(ragesOn && sameEffect(e.name, "Rage")));
+    if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
   }
 
   /** With hit points again: awake (and still prone). */
@@ -1308,6 +1786,11 @@ export class CharacterStore {
     return ended;
   }
 
+  /** Stop by hand. Returns how to go on with it, for a slip of the finger. */
+  stopConcentrating(): (() => void) | undefined {
+    return this.takingBack(() => this.endConcentration());
+  }
+
   private dropConcentration(): OwnEffect[] {
     this.setConcentration(undefined);
     const ended = this.effects.filter((e) => e.conc && !e.by);
@@ -1335,6 +1818,7 @@ export class CharacterStore {
     this.stopStorage = undefined;
     this.state = { ...emptyState(), ...(state ?? {}) };
     this.cached = undefined;
+    this.show();
     if (this.char) this.state = reconcileState(this.state, this.char);
     this.bump();
   }
@@ -1410,9 +1894,11 @@ export class CharacterStore {
     }
     if (eventName === "longRest") this.state = { ...this.state, deathSaves: { successes: 0, failures: 0 } };
     if (eventName === "shortRest" || eventName === "longRest") {
+      this.forgetBlows();
       const changed = afterRest(this.effects, eventName);
       if (this.effects.length) this.settle(changed, false);
       this.outlasted(HOURS(1));
+      this.ageCopies(HOURS(eventName === "longRest" ? 8 : 1));
       if (eventName === "longRest") {
         if (this.state.concentration) this.setConcentration(undefined);
         const hp = this.hitPoints();
@@ -1445,7 +1931,7 @@ export class CharacterStore {
   }
 
   /** On a long rest regain half your total hit dice (at least one), biggest dice first. */
-  private hitDiceRecovery(): { prop: DCProp; value: number }[] {
+  hitDiceRecovery(): { prop: DCProp; value: number }[] {
     const sheet = this.sheet;
     if (!sheet) return [];
     const dice = sheet.hitDice.filter((d) => d.reset !== "longRest" && d.reset !== "shortRest").sort((a, b) => {
@@ -1470,52 +1956,6 @@ export class CharacterStore {
   flipToggle(prop: DCProp) {
     if (!this.canWrite) return;
     this.write([prop._id], propTitle(prop), () => this.writer().flipToggle(prop._id, this.token));
-  }
-
-  /** End a buff (or remove any property) in DiceCloud. */
-  removeBuff(prop: DCProp) {
-    if (!this.canWrite) return;
-    this.write([prop._id], propTitle(prop), () => this.writer().removeProperty(prop._id, this.token));
-  }
-
-  /** End an effect: remove each of the copies given (all of them, or the extra ones). */
-  endEffect(copies: DCProp[]) {
-    for (const copy of copies) this.removeBuff(copy);
-  }
-
-  /**
-   * Whether an effect was just sent to DiceCloud to apply and its copy hasn't
-   * arrived yet. Counts as active, so a quick second click can't add another.
-   */
-  isApplying = (templateId: string): boolean => {
-    const since = this.applying.get(templateId);
-    if (since === undefined) return false;
-    const template = this.char?.byId.get(templateId);
-    if (Date.now() - since > APPLY_WAIT_MS || !template || activeCopies(this.char!, template).length) {
-      this.applying.delete(templateId);
-      return false;
-    }
-    return true;
-  };
-
-  /**
-   * Forget effects whose copy has arrived. Done on every update: while a copy
-   * is on, nothing else asks, and a note left over would make the effect look
-   * on its way again after it's ended.
-   */
-  private settleApplying() {
-    for (const templateId of [...this.applying.keys()]) {
-      const template = this.char?.byId.get(templateId);
-      if (!template || activeCopies(this.char!, template).length) this.applying.delete(templateId);
-    }
-  }
-
-  private markApplying(templateId: string) {
-    this.applying.set(templateId, Date.now());
-    // If DiceCloud never sends the copy, the button comes back after the wait
-    setTimeout(() => {
-      if (!this.disposed) this.bump();
-    }, APPLY_WAIT_MS + 50);
   }
 
   setAttuned(prop: DCProp, attuned: boolean) {
@@ -1574,14 +2014,29 @@ export class CharacterStore {
       const settling = this.settling.get(id);
       if (!this.pending.has(id) && !(settling !== undefined && now - settling < SETTLE_MS)) n++;
     }
-    return n;
+    return n + this.copies.filter(isUnsaved).length;
+  }
+
+  /** What couldn't be saved to DiceCloud, in words for the player: by this page, or by another that did it for this one. */
+  get notSaved(): string | undefined {
+    const open = this.copies.filter(isUnsaved);
+    if (this.status.syncError || !open.length) return this.status.syncError;
+    const names = (list: readonly Copy[]) => inWords(list.map((c) => c.name));
+    const [on, over] = [open.filter((c) => !c.off), open.filter((c) => c.off)];
+    const what = [...(on.length ? [names(on)] : []), ...(over.length ? [`the end of ${names(over)}`] : [])].join(", and ");
+    return `Couldn't save ${what} to DiceCloud (${open[0].why}). The change is kept in Owlbear.`;
   }
 
   /** Send the changes tracked in Owlbear to DiceCloud (after logging in, or after a failed save). */
   saveLocalChanges() {
     if (!this.char || !this.canWrite) return;
+    this.fresh();
     const char = this.char;
     this.setStatus({ syncError: undefined });
+    if (this.copies.some(isUnsaved)) {
+      this.setCopies(this.copies.map(askAgain));
+      this.saveState();
+    }
     const totals = this.state.attrTotal ?? {};
     for (const [id, o] of Object.entries(totals)) {
       const prop = char.byId.get(id);
@@ -1614,6 +2069,8 @@ export class CharacterStore {
     this.fresh();
     // What DiceCloud doesn't have isn't one of its values
     this.state = { ...this.state, attrDamage: {}, attrTotal: {}, usesUsed: {}, itemQty: {} };
+    // (A copy it couldn't be told about is the player's own from here on)
+    this.setCopies(this.copies.filter((c) => !isUnsaved(c)));
     this.status = { ...this.status, syncError: undefined };
     this.saveState();
   }
@@ -1635,7 +2092,10 @@ export class CharacterStore {
       const def = findDef(propTitle(p))?.def;
       return !!def && def.kind === p.type && (p.type === "item" || def.rounds === undefined) && !onlyOffers(def) && countsNow(this.char!, p);
     });
-    const has = [...[...sheet.buffs, ...on].filter((p) => changesTheSheet(this.char!, p)), ...always].map((p) => propTitle(p));
+    const counting = [...sheet.buffs, ...on].filter((p) => changesTheSheet(this.char!, p));
+    const has = [...counting, ...always].map((p) => propTitle(p));
+    // (By what was used, too: a library may call a spell's buff something else)
+    for (const c of this.copies) if (c.from && c.id && !has.includes(c.from) && counting.some((p) => p._id === c.id)) has.push(c.from);
     if (this.cached?.version === this.version) this.cached.has = has;
     return has;
   }
@@ -1649,7 +2109,7 @@ export class CharacterStore {
     const def = defensesOf(this.char);
     // Switched off by the player: the GM's browser doesn't count them either
     const off = new Set(ignoredFor(this.id));
-    const fx = this.effects.filter((e) => !off.has(situationKey(e)));
+    const fx = this.effects.filter((e) => !e.timer && !off.has(situationKey(e)));
     const spells = spellNumbers(sheet);
     const deaths = this.deathCount();
     return {
@@ -1708,8 +2168,33 @@ export class CharacterStore {
     this.saveState();
     // The GM's browser took it down with its maximum, while this one was away: that isn't being hurt
     const lowered = !last && now.maxHp !== undefined && edit.was.maxHp !== undefined && now.maxHp < edit.was.maxHp && now.hp === now.maxHp;
+    const before = this.state;
     this.setVitals({ hp: hp ? Math.max(0, (this.hitPoints()?.value ?? 0) + hp) : undefined, tempHp: temp ? Math.max(0, (Number(sheet.tempHp?.value) || 0) + temp) : undefined, maxHp: now.maxHp }, lowered);
+    const over = hp + temp < 0 && !lowered ? this.overSince(before) : undefined;
+    if (over) {
+      this.state = { ...this.state, blows: [...(this.state.blows ?? []), { hp: now.hp, temp: now.tempHp, fight: this.fight, ...over }].slice(-BLOWS) };
+      this.saveState();
+    }
     return { n: n + 1, did: true };
+  }
+
+  /** The GM took a blow back, the one that left the character with so many hit points: what ended with it goes on. Returns what that is, by name. */
+  private unhit({ hp, temp }: { hp?: number; temp?: number }): string[] {
+    const blows = this.state.blows ?? [];
+    const blow = [...blows].reverse().find((b) => (b.hp ?? 0) === (hp ?? 0) && (b.temp ?? 0) === (temp ?? 0));
+    if (!blow) return [];
+    this.state = { ...this.state, blows: blows.filter((b) => b !== blow) };
+    // (After the fight it would be over by now)
+    if (blow.fight !== this.fight) return [];
+    const focus = this.state.concentration?.name;
+    const back = this.bringBack(blow).map((e) => titleOf(e.name, e.pick));
+    const conc = this.state.concentration?.name;
+    return conc && conc !== focus && !back.some((n) => sameEffect(heldBy(n), conc)) ? [...back, conc] : back;
+  }
+
+  /** Time goes by: what a blow ended would be over by now without it. */
+  private forgetBlows() {
+    if (this.state.blows) this.state = { ...this.state, blows: undefined };
   }
 
   /**

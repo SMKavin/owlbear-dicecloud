@@ -118,7 +118,7 @@ describe("the effects library", () => {
         if (rounds !== undefined) expect(Number.isInteger(rounds) && rounds >= 0, `${name}: ${rounds} rounds`).toBe(true);
         const again = againOf(def, p);
         if (again) expect(again.save || again.check || again.at === "action", name).toBeTruthy();
-        expect(endsOf(def, p).every((e) => ["attack", "cast", "harm", "hurt", "temp", "rest"].includes(e)), name).toBe(true);
+        expect(endsOf(def, p).every((e) => ["attack", "cast", "harm", "hurt", "temp", "down", "rest"].includes(e)), name).toBe(true);
         const most = mostOf(def, p.level);
         if (most !== undefined) expect(most, name).toBeGreaterThan(0);
         expect(noteOf(def, p), name).not.toMatch(/undefined|NaN/);

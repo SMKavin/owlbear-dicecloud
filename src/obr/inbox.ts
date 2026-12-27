@@ -24,6 +24,8 @@ export interface SheetNote {
   pass?: { rounds: number; say?: string };
   /** Damage it took with no hit points left (or over and above them): failed death saves. `back`: so many of those are taken back. */
   struck?: { n: number; crit?: boolean; back?: number };
+  /** A blow is taken back, the one that left it with these hit points: what ended with it goes on. */
+  blow?: { hp?: number; temp?: number };
   /** What the player is told ("The GM ended Bob's concentration on Bless."). */
   say?: string;
 }

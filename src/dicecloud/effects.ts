@@ -18,23 +18,27 @@ export function sameEffect(a: DCProp, b: DCProp): boolean {
 }
 
 /** Applied buffs sit on the character itself, not inside a feature or action. */
-function onCharacter(char: CharacterData, prop: DCProp): boolean {
+export function onCharacter(char: CharacterData, prop: DCProp): boolean {
   return !prop.parentId || !char.byId.has(prop.parentId);
 }
 
 const NUMBERS = new Set(["effect", "damageMultiplier", "proficiency", "attribute", "skill"]);
+/** What's in these only comes when they're used. */
+const TO_USE = new Set(["action", "spell", "trigger", "buff"]);
 
 /**
  * Whether a buff (or a switch) changes numbers on the sheet, rather than only
- * describing something: libraries have plenty that are just a reminder.
+ * describing something: libraries have plenty that are just a reminder. What
+ * waits behind a switch that's off doesn't (Guidance, until it's used).
  */
 export function changesTheSheet(char: CharacterData, prop: DCProp): boolean {
   const inside = [prop._id];
   for (let i = 0; i < inside.length && i < 500; i++) {
     for (const p of char.props) {
-      if (p.parentId !== inside[i] || p.removed) continue;
+      // (All of a buff that isn't on is inactive)
+      if (p.parentId !== inside[i] || p.removed || p.deactivatedBySelf || (p.inactive && !prop.inactive)) continue;
       if (NUMBERS.has(p.type) && !(p.type === "effect" && p.operation === "conditional")) return true;
-      inside.push(p._id);
+      if (!TO_USE.has(p.type)) inside.push(p._id);
     }
   }
   return false;

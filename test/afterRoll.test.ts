@@ -16,8 +16,8 @@ import { NOTHING_ON } from "../src/sheet/onCharacter";
 import { ownFrom } from "../src/sheet/ownEffects";
 import { CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS } from "../src/storage";
-import { findDef } from "../src/rules";
-import { diceFor, endAfter, endingsOf, entryFor, followOf, missingDice, offerLabel, offerPart, putSelf, stoppedBy } from "../src/ui/effects/after";
+import { entryFor, findDef } from "../src/rules";
+import { diceFor, endAfter, endingsOf, followOf, missingDice, offerLabel, offerPart, putSelf, stoppedBy } from "../src/ui/effects/after";
 
 const ID = "TestCreature12345";
 const LIST = "p0059xxxxxxxxxxx";
@@ -122,10 +122,14 @@ describe("what a feature or a spell puts on whom", () => {
     expect(followOf(fury.after, fury.card, store)).toBeUndefined();
   });
 
-  it("doesn't add what DiceCloud put on already", async () => {
-    const store = await make(action("Rage"));
-    const { after, card } = await play(store, "Rage");
-    expect(followOf({ ...after, applied: ["Raging"] }, card, store)).toBeUndefined();
+  it("a button that comes with an effect that's on doesn't put it on again", async () => {
+    // Moonbeam's damage each turn, inside the buff DiceCloud has put on the character
+    const store = await make({ type: "buff", name: "Moonbeam" }, action("Moonbeam", { parentId: "x0" }), spell("Moonbeam", 2, { concentration: true }));
+    const [button, cast] = store.char!.props.filter((p) => p.name === "Moonbeam" && p.type !== "buff");
+    expect([button.type, cast.type]).toEqual(["action", "spell"]);
+    const use = (job: RollJob) => roll(store, job).then((r) => followOf(r.after, r.card, store)?.def.name);
+    expect(await use({ kind: "action", propId: button._id })).toBeUndefined();
+    expect(await use({ kind: "cast", propId: cast._id, options: { withoutSlot: true } })).toBe("Moonbeam");
   });
 
   it("numbers come from the character, and dice for them are rolled", async () => {

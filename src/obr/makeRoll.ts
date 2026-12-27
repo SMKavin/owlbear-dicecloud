@@ -39,8 +39,6 @@ export interface RollAftermath {
   attacked: boolean;
   /** The spell that was cast and at what level, or the action that was used; not if it couldn't be. */
   did?: { kind: "spell" | "action"; name: string; propId: string; level?: number };
-  /** Effects DiceCloud puts on the character because of it, by name. */
-  applied: string[];
 }
 
 export interface RollDone {
@@ -92,20 +90,14 @@ export async function makeRoll(o: RollInput): Promise<RollDone> {
     if (err instanceof NothingToDo) throw err;
     exec.entries.push({ kind: "error", text: (err as Error)?.message || String(err) });
   }
+  const prop = job.kind === "cast" || job.kind === "action" ? store.prop(job.propId) : undefined;
+  const did: RollAftermath["did"] = prop && !exec.blocked ? { kind: job.kind === "cast" ? "spell" : "action", name: propTitle(prop), propId: prop._id, level: exec.castLevel } : undefined;
   let needsDiceCloud: string[] = [];
   if (store.editable) {
-    needsDiceCloud = store.apply(exec.changes);
+    needsDiceCloud = store.apply(exec.changes, did);
     plan.settle?.();
   }
-  const prop = job.kind === "cast" || job.kind === "action" ? store.prop(job.propId) : undefined;
-  const buffs = exec.changes.flatMap((c) => (c.kind === "applyProp" && store.char?.byId.get(c.propId)?.type === "buff" ? [c.propId] : []));
-  const after: RollAftermath = {
-    offers: exec.offers,
-    used: exec.used,
-    attacked: exec.attacked,
-    did: prop && !exec.blocked ? { kind: job.kind === "cast" ? "spell" : "action", name: propTitle(prop), propId: prop._id, level: exec.castLevel } : undefined,
-    applied: store.editable && store.canWrite ? buffs.filter((id) => store.countsAsEffect(id)).map((id) => propTitle(store.char!.byId.get(id)!)) : [],
-  };
+  const after: RollAftermath = { offers: exec.offers, used: exec.used, attacked: exec.attacked, did };
   return {
     needsDiceCloud,
     after,

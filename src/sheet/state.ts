@@ -8,6 +8,7 @@
  */
 import type { CharacterData, DCProp } from "../dicecloud/types";
 import type { PropView } from "../engine/scope";
+import type { Copy } from "./copies";
 import type { OwnEffect } from "./ownEffects";
 
 export interface Override {
@@ -21,6 +22,23 @@ export interface ConcentrationCheck {
   dc: number;
   damage: number;
   at: number;
+}
+
+/** What ended at once, for putting it back as it was. */
+export interface Over {
+  effects: OwnEffect[];
+  /** What came instead, by id: Haste's lethargy, or lying prone at 0 hit points. */
+  came: string[];
+  concentration?: LocalState["concentration"];
+}
+
+/** Hit points lost on the character's token, and what ended with them. */
+export interface Blow extends Over {
+  /** What it had left, as its token showed it. */
+  hp?: number;
+  temp?: number;
+  /** The fight that was in. */
+  fight?: string;
 }
 
 export interface DeathSaveCount {
@@ -55,6 +73,10 @@ export interface LocalState {
   taken?: { fight: string; effects: Record<string, number> };
   /** The last turns that were counted, so two tabs don't count one twice. */
   turnsTaken?: string[];
+  /** DiceCloud's copies of what was used here: they end with its effects (see copies.ts). */
+  copies?: Copy[];
+  /** The buffs that were on it before that was so, to ask about those that are left over. */
+  old?: string[];
   /** When hit points last went down without the character being hurt. */
   quiet?: number;
   /** Notes from the GM's browser that are done with (see obr/inbox.ts). */
@@ -65,6 +87,8 @@ export interface LocalState {
    * and what the token showed then.
    */
   tokenEdits?: { token: string; at: number; n: number; hp?: number; temp?: number }[];
+  /** The last blows something ended with, for when the GM takes one back. */
+  blows?: Blow[];
   updatedAt: number;
 }
 

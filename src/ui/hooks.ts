@@ -56,7 +56,7 @@ export function useSituation(store: CharacterStore | undefined): OnCharacter {
     return store ? situationOf(store, scene, player.role, settings.fightEffects) : NOTHING_ON;
   }, [store, version, scene, player.role, settings.fightEffects]);
   // Its hit points count them too (Aid, exhaustion)
-  useEffect(() => store?.setOutside(on.outside), [store, on.outside]);
+  useEffect(() => store?.setOutside(on.outside, scene.fight?.id), [store, on.outside, scene.fight?.id]);
   return on;
 }
 

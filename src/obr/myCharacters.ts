@@ -6,19 +6,25 @@
  *    end (Aid, False Life);
  *  - what happens by itself on their turns, and their own effects running out;
  *  - what the GM's browser asks of a sheet (inbox.ts);
- *  - effects that end because whoever cast them stopped concentrating.
+ *  - effects that end because whoever cast them stopped concentrating;
+ *  - DiceCloud's copies of effects that are in the fight: they end with them,
+ *    and the other way round (sheet/copies.ts);
+ *  - what's over once the fight is.
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
+import { inWords } from "../engine/format";
 import { situationKey } from "../engine/situation";
 import { type CombatState, findCombatant } from "../dm/combat";
 import { type TurnStep, turnsBetween } from "../dm/turns";
 import { fxOf, findDef, paramsOf, titleOf } from "../rules";
-import { situationOf } from "../sheet/onCharacter";
+import { type OnCharacter, situationOf } from "../sheet/onCharacter";
 import { byItself } from "../sheet/ownEffects";
 import type { CharacterStore, FightGift, Gift } from "../sheet/store";
 import { ignoredFor } from "../sheet/store";
+import { type Copy, type InFight, isFor } from "../sheet/copies";
 import { list } from "../rules/build";
-import { loadSettings } from "../storage";
+import { loadSettings, readJSON, writeJSON } from "../storage";
+import { type Holder, endShown } from "../ui/effects/change";
 import { type SceneSnapshot, getSceneSnapshot, subscribeScene } from "../ui/sceneStore";
 import { alone } from "./alone";
 import { SETTLE_MS, letGo } from "./casters";
@@ -47,6 +53,41 @@ export function giftsFor(fight: CombatState | undefined, combatant: string | und
     });
 }
 
+/** What the fight has on a character, and from it on others, whether or not DiceCloud's numbers have it already. */
+export function inFight(fight: CombatState | undefined, characterId: string, tokens: readonly string[]): InFight | undefined {
+  if (!fight) return undefined;
+  const mine = fight.combatants.filter((c) => (c.tokenId ? tokens.includes(c.tokenId) : c.characterId === characterId));
+  const me = new Set(mine.map((c) => c.id));
+  const seen = fight.effects.filter((e) => !e.secret);
+  const onMe = (e: { targets: readonly string[] }) => e.targets.some((t) => me.has(t));
+  return {
+    id: fight.id,
+    token: mine[0]?.tokenId,
+    on: seen.filter((e) => onMe(e) && (!e.source || me.has(e.source))),
+    from: seen.filter((e) => !!e.source && me.has(e.source) && !onMe(e)),
+  };
+}
+
+/** The fight a character was last in, and its token there: its player may be away as it ends. `over`: that's been seen to. */
+interface LastFight {
+  id: string;
+  token?: string;
+  over?: boolean;
+}
+
+/** What ended because the fight (`id`) is over, for this character at least, and what's back because it goes on after all. */
+function followFight(store: CharacterStore, fight: LastFight | undefined, ended: string | undefined, here: readonly string[]): { id?: string; names: string[] } {
+  const key = `fight.${store.id}`;
+  const last = readJSON<LastFight | null>(key, null);
+  // (On another scene nobody can tell)
+  const over = !!last && !last.over && last.id !== fight?.id && (ended === last.id || (!!last.token && here.includes(last.token)));
+  const names = over ? store.fightOver(last.id) : [];
+  if (fight) store.fightGoesOn(fight.id);
+  const next = fight ?? (over ? { ...last, over } : last);
+  if (next && JSON.stringify(next) !== JSON.stringify(last)) writeJSON(key, next);
+  return { id: last?.id, names };
+}
+
 const giftText = (g: Gift) => [g.temp?.kept ? `${g.temp.total} temporary hit points` : "", g.heals ? `${g.heals} hit point${g.heals === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
 
 export function followMyCharacters(host: MyCharactersHost): () => void {
@@ -59,6 +100,8 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
   let counted: CombatState | undefined;
   /** Characters that had something from the scene when it was last looked at. */
   const touched = new Set<string>();
+  /** Stores whose copies are watched. */
+  const watched = new Map<CharacterStore, () => void>();
 
   const mine = (items: readonly Item[]) => {
     const me = host.me();
@@ -100,21 +143,45 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     counted = scene.fight;
     const everyone = [...new Set([...all.keys(), ...touched])];
     let casters = false;
+    const toEnd: (() => Promise<unknown>)[] = [];
     for (const characterId of everyone) {
-      const again = await alone(characterId, () => lookAt(characterId, all.get(characterId) ?? [], scene, steps)).catch((err) => {
+      const again = await alone(characterId, () => lookAt(characterId, all.get(characterId) ?? [], scene, steps, toEnd)).catch((err) => {
         console.warn("Couldn't bring a character up to date with the fight", err);
         return false;
       });
       casters ||= again;
     }
     watchesCasters = casters;
+    // (The GM's browser may take a while, or not be there: then it's asked again later)
+    for (const end of toEnd) void end().catch((err) => console.warn("Couldn't end an effect that DiceCloud has ended", err));
+  };
+
+  /** An effect was taken off in DiceCloud, or by a button of its own: the fight's has to end as well. */
+  const watch = (store: CharacterStore) => {
+    if (watched.has(store)) return;
+    watched.set(
+      store,
+      store.subscribe(() => {
+        if (store.copies.some((c) => c.gone && !c.asked)) schedule();
+      }),
+    );
+  };
+
+  /** Ends the fight's effect a copy was of. */
+  const endInFight = (copy: Copy, store: CharacterStore, on: OnCharacter) => async () => {
+    const chip = on.effects.find((e) => !e.sheet && (!e.from || e.mine || e.source) && isFor(copy, e.on));
+    const me = host.me();
+    if (!chip || !me) return;
+    const holder: Holder = { combatant: on.combatant, token: on.tokens[0], character: store.id, name: store.sheet?.name };
+    await endShown(chip, holder, { role: me.role, store }, !!chip.mine || !!chip.source);
   };
 
   /** Returns whether it has an effect that hangs on somebody else's concentration. */
-  const lookAt = async (characterId: string, tokens: readonly Item[], scene: SceneSnapshot, steps: readonly TurnStep[]): Promise<boolean> => {
+  const lookAt = async (characterId: string, tokens: readonly Item[], scene: SceneSnapshot, steps: readonly TurnStep[], toEnd: (() => Promise<unknown>)[]): Promise<boolean> => {
     let changed = await takeInbox(characterId, tokens);
     const store = await host.storeFor(characterId);
     if (!store?.sheet || stopped) return false;
+    watch(store);
     const settings = loadSettings();
     const on = situationOf(store, scene, "PLAYER", settings.fightEffects);
     if (tokens.length) touched.add(characterId);
@@ -123,7 +190,13 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     const skip = [...on.onSheet, ...ignoredFor(characterId), ...(settings.fightEffects ? [] : (scene.fight?.effects.map(situationKey) ?? []))];
     const taken = store.state.taken?.fight;
     const over = !scene.fight && !!taken && scene.ended === taken;
-    for (const g of store.follow(on.outside, giftsFor(scene.fight, on.combatant, skip), scene.fight?.id ?? (over ? taken : undefined), over)) void notify(`${store.sheet!.name}: ${giftText(g)} (${g.effect}).`, "INFO");
+    const here = tokens.map((t) => t.id);
+    const has = { fight: inFight(scene.fight, characterId, here), over: scene.ended, here };
+    const fighting = scene.fight?.started && on.combatant ? { id: scene.fight.id, token: has.fight?.token } : undefined;
+    const spent = followFight(store, fighting, scene.ended, here);
+    if (spent.names.length) void notify(spent.id === scene.fight?.id ? `${store.sheet!.name} left the turn order: ${inWords(spent.names)} ended.` : `${store.sheet!.name}: ${inWords(spent.names)} ended with the fight.`, "INFO");
+    for (const g of store.follow(on.outside, giftsFor(scene.fight, on.combatant, skip), scene.fight?.id ?? (over ? taken : undefined), over, has)) void notify(`${store.sheet!.name}: ${giftText(g)} (${g.effect}).`, "INFO");
+    for (const copy of store.copiesToEnd(scene.fight?.id)) toEnd.push(endInFight(copy, store, on));
     // Its turns: what it gets by itself, and what runs out
     for (const s of steps) {
       if (s.who !== on.combatant) continue;
@@ -195,6 +268,7 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     if (casterTimer) clearTimeout(casterTimer);
     stopScene();
     stopParty();
+    for (const stop of watched.values()) stop();
   };
 }
 

@@ -7,6 +7,7 @@
 import type { Item } from "@owlbear-rodeo/sdk";
 import { type CombatState, type FightEffectChip, effectChips, hiddenOnes, situationIn, withThoseInIt } from "../dm/combat";
 import { conditionsByToken } from "../dm/conditionNames";
+import { shownForEffects } from "../dm/instances";
 import { type On, situationKey, titleOn, uniqueSituation, withoutThose } from "../engine/situation";
 import { readLink } from "../obr/ids";
 import { type CharacterStore, ignoredFor } from "./store";
@@ -38,11 +39,12 @@ export interface OnCharacter {
 
 export const NOTHING_ON: OnCharacter = { inFight: false, tokens: [], effects: [], conditions: [], counted: [], outside: [], onSheet: [] };
 
-/** What the scene says is on a character, as someone with this role may see it. */
+/** What the scene says is on a character, as someone with this role may see it. `own`: pictures of the effects its own sheet keeps. */
 export function onCharacter(
   scene: SceneNow,
   characterId: string,
   role: "GM" | "PLAYER",
+  own: ReadonlySet<string>,
 ): Pick<OnCharacter, "inFight" | "combatant" | "tokens" | "effects" | "conditions" | "outside"> {
   const linked = scene.items.filter((i) => readLink(i.metadata)?.characterId === characterId);
   const fighting = scene.fight?.combatants.filter((c) => (c.tokenId ? linked.some((t) => t.id === c.tokenId) : c.characterId === characterId)) ?? [];
@@ -66,7 +68,13 @@ export function onCharacter(
     }
   }
   const all = conditionsByToken(scene.items);
-  const onTokens = uniqueSituation(tokens.flatMap((t) => all.get(t.id) ?? []));
+  // An effect of its own that's over leaves its picture on the map for a moment, or until the DM is there: that's nothing on it
+  const onTokens = uniqueSituation(
+    tokens.flatMap((t) => {
+      const shown = shownForEffects(t.metadata);
+      return (all.get(t.id) ?? []).filter((c) => own.has(c) || !shown.includes(c));
+    }),
+  );
   return {
     inFight: fighting.length > 0,
     combatant: fighting[0]?.id,
@@ -80,13 +88,18 @@ export function onCharacter(
 /** Effects the sheet keeps itself, as the turn order shows its own. */
 function ownChips(store: CharacterStore): { effects: FightEffectChip[]; pictures: Set<string> } {
   const nobody: CombatState = { v: 2, id: "", rev: 0, started: false, round: 0, combatants: [], effects: [], createdAt: 0, updatedAt: 0 };
-  return effectChips(nobody, "", true, store.effects);
+  return effectChips(
+    nobody,
+    "",
+    true,
+    store.effects.filter((e) => !e.timer),
+  );
 }
 
 /** The same with the sheet's own effects, and with what its numbers already count and what the player switched off taken out of `counted`. */
 export function situationOf(store: CharacterStore, scene: SceneNow, role: "GM" | "PLAYER", count: boolean): OnCharacter {
-  const on = onCharacter(scene, store.id, role);
   const own = ownChips(store);
+  const on = onCharacter(scene, store.id, role, own.pictures);
   // (What it concentrates on for others changes nothing here, but the sheet shows it)
   if (!on.outside.length && !on.effects.length && !own.effects.length) return { ...NOTHING_ON, inFight: on.inFight, combatant: on.combatant, tokens: on.tokens };
   const has = store.ownEffects();

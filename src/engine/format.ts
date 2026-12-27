@@ -31,3 +31,9 @@ export function plural(name: string): string {
   if (/(?:s|x|z|ch|sh)$/i.test(n)) return `${n}es`;
   return `${n}s`;
 }
+
+/** "Web, Mage Armor and Shield". */
+export const inWords = (names: readonly string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
+
+/** Lines one after the other, each with its full stop. */
+export const sentences = (lines: readonly string[]): string => lines.map((l) => (/[.!?]$/.test(l) ? l : `${l}.`)).join(" ");

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type { CharacterStore } from "../../sheet/store";
 import type { CharacterData, DCProp } from "../../dicecloud/types";
 import { childrenOf, propTitle } from "../../dicecloud/normalize";
@@ -32,9 +32,11 @@ import { EvalContext, toString } from "../../engine/expr";
 import { RandomDice } from "../../engine/dice";
 import { signed } from "../../engine/format";
 import { type ClickKeys, useApp } from "../context";
-import { RollHints } from "../OnCharacter";
+import { OnCharacterContext, RollHints } from "../OnCharacter";
 import { Collapsible, Counter, Dialog, Empty, Pips, Section } from "../components";
 import { CommonActions } from "../CommonActions";
+import { Cards, Controls } from "../Controls";
+import { useEndBuffs } from "../DiceCloudBuff";
 import { Markdown } from "../Markdown";
 import { ShareButton } from "../ShareButton";
 import { AddButton, RemoveButton } from "../AddDialog";
@@ -491,6 +493,7 @@ export function ActionRow({
                   ))}
                 </span>
               ) : null}
+              <Controls store={store} of={prop} />
             </div>
             <div className="action-controls">
               {attack !== undefined ? <RollHints kind="attack" attack={attackKinds(store.char!, prop)} own={attackOwn(prop)} /> : null}
@@ -527,6 +530,7 @@ export function ActionRow({
           </>
         ) : null}
         {shortfall ? <p className="error-text small">{shortfall}</p> : null}
+        <Cards of={prop} />
         <div className="row-tools">
           <ShareButton store={store} prop={prop} />
           <RemoveButton store={store} prop={prop} />
@@ -563,6 +567,8 @@ function EffectGroup({
   underSource: boolean;
 }) {
   const char = store.char!;
+  const endThem = useEndBuffs(store, useContext(OnCharacterContext));
+  const name = propTitle(buff);
   const copies = activeCopies(char, buff);
   const count = Math.max(copies.length, 1);
   // Nothing in it can be used now: its end condition is met but DiceCloud
@@ -577,7 +583,7 @@ function EffectGroup({
     <div className="follow-ups">
       <div className="follow-ups-head">
         <span>
-          {propTitle(buff)} is active
+          {name} is active
           {count > 1 ? ` (${count} copies)` : ""}
         </span>
         <span className="row gap-s">
@@ -586,7 +592,7 @@ function EffectGroup({
               type="button"
               className="ghost small-btn"
               title="Keep one copy of this effect and remove the others"
-              onClick={() => store.endEffect(copies.slice(1))}
+              onClick={() => void endThem(store.extraCopies(buff), `The extra copies of ${name} are gone.`, "They're back.")}
             >
               Remove extra
             </button>
@@ -595,8 +601,8 @@ function EffectGroup({
             <button
               type="button"
               className="ghost small-btn"
-              title={`End ${propTitle(buff)}${count > 1 ? " (every copy)" : ""}`}
-              onClick={() => store.endEffect(copies.length ? copies : [buff])}
+              title={`End ${name}${count > 1 ? " (every copy)" : ""}`}
+              onClick={() => void endThem(copies.length ? copies : [buff], `${name} is over.`, `${name} is back.`)}
             >
               End
             </button>

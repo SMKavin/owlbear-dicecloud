@@ -58,7 +58,7 @@ import { type Caster, casterOfMonster, casterOfSheet, dcFor, numFor, pickFor } f
 import { type Creature, sheetCreature } from "./creatures";
 import { EffectPicker, rememberEffect } from "./EffectPicker";
 import { EMPTY_OWN, OwnFields, ownFx } from "./OwnFields";
-import { type Placed, placeEffect } from "./place";
+import { type Placed, placeEffect, sayWho } from "./place";
 import { howMany, kindText, listNames } from "./words";
 
 /** What the window starts from: a spell being cast, or one somebody concentrates on. */
@@ -445,6 +445,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
       else if (targets.length && (!place || reaches)) {
         const calls = gm && !straight ? callsFor(cast, fresh) : [];
         if (calls.length) {
+          sayWho({ ...cast, targets: aimedAt.map((t) => t.whose) }, store);
           const open: string[] = [];
           for (const c of calls) {
             let call = await openCall(c);

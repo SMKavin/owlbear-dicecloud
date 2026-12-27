@@ -47,7 +47,7 @@ interface ActionParts {
 const OTHER_TYPES = new Set(["damage", "roll", "savingThrow", "buffRemover", "action", "spell"]);
 
 /** Triggers aimed at this action by tag, which fire when it's used (Rage Trigger on rageAction). */
-function firedTriggers(char: CharacterData, action: DCProp): DCProp[] {
+export function firedTriggers(char: CharacterData, action: DCProp): DCProp[] {
   const ids = [
     ...(action.triggerIds?.before ?? []),
     ...(action.triggerIds?.after ?? []),

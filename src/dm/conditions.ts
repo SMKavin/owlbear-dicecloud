@@ -7,11 +7,11 @@
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import type { OwnEffect } from "../sheet/ownEffects";
-import { CONDITIONS_KEY, pluginId } from "../obr/ids";
+import { CONDITIONS_KEY } from "../obr/ids";
 import { addMarker, markerConditions, removeMarker } from "../obr/conditionMarkers";
 import { inOwlbear, whenReady } from "../obr/env";
 import { ownConditions, picturesOf } from "./combat";
-import { storedConditions } from "./instances";
+import { SHOWN_KEY, shownForEffects, storedConditions } from "./instances";
 import { CONCENTRATING_MARKER, conditionKey, markerFor, markersByToken, sortConditions } from "./conditionNames";
 
 export * from "./conditionNames";
@@ -67,8 +67,12 @@ export async function setTokenConditions(tokenId: string, next: readonly string[
   for (const k of want) if (!current.has(k)) await setTokenCondition(tokenId, k, true);
 }
 
-/** On a token: the Condition Markers pictures shown for effects its creature keeps itself. */
-const SHOWN_KEY = pluginId("shown");
+/**
+ * What this browser has put on tokens for their effects. It's noted on the
+ * token too, but two browsers that write on one token at the same moment undo
+ * each other, and then nobody would take the picture off any more.
+ */
+const shownHere = new Map<string, readonly string[]>();
 
 /**
  * Effects on a character's sheet, or on a monster itself, show on the map
@@ -76,14 +80,19 @@ const SHOWN_KEY = pluginId("shown");
  * somebody takes off there stays off.
  */
 export async function showOwnEffects(item: Item, effects: readonly OwnEffect[]): Promise<void> {
-  const had = Array.isArray(item.metadata[SHOWN_KEY]) ? (item.metadata[SHOWN_KEY] as string[]) : [];
+  const noted = shownForEffects(item.metadata);
+  const had = [...new Set([...noted, ...(shownHere.get(item.id) ?? [])])];
   if (!had.length && !effects.length) return;
   const available = await markerConditions();
   if (!available) return;
   const want = [...new Set(effects.flatMap((e) => [...ownConditions(e), ...picturesOf(e)]))].filter((k) => markerFor(k, available));
   const add = want.filter((k) => !had.includes(k));
   const gone = had.filter((k) => !want.includes(k));
-  if (!add.length && !gone.length) return;
+  if (!gone.length && noted.length === want.length && want.every((k) => noted.includes(k))) return;
+  // (Known as an effect's picture until it's off: without that it would count as a condition for a moment)
+  for (const k of gone) await setTokenCondition(item.id, k, false);
+  if (want.length) shownHere.set(item.id, want);
+  else shownHere.delete(item.id);
   // Noted first: a marker that couldn't be put there isn't tried again and again
   await OBR.scene.items.updateItems([item.id], (drafts) => {
     for (const d of drafts) {
@@ -91,7 +100,6 @@ export async function showOwnEffects(item: Item, effects: readonly OwnEffect[]):
       else delete d.metadata[SHOWN_KEY];
     }
   });
-  for (const k of gone) await setTokenCondition(item.id, k, false);
   for (const k of add) await setTokenCondition(item.id, k, true, { markerOnly: true });
 }
 

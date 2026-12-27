@@ -248,6 +248,8 @@ function stateOf(characterId: string): Partial<LocalState> {
     concentration: s.concentration,
     concentrationChecks: s.concentrationChecks,
     effects: s.effects,
+    // Which of DiceCloud's buffs don't count any more, and what the others are of
+    copies: s.copies?.filter((c) => c.id).slice(-20).map((c) => ({ of: "", name: c.name, from: c.from, at: 0, id: c.id, off: c.off ?? (c.gone ? 1 : undefined) })),
     extraHp: s.extraHp,
     updatedAt: s.updatedAt,
   };

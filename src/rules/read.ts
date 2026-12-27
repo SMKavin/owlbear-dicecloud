@@ -337,6 +337,7 @@ const ENDS: Record<Ending, string> = {
   harm: "it casts a harmful spell",
   hurt: "it takes damage",
   temp: "its temporary hit points are gone",
+  down: "it drops to 0 hit points",
   rest: "it takes a long rest",
 };
 

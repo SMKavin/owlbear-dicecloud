@@ -27,6 +27,8 @@ export interface OwnEffect extends Active {
   note?: string;
   /** It's on a place (a wall of stone): only how long it lasts is kept here. */
   place?: boolean;
+  /** No effect at all: how long something is there in DiceCloud to be used (Toll the Dead's damage). It isn't shown. */
+  timer?: boolean;
   /** Temporary hit points it gave: they go when it ends. */
   temp?: number;
   /** Saves against it so far, where one isn't enough; `over`: no more are due. */
@@ -59,6 +61,7 @@ export interface Told {
   /** Conditions it gives, if not as the library says. */
   conds?: string[];
   place?: boolean;
+  timer?: boolean;
 }
 
 /** An effect for a sheet (or a monster) to keep; `by`: who it's from, if it's somebody else. */
@@ -83,6 +86,7 @@ export function ownFrom(told: Told, by?: OwnEffect["by"]): Omit<OwnEffect, "id" 
     note: told.note || undefined,
     conds: told.conds,
     place: told.place || undefined,
+    timer: told.timer || undefined,
   };
   return JSON.parse(JSON.stringify(effect)) as typeof effect;
 }
@@ -94,7 +98,7 @@ export function onOf(e: OwnEffect): Active {
 }
 
 /** The same thing on the same creature: a newer one takes its place. */
-function same(a: OwnEffect, b: OwnEffect): boolean {
+export function same(a: OwnEffect, b: OwnEffect): boolean {
   return situationKey(a) === situationKey(b) && !!a.mine === !!b.mine && !!a.place === !!b.place && (a.onto ?? "") === (b.onto ?? "");
 }
 

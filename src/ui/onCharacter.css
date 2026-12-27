@@ -1,0 +1,17 @@
+/* The question about what's left over in DiceCloud, in the Effects box (OnCharacter.tsx) */
+.leftovers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  margin-top: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  font-size: 12.5px;
+}
+.leftovers p {
+  flex: 1 1 200px;
+  margin: 0;
+}

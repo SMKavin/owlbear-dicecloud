@@ -59,7 +59,7 @@ vi.stubGlobal(
 
 let store: CharacterStore;
 let keeper: VitalsKeeper;
-let told: { checks: number; ended: number }[];
+let told: { checks: number; ended: string[] }[];
 
 beforeEach(async () => {
   table.reset();
@@ -167,7 +167,7 @@ describe("a character's hit points on its token", () => {
     await keeper.publish(ID, store);
     inBubbles({ hp: 10 });
     await keeper.itemsChanged(table.items);
-    expect(told).toEqual([{ checks: 1, ended: 0 }]);
+    expect(told).toEqual([{ checks: 1, ended: [] }]);
     expect(store.state.concentrationChecks).toHaveLength(1);
     // Its maximum went down with an effect that ended, while its player was away
     table.edit("t1", (i) => {
@@ -176,6 +176,22 @@ describe("a character's hit points on its token", () => {
     await keeper.itemsChanged(table.items);
     expect(hp(store)[0]).toBe(8);
     expect(store.state.concentrationChecks).toHaveLength(1);
+  });
+
+  it("what ended with a hit is named, and healing isn't one", async () => {
+    store.addEffects([ownFrom({ name: "Rage" })]);
+    for (const h of [0, 12]) {
+      await keeper.publish(ID, store);
+      inBubbles({ hp: h });
+      await keeper.itemsChanged(table.items);
+    }
+    expect([told, store.effects.map((e) => e.name)]).toEqual([
+      [
+        { checks: 0, ended: ["Rage"] },
+        { checks: 0, ended: [] },
+      ],
+      ["Prone"],
+    ]);
   });
 
   it("there and back again counts as nothing, also when another tab sees it later", async () => {

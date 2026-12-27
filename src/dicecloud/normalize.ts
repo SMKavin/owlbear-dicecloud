@@ -29,6 +29,26 @@ export function normalizeCharacter(
   // dicecloud.com doesn't store which triggers fire on which property
   linkTriggers(props);
 
+  let variables: Record<string, any> = {};
+  const rawVars = input.creatureVariables;
+  if (Array.isArray(rawVars)) {
+    variables = rawVars.find((v) => v?._creatureId === id) || rawVars[0] || {};
+  } else if (rawVars && typeof rawVars === "object") {
+    variables = rawVars;
+  }
+
+  return {
+    id,
+    creature,
+    ...treeOf(props),
+    variables,
+    schemaVersion,
+    fetchedAt: opts.fetchedAt ?? Date.now(),
+  };
+}
+
+/** Properties in tree order, by id and by what they're in. */
+export function treeOf(props: DCProp[]): Pick<CharacterData, "props" | "byId" | "children" | "roots"> {
   const byId = new Map<string, DCProp>();
   for (const p of props) byId.set(p._id, p);
 
@@ -43,26 +63,7 @@ export function normalizeCharacter(
       roots.push(p);
     }
   }
-
-  let variables: Record<string, any> = {};
-  const rawVars = input.creatureVariables;
-  if (Array.isArray(rawVars)) {
-    variables = rawVars.find((v) => v?._creatureId === id) || rawVars[0] || {};
-  } else if (rawVars && typeof rawVars === "object") {
-    variables = rawVars;
-  }
-
-  return {
-    id,
-    creature,
-    props,
-    byId,
-    children,
-    roots,
-    variables,
-    schemaVersion,
-    fetchedAt: opts.fetchedAt ?? Date.now(),
-  };
+  return { props, byId, children, roots };
 }
 
 function normalizeProp(raw: any, creatureId: string): DCProp {

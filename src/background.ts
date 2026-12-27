@@ -16,6 +16,7 @@ import { DiceEar, type OrphanedRoll, ResumedRoller, type RollTicket, makeRollKee
 import { type RollAftermath, initiativeTotal, makeRoll, pickRoller } from "./obr/makeRoll";
 import { getLive } from "./dicecloud/live";
 import { NothingToDo } from "./engine/executor";
+import { inWords } from "./engine/format";
 import type { RollCard } from "./engine/rollCard";
 import { planRoll } from "./sheet/rollJobs";
 import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
@@ -261,7 +262,7 @@ const keeper = new VitalsKeeper({
     const last = store.state.concentrationChecks?.slice(-1)[0];
     if (checks && last && store.state.concentration) {
       void notify(`${name} took ${last.damage} damage: DC ${last.dc} Constitution save to keep concentrating on ${store.state.concentration.name}. Roll it from the sheet.`, "WARNING");
-    } else if (ended) void notify(`${name} was hurt: an effect on it ended.`, "INFO");
+    } else if (ended.length) void notify(`${name} was hurt: ${inWords(ended)} ended.`, "INFO");
   },
 });
 
@@ -389,8 +390,10 @@ async function followUp(store: CharacterStore, card: RollCard, after: RollAfterm
   const ended = await endAfter(endingsOf(after, card), [...after.used.map((u) => u.id), ...stoppedBy(after, store)], on, from);
   if (ended.length) void notify(`${ended.join(", ")} ended.`, "INFO");
   const follow = settings.placeEffects ? followOf(after, card, store) : undefined;
+  // (Until somebody says who it's on, it's on the character: DiceCloud has put it there)
+  if (!follow || follow.how === "ask") store.keepTime();
   if (!follow) return;
-  if (follow.how === "ask") void notify(`Who is ${follow.title} on? Open the sheet and use "+ Effect".`, "INFO");
+  if (follow.how === "ask") void notify(`Who is ${follow.title} on? Open the sheet and use "Add effect".`, "INFO");
   else void notify((await putSelf(follow, { combatant: on.combatant, token: on.tokens[0], character: store.id, name: store.sheet?.name }, from)).text, "INFO");
 }
 

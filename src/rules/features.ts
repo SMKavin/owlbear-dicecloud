@@ -18,13 +18,13 @@ const TYPES = DAMAGE_TYPES.map(cap);
 
 export const FEATURE_DEFS: EffectDef[] = [
   // Barbarian
-  feature("Rage", "Barbarian", MIN, "self", { also: ["Raging"], marks: ["Raging"], picks: ["+2", "+3", "+4"], pickName: "Damage", pickAt: { of: "barbarian", levels: [1, 9, 16] }, fx: (p) => ({ ...RAGE, damage: rageHit(p.pick), resist: BPS }), note: "Ends early if its turn ends and it hasn't attacked an enemy or taken damage since its last turn, or if it's knocked unconscious." }),
-  feature("Bear Totem Rage", "Barbarian (Totem Warrior)", MIN, "self", { as: "Rage", marks: ["Raging"], picks: ["+2", "+3", "+4"], pickName: "Damage", pickAt: { of: "barbarian", levels: [1, 9, 16] }, fx: (p) => ({ ...RAGE, damage: rageHit(p.pick), resist: ["all but psychic"] }), note: "Ends early if its turn ends and it hasn't attacked an enemy or taken damage since its last turn, or if it's knocked unconscious." }),
-  feature("Frenzy", "Barbarian (Berserker)", MIN, "self", { note: "A bonus action each turn makes one melee weapon attack. When the rage ends it gains a level of exhaustion.", after: "Exhaustion" }),
+  feature("Rage", "Barbarian", MIN, "self", { also: ["Raging"], marks: ["Raging"], picks: ["+2", "+3", "+4"], pickName: "Damage", pickAt: { of: "barbarian", levels: [1, 9, 16] }, ends: ["down"], fx: (p) => ({ ...RAGE, damage: rageHit(p.pick), resist: BPS }), note: "Ends early if its turn ends and it hasn't attacked an enemy or taken damage since its last turn, or if it's knocked unconscious." }),
+  feature("Bear Totem Rage", "Barbarian (Totem Warrior)", MIN, "self", { as: "Rage", marks: ["Raging"], picks: ["+2", "+3", "+4"], pickName: "Damage", pickAt: { of: "barbarian", levels: [1, 9, 16] }, ends: ["down"], fx: (p) => ({ ...RAGE, damage: rageHit(p.pick), resist: ["all but psychic"] }), note: "Ends early if its turn ends and it hasn't attacked an enemy or taken damage since its last turn, or if it's knocked unconscious." }),
+  feature("Frenzy", "Barbarian (Berserker)", MIN, "self", { ends: ["down"], note: "A bonus action each turn makes one melee weapon attack. When the rage ends it gains a level of exhaustion.", after: "Exhaustion" }),
   feature("Reckless Attack", "Barbarian", ROUND, "self", { also: ["Reckless"], fx: { attack: advBy("weapon", "melee", STR), hitBy: { adv: 1 } }, note: "Its own advantage is for this turn; attackers have theirs until its next turn." }),
   feature("Wolf Totem Spirit", "Barbarian (Totem Warrior)", MIN, "ally", { fx: { attack: say("advantage on melee attacks against enemies within 5 feet of the barbarian") }, note: "While the barbarian rages." }),
   feature("Ancestral Protectors", "Barbarian (Ancestral Guardian)", ROUND, "foe", { most: 1, marks: ["Ancestral Protectors"], fx: { attack: say("disadvantage against anyone but the barbarian") }, note: "Anyone else it hits resists the damage." }),
-  feature("Divine Fury", "Barbarian (Zealot)", MIN, "self", { num: "Half its barbarian level", numFrom: "barbarian / 2", numDefault: 3, picks: ["Radiant", "Necrotic"], pickName: "Damage", fx: (p) => ({ damage: { dice: "1d6", bonus: p.num, type: low(p.pick || "Radiant"), offer: true, when: "on the first weapon hit each turn" } }), note: "While raging." }),
+  feature("Divine Fury", "Barbarian (Zealot)", MIN, "self", { num: "Half its barbarian level", numFrom: "barbarian / 2", numDefault: 3, picks: ["Radiant", "Necrotic"], pickName: "Damage", ends: ["down"], fx: (p) => ({ damage: { dice: "1d6", bonus: p.num, type: low(p.pick || "Radiant"), offer: true, when: "on the first weapon hit each turn" } }), note: "While raging." }),
   feature("Zealous Presence", "Barbarian (Zealot)", ROUND, "ally", { most: 10, fx: { attack: adv(), save: adv() } }),
 
   // Bard
@@ -218,7 +218,7 @@ export const FEATURE_DEFS: EffectDef[] = [
   feature("Cloak of Flies", "Warlock", LASTS, "self", { fx: { check: [adv("intimidation"), dis("deception", "performance", "persuasion")] }, note: "Whoever starts their turn within 5 feet takes poison damage equal to its Charisma modifier." }),
 
   // Wizard
-  feature("Bladesong", "Wizard (Bladesinging)", MIN, "self", { num: "Intelligence modifier", numFrom: INT, numDefault: 3, fx: (p) => ({ ac: least1(p.num), feet: 10, check: adv("acrobatics"), save: plus(least1(p.num), "concentration") }), note: "Ends if it's incapacitated, puts on medium or heavy armor or a shield, or attacks with two hands on a weapon." }),
+  feature("Bladesong", "Wizard (Bladesinging)", MIN, "self", { num: "Intelligence modifier", numFrom: INT, numDefault: 3, ends: ["down"], fx: (p) => ({ ac: least1(p.num), feet: 10, check: adv("acrobatics"), save: plus(least1(p.num), "concentration") }), note: "Ends if it's incapacitated, puts on medium or heavy armor or a shield, or attacks with two hands on a weapon." }),
   feature("Arcane Ward", "Wizard (Abjuration)", LASTS, "self", { num: "The ward's hit points", numFrom: "2 * wizard + intelligence", numDefault: 9, note: (p) => `Takes damage before it does: up to ${p.num} hit points, then the rest goes through.` }),
   feature("Hypnotic Gaze", "Wizard (Enchantment)", NEXT_END, "foe", { most: 1, save: WIS, when: "end", conds: ["charmed", "incapacitated"], ends: ["hurt"], fx: { speed: 0 }, note: "An action on each later turn keeps it going." }),
   feature("Transmuter's Stone", "Wizard (Transmutation)", LASTS, "ally", {
