@@ -19,7 +19,9 @@ import { ASK_CHANNEL, LINK_KEY, PARTY_KEY } from "../src/obr/ids";
 import type { TableRules } from "../src/obr/openCalls";
 import type { PartyMember } from "../src/obr/party";
 import { dropPlayerAsk, hearAsk, noteSent, readPlayerAsks, sentTo } from "../src/obr/playerAsks";
+import { theirsToSay } from "../src/obr/theirs";
 import { findDef } from "../src/rules";
+import type { OwnEffect } from "../src/sheet/ownEffects";
 import { type Creature, creaturesHere, plainCreature } from "../src/ui/effects/creatures";
 import { placeEffect } from "../src/ui/effects/place";
 import { asksOf, castOf, likelyFrom, quickHits, shortList } from "../src/ui/effects/quick";
@@ -126,6 +128,30 @@ describe("who is asked first", () => {
     const all = [ANN, BEN].map(member);
     expect(words(all)).toEqual({ button: "Put it on ann and ask Ben", hint: "Ben decides what goes on ben. The GM isn't here, so nothing goes on o1 and chair now." });
     expect(words(all, "free", ["o1"])).toEqual({ button: "", hint: "The GM isn't here, so nothing goes on o1 now." });
+  });
+});
+
+describe("what another player may change on a sheet here", () => {
+  const ann = { id: "p1", info: has("ann") };
+  const effect = (id: string, from: string | undefined, name = "Bless") => ({ id, at: 1, name, left: 10, conc: true, by: from ? { id: from, name: from } : undefined }) as OwnEffect;
+  const mine = [effect("a", "ch-ann"), effect("b", "ch-ben"), effect("c", undefined, "Rage")];
+
+  it("what's from their own character: end it, change how long it lasts, and take that back", () => {
+    expect(theirsToSay({ end: ["a"] }, ann, mine)).toEqual({ end: ["a"] });
+    expect(theirsToSay({ set: { id: "a", left: 3, conds: ["paralyzed"] } }, ann, mine)).toEqual({ set: { id: "a", left: 3 } });
+    // As it was, whatever the message says
+    expect(theirsToSay({ add: [{ ...mine[0], name: "Paralyzed" }] }, ann, mine.slice(1))).toEqual({ add: [mine[0]] });
+    expect(theirsToSay({ add: [mine[0]] }, { id: "p2", info: has("ben") }, mine.slice(1))).toBeUndefined();
+    // Over already
+    expect(theirsToSay({ end: ["gone"] }, ann, mine)).toEqual({});
+  });
+
+  it("nothing else", () => {
+    for (const note of [{ end: ["b"] }, { end: ["a", "c"] }, { set: { id: "b", left: 1 } }, { add: [effect("new", "ch-ann")] }, { end: ["a"], conc: { name: null } }, { pass: { rounds: 600 } }, { struck: { n: 5 } }, { say: "Hello" }]) {
+      expect(theirsToSay(note, ann, mine), JSON.stringify(note)).toBeUndefined();
+    }
+    // Nobody knows yet which characters they have
+    expect(theirsToSay({ end: ["a"] }, { id: "p1", info: undefined }, mine)).toBeUndefined();
   });
 });
 

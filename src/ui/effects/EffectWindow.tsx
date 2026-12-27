@@ -454,7 +454,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
               if (call.done.hp?.length || call.done.made?.length) undo.push(() => undoCall(call.id));
             }
           }
-          if (request) await madeInstead(request, heading, { secret, rolls: calls.some(decidesAnything) });
+          if (request) await madeInstead(request, heading, { on: targets.map((t) => t.whose), secret, rolls: calls.some(decidesAnything) });
           if (open.length) {
             if (said.length) app.showToast(said.join(" "));
             onPlaced?.(p?.pick || undefined);
@@ -474,7 +474,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           }
         }
       }
-      if (request && !failed) await madeInstead(request, heading, { secret });
+      if (request && !failed) await madeInstead(request, heading, { on: targets.map((t) => t.whose), secret });
       if (said.length) app.showToast(said.filter(Boolean).join(" "), failed ? "error" : "info", undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done: `${heading} taken back.` } : undefined);
       if (!failed) onPlaced?.(p?.pick || undefined);
       onClose();

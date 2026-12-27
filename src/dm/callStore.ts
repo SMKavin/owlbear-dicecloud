@@ -522,7 +522,7 @@ async function afterDamage(call: Call, done: CallDone): Promise<CallDone> {
 }
 
 /** Those of them players see. */
-async function inSight(who: readonly Whose[]): Promise<Whose[]> {
+export async function inSight(who: readonly Whose[]): Promise<Whose[]> {
   const [items, state] = await Promise.all([sceneItems(), loadCombat()]);
   return who.filter((w) => {
     const c = state && whoIs(state, w);

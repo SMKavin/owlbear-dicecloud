@@ -119,7 +119,9 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
         // (Its own spell on somebody else, or on a place)
         if (e.source || e.place) continue;
         const def = findDef(e.on.name)?.def;
-        add(t.key, { name: e.name, title: effectTitle(e), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, gm || t.mine || theirs(e.id) ? () => endShown(e, { ...t.whose, monster: t.kind === "monster", owner: t.mine ? app.player.id : undefined }, from, false) : undefined);
+        const its = gm || t.mine || theirs(e.id);
+        // (What the GM noted about one on a monster is for the GM)
+        add(t.key, { name: e.name, title: effectTitle(its ? e : { ...e, note: undefined }), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, its ? () => endShown(e, { ...t.whose, monster: t.kind === "monster", owner: t.mine ? app.player.id : undefined }, from, false) : undefined);
       }
       for (const c of conditions) {
         const end = async () => {

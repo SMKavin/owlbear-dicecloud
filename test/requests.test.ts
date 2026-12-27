@@ -39,6 +39,7 @@ const set = (s: Record<string, unknown>) => dmSet("settings", { rollVisibility: 
 const conditions = (id: string) => conditionsByToken(table.items).get(id) ?? [];
 /** Effects kept outside a fight: on the monster itself, or on their way to a character's sheet. */
 const kept = (id: string) => (readInstance(table.item(id)) ? (readInstance(table.item(id))!.fx ?? []) : readInbox(table.item(id).metadata).flatMap((n) => n.add ?? [])).map((e) => e.name);
+const hp = (id: string) => readInstance(table.item(id))!.hp;
 /** What's on whom in the turn order, by name. */
 const inFight = async () => {
   const state = (await loadCombat())!;
@@ -190,6 +191,20 @@ describe("in a fight", () => {
     expect(await inFight()).toEqual([["Guiding Bolt", "o1"]]);
     // Healing is no effect
     expect(await asks(ANN, cast("Cure Wounds", ["ben"], { dealt: [{ full: [{ amount: 7, heal: true }] }] }))).not.toHaveProperty("waits");
+  });
+
+  it("an attack is no yes for something that doesn't come with one", async () => {
+    const rolled = { ask: { attack: "melee" as const }, dealt: [{ toHit: 40, full: [{ amount: 9, type: "cold" }] }] };
+    for (const [name, more] of [["Paralyzed", {}], ["Frozen", { own: { speed: 0 } }]] as const) {
+      expect(await asks(ANN, cast(name, ["o1"], { ...rolled, ...more }))).toMatchObject({ waits: true, text: `Asked the GM: ${name} for o1.` });
+    }
+    expect([await inFight(), hp("o1")]).toEqual([[], 59]);
+    // With the DM's yes it's on, and what it deals with it
+    const [first] = await asked();
+    await yes(first.id);
+    expect([await inFight(), hp("o1")]).toEqual([[["Paralyzed", "o1"]], 50]);
+    // On their own character it's theirs to say
+    expect(await asks(ANN, cast("Prone", ["ann"], rolled))).not.toHaveProperty("waits");
   });
 
   it("a smite's fire comes with its attack: on whoever that hit, and nobody is asked again", async () => {
@@ -359,13 +374,13 @@ describe("in a fight", () => {
     await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
     await asks(BEN, cast("Prone", ["o1"], { source: whose("ben") }));
     const [haste, prone] = await asked();
-    await madeInstead(haste, "Hold Person", { rolls: true });
-    await madeInstead(prone, "Hold Person", { rolls: true, secret: true });
+    await madeInstead(haste, "Hold Person", { rolls: true, on: [whose("ben")] });
+    await madeInstead(prone, "Hold Person", { rolls: true, secret: true, on: [whose("o1")] });
     await table.settle();
     expect([await asked(), seen(), focus()]).toEqual([[], [], [["p1", { name: null, was: "Haste" }]]]);
     expect(told()).toEqual([["p1", "The GM makes it Hold Person instead of Haste on ben, and the rolls decide."], ["p2", "The GM takes it from here: Prone on o1."]]);
     // Not of one that's settled already
-    await madeInstead(prone, "Web", {});
+    await madeInstead(prone, "Web", { on: [] });
     await table.settle();
     expect(told()).toHaveLength(2);
   });
@@ -383,6 +398,11 @@ describe("in a fight", () => {
     await undoCall(call.id);
     await yes(call.id, to(call, "Poisoned", ["o1"], { secret: true, cast: { name: "Poisoned", source: call.source, secret: true } }));
     expect(told().slice(1)).toEqual([["p1", "The GM takes it from here: Prone on o1."], ["p1", "The GM takes it from here: Prone on o1."]]);
+    // ...also when it's something with rolls of its own
+    await undoCall(call.id);
+    await madeInstead(call, "Frightened", { rolls: true, on: [whose("o1"), whose("o3")] });
+    await table.settle();
+    expect(told().slice(3)).toEqual([["p1", "The GM takes it from here: Prone on o1."]]);
     // (Every version of it that was on the scene, also while it was being done)
     expect(["o3", "Frightened", "Poisoned"].filter((x) => JSON.stringify([shown, told()]).includes(x))).toEqual([]);
   });

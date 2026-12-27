@@ -16,7 +16,7 @@ import { readLink } from "../obr/ids";
 import { type PartyMember, hasCharacter } from "../obr/party";
 import { findDef, heldBy, parentOf, sameEffect } from "../rules";
 import { type Call, type CallDone, type Made, type Parts, avoided, callTitle, plainly, whoOf } from "./calls";
-import { alsoMade, changeCall, dropCall, isBusy, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
+import { alsoMade, changeCall, dropCall, inSight, isBusy, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
 import { ownOn } from "./combat";
 import { loadCombat, whoIs } from "./fightStore";
 import { needsConcentration, tellCaster } from "./placing";
@@ -132,14 +132,15 @@ export async function settleChanged(call: Call, cast: Cast): Promise<CallDone> {
 /**
  * The DM made something of it that isn't simply on them now: a spell with
  * rolls to wait for (`rolls`), a wall somewhere. That goes its own way, and
- * the player hears of it.
+ * the player hears of it, unless it's on somebody they don't see.
  */
-export async function madeInstead(call: Call, title: string, { secret, rolls }: { secret?: boolean; rolls?: boolean }): Promise<void> {
+export async function madeInstead(call: Call, title: string, { on, secret, rolls }: { on: readonly Whose[]; secret?: boolean; rolls?: boolean }): Promise<void> {
   if (!(await loadCalls()).some((c) => c.id === call.id && !c.done)) return;
   await dropCall(call.id);
   await letConcentrationGo(call);
   const asked = `${call.title} on ${whoOf(call)}`;
-  if (call.player) void ask(call.player.id, { op: "told", text: secret ? `The GM takes it from here: ${asked}.` : `The GM makes it ${title} instead of ${asked}${rolls ? ", and the rolls decide" : ""}.` }).catch(() => undefined);
+  const quiet = secret || (await inSight(on)).length < on.length;
+  if (call.player) void ask(call.player.id, { op: "told", text: quiet ? `The GM takes it from here: ${asked}.` : `The GM makes it ${title} instead of ${asked}${rolls ? ", and the rolls decide" : ""}.` }).catch(() => undefined);
 }
 
 /** A caster who concentrates on what the DM said no to stops, unless the same casting is on somebody else. */

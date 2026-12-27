@@ -65,6 +65,8 @@ async function castFor(asker: Asker, cast: Cast): Promise<Answer> {
   // It hangs on somebody else's concentration only if they do concentrate on it
   if (cast.source && !theirs && needsConcentration(clean) && !(await holds(cast.source, clean.name))) clean.conc = false;
   if (asker.role === "GM") return resolveCast(clean);
+  // An attack says who has it where the effect comes with one. For anything else a good roll isn't the DM's yes
+  if (clean.ask?.attack && !leavesNothing(clean) && !partsOf({ ...clean, ask: undefined }).attack) clean.ask = { ...clean.ask, attack: undefined };
   if (own && !clean.fresh && !clean.dealt) {
     const put = await putEffect(clean);
     return { ok: put.on.length > 0, text: putText(clean, put) };

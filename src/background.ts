@@ -22,7 +22,7 @@ import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, unlinkTokens, writeInitiative } from "./obr/tokens";
 import { alone } from "./obr/alone";
 import { VitalsKeeper } from "./obr/vitals";
-import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
+import { PartyCharacter, PartyInfo, getEveryone, publishParty } from "./obr/party";
 import { startSheetSharing, startStateSharing } from "./obr/sheetShare";
 import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
@@ -46,6 +46,7 @@ import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
 import { hearAsk, sentTo } from "./obr/playerAsks";
+import { theirsToSay } from "./obr/theirs";
 import { startTargetMenu } from "./obr/targetMenu";
 import { setupEffectsMenu } from "./obr/effectsMenu";
 import { startPlacing } from "./obr/placeToken";
@@ -320,8 +321,6 @@ async function noted(character: string, note: Omit<SheetNote, "id" | "t">) {
 
 /** Other browsers can put an effect on this player's characters, or end one. */
 function startAnswering() {
-  /** Effects another player took off a sheet here: they may put those back. */
-  const ended = new Map<string, string>();
   answerAsks(
     () => player?.id,
     async (what, asker) => {
@@ -337,13 +336,9 @@ function startAnswering() {
       if (what.op !== "sheet") return undefined;
       const store = await storeFor(what.character);
       if (!store?.sheet) return { ok: false, text: "The character isn't in their browser." };
-      if (asker.role !== "GM" && asker.id !== player?.id) {
-        // What's from their own character is theirs to end or to change. The rest is for the GM to say, or for this player
-        const { end, set: _set, add, ...rest } = what.note;
-        if (Object.values(rest).some((x) => x !== undefined) || add?.some((e) => ended.get(e.id) !== asker.id)) return { ok: false, text: "That's for the GM to say, or for its player." };
-        for (const id of end ?? []) ended.set(id, asker.id);
-      }
-      await noted(what.character, what.note);
+      const note = asker.role === "GM" || asker.id === player?.id ? what.note : theirsToSay(what.note, { id: asker.id, info: (await getEveryone()).find((m) => m.id === asker.id)?.info }, store.effects);
+      if (!note) return { ok: false, text: "That's for the GM to say, or for its player." };
+      await noted(what.character, note);
       return { ok: true };
     },
   );
