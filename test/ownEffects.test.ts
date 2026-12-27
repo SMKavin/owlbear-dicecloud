@@ -533,6 +533,19 @@ describe("conditions on the token", () => {
     expect(situationOf(s, { items: [t] }, "PLAYER", false).counted).toEqual([]);
   });
 
+  it("don't bring back an effect that's over, while its picture is still on the map", async () => {
+    const s = await makeStore();
+    const t = token({ [pluginId("conditions")]: ["blessed", "prone"], [pluginId("shown")]: ["blessed"] });
+    give(s, "Bless");
+    const now = () => {
+      const on = situationOf(s, { items: [t] }, "PLAYER", true);
+      return [on.effects.map((e) => e.name), on.conditions, on.counted.map((x) => (typeof x === "string" ? x : x.name))];
+    };
+    expect(now()).toEqual([["Bless"], ["prone"], ["prone", "blessed", "Bless"]]);
+    s.removeEffects(s.effects.map((e) => e.id));
+    expect(now()).toEqual([[], ["prone"], ["prone"]]);
+  });
+
   it("shows what the character concentrates on for somebody else, with nothing on itself", async () => {
     const s = await makeStore();
     const mine = token();

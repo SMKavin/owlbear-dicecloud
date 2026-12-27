@@ -7,11 +7,11 @@
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import type { OwnEffect } from "../sheet/ownEffects";
-import { CONDITIONS_KEY, pluginId } from "../obr/ids";
+import { CONDITIONS_KEY } from "../obr/ids";
 import { addMarker, markerConditions, removeMarker } from "../obr/conditionMarkers";
 import { inOwlbear, whenReady } from "../obr/env";
 import { ownConditions, picturesOf } from "./combat";
-import { storedConditions } from "./instances";
+import { SHOWN_KEY, shownForEffects, storedConditions } from "./instances";
 import { CONCENTRATING_MARKER, conditionKey, markerFor, markersByToken, sortConditions } from "./conditionNames";
 
 export * from "./conditionNames";
@@ -67,16 +67,13 @@ export async function setTokenConditions(tokenId: string, next: readonly string[
   for (const k of want) if (!current.has(k)) await setTokenCondition(tokenId, k, true);
 }
 
-/** On a token: the Condition Markers pictures shown for effects its creature keeps itself. */
-const SHOWN_KEY = pluginId("shown");
-
 /**
  * Effects on a character's sheet, or on a monster itself, show on the map
  * like the turn order's do, when Condition Markers is installed. One that
  * somebody takes off there stays off.
  */
 export async function showOwnEffects(item: Item, effects: readonly OwnEffect[]): Promise<void> {
-  const had = Array.isArray(item.metadata[SHOWN_KEY]) ? (item.metadata[SHOWN_KEY] as string[]) : [];
+  const had = shownForEffects(item.metadata);
   if (!had.length && !effects.length) return;
   const available = await markerConditions();
   if (!available) return;
@@ -84,6 +81,8 @@ export async function showOwnEffects(item: Item, effects: readonly OwnEffect[]):
   const add = want.filter((k) => !had.includes(k));
   const gone = had.filter((k) => !want.includes(k));
   if (!add.length && !gone.length) return;
+  // (Known as an effect's picture until it's off: without that it would count as a condition for a moment)
+  for (const k of gone) await setTokenCondition(item.id, k, false);
   // Noted first: a marker that couldn't be put there isn't tried again and again
   await OBR.scene.items.updateItems([item.id], (drafts) => {
     for (const d of drafts) {
@@ -91,7 +90,6 @@ export async function showOwnEffects(item: Item, effects: readonly OwnEffect[]):
       else delete d.metadata[SHOWN_KEY];
     }
   });
-  for (const k of gone) await setTokenCondition(item.id, k, false);
   for (const k of add) await setTokenCondition(item.id, k, true, { markerOnly: true });
 }
 
