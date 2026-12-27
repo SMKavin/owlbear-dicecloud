@@ -65,6 +65,14 @@ describe("reading a key's text", () => {
     ]);
   });
 
+  it("reads a title with a lot of space in it at once", () => {
+    const from = performance.now();
+    expect(readKeyText(`# a${" ".repeat(20_000)}x\n**Notes:** b`).title.replace(/ +/g, " ")).toBe("a x");
+    expect(readKeyText(`# a${"# ".repeat(10_000)}x`).title).toMatch(/^a/);
+    expect(performance.now() - from).toBeLessThan(500);
+    expect(readKeyText("## The Yard ##  \nA wheel.").title).toBe("The Yard");
+  });
+
   it("doesn't mind Windows' line ends and texts without a title", () => {
     const k = readKeyText("# The Yard\r\n**Creatures:** 2x Bandit\r\n");
     expect([k.title, k.parts[0].text]).toEqual(["The Yard", "2x Bandit"]);
@@ -155,6 +163,14 @@ describe("music and pages in a key", () => {
     expect(linksIn("something quiet")).toEqual([]);
   });
 
+  it("takes YouTube's addresses without https in front, and leaves out what isn't one yet", () => {
+    expect(linksIn("[forest](youtu.be/xNN7iTA57jM), battle www.youtube.com/watch?v=fwW6DGYEw88")).toEqual([
+      { group: "", name: "forest", url: "https://youtu.be/xNN7iTA57jM" },
+      { group: "", name: "battle", url: "https://www.youtube.com/watch?v=fwW6DGYEw88" },
+    ]);
+    expect(linksIn("forest https://…, [battle](https://...) or https://[YouTube link] or [boss](https://)")).toEqual([]);
+  });
+
   it("reads the names of pages", () => {
     expect(pagesIn("Mill 1. The Yard")).toEqual(["Mill 1. The Yard"]);
     expect(pagesIn("The Old Mill: the whole of it; [[Berta, the miller]]\n- **Radek**")).toEqual(["The Old Mill: the whole of it", "Berta, the miller", "Radek"]);
@@ -197,6 +213,26 @@ describe("creatures in a key", () => {
     expect(said("**Creatures:** 2x Goblin, one of them a spy for 2")).toEqual(["2 Goblin (one of them a spy for 2)"]);
     expect(said("**Creatures:** 1d4 Goblins")).toEqual([]);
     expect(said("**Notes:** 2x per day the priest rings. 3x as loud. A guard sleeps. 10 wolves of stone.")).toEqual([]);
+  });
+
+  it("doesn't take the numbers of a stat block or a check for creatures", () => {
+    expect(said("**Creatures:** 1x Ogre (AC 11, 59 HP), 2x Goblin (AC 15, 7 HP)")).toEqual(["1 Ogre (AC 11, 59 HP)", "2 Goblin (AC 15, 7 HP)"]);
+    expect(said("**Creatures:** 2x Goblin, 50 XP each")).toEqual(["2 Goblin (50 XP each)"]);
+    expect(said("**Creatures:** 2x Goblin, 7 HP each")).toEqual(["2 Goblin (7 HP each)"]);
+    expect(said("**Creatures:** 2x Goblin behind the crates, DC 12 Perception to notice them")).toEqual(["2 Goblin (behind the crates, DC 12 Perception to notice them)"]);
+    expect(said("**Creatures:** 1x Bandit Captain with 30 GP")).toEqual(["1 Bandit Captain (with 30 GP)"]);
+    expect(said("**Creatures:** 1x Ghost, only after 12 Midnight")).toEqual(["1 Ghost (only after 12 Midnight)"]);
+    expect(said("**Creatures:** Reinforcements after 3 Rounds: 2x Bugbear")).toEqual(["2 Bugbear (Reinforcements after 3 Rounds)"]);
+    expect(said("**Creatures:** a level 3 Priest, CR 2 Ogre")).toEqual([]);
+    // Written like the others, an unknown one is still said
+    expect(said("**Creatures:** 2 Flour Wisps, 1 Ogre and 3 Mill Ghosts (asleep)")).toEqual(["2 Flour Wisps?", "1 Ogre", "3 Mill Ghosts? (asleep)"]);
+  });
+
+  it("doesn't take what somebody carries for a creature", () => {
+    expect(said("**Creatures:** 2x Goblin with a wolf pelt")).toEqual(["2 Goblin (with a wolf pelt)"]);
+    expect(said("**Creatures:** 4x Skeleton, one with a guard's helmet")).toEqual(["4 Skeleton (one with a guard's helmet)"]);
+    expect(said("**Creatures:** 1x Cultist and a mage’s staff")).toEqual(["1 Cultist (a mage’s staff)"]);
+    expect(said("**Creatures:** 2x Goblin with a wolf, an ogre sleeping by the door, a mage in red and an owlbear")).toEqual(["2 Goblin", "1 Wolf", "1 Ogre (sleeping by the door)", "1 Mage (in red)", "1 Owlbear"]);
   });
 
   it("finds 2x Goblin anywhere in the key", () => {

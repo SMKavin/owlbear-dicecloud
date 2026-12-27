@@ -10,7 +10,7 @@ import { tellBackground } from "../../obr/frames";
 import { onGmVault } from "../../obr/gmVault";
 import { changeKeys } from "../../obr/placeItems";
 import { nextNumber, placeName } from "../../dm/keyText";
-import { PLACES_SHOW, PLACES_VIEW } from "../../dm/placesKept";
+import { PLACES_SHOW, PLACES_VIEW, forgetDraft } from "../../dm/placesKept";
 import { searchPages } from "../../dm/vault";
 import { plural } from "../../engine/format";
 import { onStorageKey, readJSON, writeJSON } from "../../storage";
@@ -18,7 +18,7 @@ import { Empty } from "../components";
 import { useApp } from "../context";
 import { useScene } from "../dm/hooks";
 import { Icon } from "../Icon";
-import { KeyForm, forgetDraft } from "./KeyForm";
+import { KeyForm } from "./KeyForm";
 import { OtherExtensions } from "./OtherExtensions";
 import { MapNotes, PageButton } from "./PageButton";
 import { PasteKeys } from "./PasteKeys";
@@ -191,6 +191,7 @@ export function Places() {
           hide
           taken={places.map((p) => p.key.name)}
           onBack={toList}
+          onCancel={() => placing && tellBackground({ type: "placing", step: "stop" })}
           onSave={(key, hidden) => tellBackground({ type: "place-keys", keys: [key], hidden, written: true })}
         />
       </div>
@@ -213,9 +214,10 @@ export function Places() {
           onBack={() => go({ at: "key", id: key.id })}
           onSave={(content) => {
             setBusy(true);
-            void changeKeys(new Map([[key.id, { name: content.name, description: content.description, playerInfo: content.playerInfo }]]))
+            // (The number is only written anew if it's another one: it may have a look of its own on the map)
+            void changeKeys(new Map([[key.id, { ...(content.name === key.name ? {} : { name: content.name }), description: content.description, playerInfo: content.playerInfo }]]))
               .then(() => {
-                forgetDraft();
+                forgetDraft(key.id);
                 go({ at: "key", id: key.id });
               })
               .catch((err) => app.showToast(`Couldn't save it: ${(err as Error)?.message || err}`, "error"))
@@ -256,8 +258,8 @@ export function Places() {
               }}
             />
           </span>
-          <button type="button" title="All the keys of a scene as one text" onClick={() => go({ at: "paste" })}>
-            <Icon name="copy" size={14} /> Paste keys
+          <button type="button" title="All the places of a scene, as one text" onClick={() => go({ at: "paste" })}>
+            <Icon name="copy" size={14} /> Paste
           </button>
           <button type="button" title="Write one, then click where it goes" onClick={() => go({ at: "new" })}>
             <Icon name="plus" size={14} /> New

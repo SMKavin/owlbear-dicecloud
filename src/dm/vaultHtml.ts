@@ -5,7 +5,7 @@
  * something to the DM. (Sheets have a stricter cleaner, see ui/Markdown.tsx.)
  */
 import createDOMPurify from "dompurify";
-import { type LinkKind, linkKind, playerUrl, videoOf } from "./links";
+import { type LinkKind, linkKind, pictureUrl, playerUrl, videoOf } from "./links";
 
 const TAGS =
   "a abbr b blockquote br button caption code col colgroup dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i iframe img input ins kbd li mark ol p pre q s small span strong sub summary sup table tbody td tfoot th thead time tr u ul video".split(" ");
@@ -33,14 +33,31 @@ const TITLE: Record<LinkKind, string> = { video: "Plays over the map", picture: 
 
 /** Links say where they lead: over the map or into a new tab. Used for the texts of location keys too. */
 export function markLinks(root: ParentNode) {
-  for (const a of root.querySelectorAll("a")) {
-    const href = a.getAttribute("href");
+  for (const a of root.querySelectorAll<HTMLAnchorElement>("a:not(.vp-tab)")) {
+    let href = a.getAttribute("href");
     if (!href) continue;
+    if (!/^[a-z][a-z\d+.-]*:/i.test(href)) {
+      // Without https in front it would lead to a page of our own site, which has none
+      href = /^(?:www\.|(?:[\w-]+\.)+[a-z]{2,}\/)/i.test(href) ? `https://${href}` : "";
+      if (href) a.setAttribute("href", href);
+      else a.removeAttribute("href");
+      if (!href) continue;
+    }
     const kind = linkKind(href);
     a.classList.add("to-link", `to-${kind}`);
     if (!a.title) a.title = TITLE[kind];
     a.target = "_blank";
     a.rel = "noopener noreferrer";
+  }
+}
+
+/** A picture that can be shown large is a button for that. (One that's in the page itself has no address it could be opened by.) */
+export function markPictures(root: ParentNode) {
+  for (const img of root.querySelectorAll("img")) {
+    if (img.closest("a") || !pictureUrl(img.getAttribute("src"))) continue;
+    img.setAttribute("role", "button");
+    img.setAttribute("tabindex", "0");
+    if (!img.title) img.title = TITLE.picture;
   }
 }
 
@@ -65,13 +82,23 @@ export interface CleanPage {
   dark: boolean;
 }
 
+/** The website an address is on; undefined if it isn't one ("https://"). */
+function hostOf(src: string): string | undefined {
+  try {
+    return /^https?:/i.test(src) ? new URL(src).hostname : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 let purify: ReturnType<typeof createDOMPurify> | undefined;
 
 /**
  * A page's text, safe to show. `known` says whether a page that it links to
- * is there; the link carries its id.
+ * is there; the link carries its id. One that only has an address opens in
+ * GM Vault's window, and can be opened in a new tab beside it.
  */
-export function cleanPage(html: string, known: (id: string, name: string) => string | undefined): CleanPage {
+export function cleanPage(html: string, known: (id: string, name: string) => { id: string; url?: string } | undefined): CleanPage {
   // One of its own: the hook that sheets need would be for this one too
   purify ??= createDOMPurify(window);
   const root = purify.sanitize(html, {
@@ -114,11 +141,11 @@ export function cleanPage(html: string, known: (id: string, name: string) => str
       player.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
       box.append(player);
       frame.replaceWith(box);
-    } else if (/^https?:/i.test(src)) {
+    } else if (hostOf(src)) {
       // Any other website as a link to it
       const a = doc.createElement("a");
       a.href = src;
-      a.textContent = frame.title || new URL(src).hostname;
+      a.textContent = frame.title || hostOf(src)!;
       frame.replaceWith(a);
     } else frame.remove();
   }
@@ -143,13 +170,11 @@ export function cleanPage(html: string, known: (id: string, name: string) => str
       continue;
     }
     img.setAttribute("loading", "lazy");
-    if (img.closest("a")) continue;
-    img.setAttribute("role", "button");
-    img.setAttribute("tabindex", "0");
-    if (!img.title) img.title = TITLE.picture;
   }
+  markPictures(root);
   for (const el of root.querySelectorAll<HTMLElement>("[data-mention-page-id], [data-mention-page-name]")) {
-    const id = known(el.dataset.mentionPageId ?? "", el.dataset.mentionPageName || (el.textContent ?? ""));
+    const to = known(el.dataset.mentionPageId ?? "", el.dataset.mentionPageName || (el.textContent ?? ""));
+    const id = to?.id;
     el.removeAttribute("data-mention-page-name");
     el.removeAttribute("data-mention-page-id");
     el.className = id ? "vp-page-link" : "vp-gone";
@@ -157,6 +182,16 @@ export function cleanPage(html: string, known: (id: string, name: string) => str
       el.dataset.page = id;
       el.setAttribute("role", "button");
       el.setAttribute("tabindex", "0");
+      if (to?.url && linkKind(to.url) === "tab") {
+        const tab = doc.createElement("a");
+        tab.className = "vp-tab";
+        tab.href = to.url;
+        tab.title = "Opens the page in a new tab: for when GM Vault's window stays empty";
+        tab.target = "_blank";
+        tab.rel = "noopener noreferrer";
+        tab.textContent = "↗";
+        el.after(tab);
+      }
     } else el.title = "This page isn't among those you've loaded";
   }
   markLinks(root);

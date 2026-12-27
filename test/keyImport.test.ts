@@ -44,7 +44,21 @@ describe("reading a scene's keys", () => {
     expect(await first('keys:\n  - name: "1"\n    description: x\n')).toBe("fine: 1");
     expect(await first('- name: "1"\n  description: x\n---\n- name: "2"\n  description: x\n')).toBe("fine: 1, 2");
     const r = await readKeys('The mill has two places: here they are.\n\n- name: "1"\n  description: x\n');
-    expect([r.keys[0].line, r.warnings[0].text]).toEqual([3, "What stands before the first key is left out."]);
+    expect([r.keys[0].line, r.warnings[0].text]).toEqual([3, "What stands before the first place is left out."]);
+  });
+
+  it("takes null for nothing: the players would read the word", async () => {
+    const r = await readKeys('- name: "1"\n  description: null\n  playerInfo: ~\n- name: "2"\n  description: |\n    null\n  playerInfo: NULL\n  isPlayerVisible: true\n- name: "3"\n  description:\n  playerInfo: null and void\n');
+    expect(r.keys.map((k) => [k.description, k.playerInfo])).toEqual([["", ""], ["null", ""], ["", "null and void"]]);
+  });
+
+  it("takes every code block of an answer that was copied whole", async () => {
+    const block = (...names: string[]) => `\`\`\`yaml\n${names.map((n) => `- name: "${n}"\n  description: |\n    # Place ${n}`).join("\n")}\n\`\`\`\n`;
+    const r = await readKeys(`Here are the first two:\n\n${block("1", "2")}\nAnd the others:\n\n${block("3", "4")}\nTell me: is that right?`);
+    expect(r.keys.map((k) => k.name)).toEqual(["1", "2", "3", "4"]);
+    expect(r.errors).toEqual([]);
+    // One without keys in it, beside one that has them
+    expect((await readKeys(`\`\`\`\nsome other thing\n\`\`\`\n${block("1")}`)).keys.map((k) => k.name)).toEqual(["1"]);
   });
 
   it("says which line is wrong, in plain words", async () => {
@@ -53,9 +67,9 @@ describe("reading a scene's keys", () => {
     expect(await first('- name: "1"\n  description: # Title\n  playerInfo: A mill: silent\n')).toMatch(/^3: A text with signs like : or \*\* goes on the lines below\. Write playerInfo: \|/);
     expect(await first('- name: "1"\n  description: **Bold:** text\n')).toMatch(/^2: A text with signs/);
     expect(await first('- name: "1\n  description: x\n- name: "2"\n')).toMatch(/^1: The quotation mark/);
-    expect(await first('name: "1"\ndescription: |\n  # A\nname: "2"\ndescription: |\n  # B\n')).toMatch(/^4: This key has the same line twice/);
+    expect(await first('name: "1"\ndescription: |\n  # A\nname: "2"\ndescription: |\n  # B\n')).toMatch(/^4: This place has the same line twice/);
     expect(await first('- name: "1"\n description: x\n')).toMatch(/^2: This line doesn't fit in here/);
-    expect(await first("Nothing to see here")).toBe('-: There\'s no key in this text. The first one begins like this: - name: "1"');
+    expect(await first("Nothing to see here")).toBe('-: There\'s no place in this text. The first one begins like this: - name: "1"');
     expect((await readKeys('- name: "1"\n  description: |\n    # A\n  **Creatures:** 2x Goblin\n')).errors[0].excerpt).toBe("**Creatures:** 2x Goblin");
     expect(await readKeys("  \n ")).toEqual({ keys: [], errors: [], warnings: [] });
   });
@@ -67,7 +81,7 @@ describe("reading a scene's keys", () => {
   });
 
   it("points out what looks like a slip", async () => {
-    expect(await warned('- name: "1"\n  descripton: |\n    # A\n')).toEqual(["1: 1 has no text.", "2: “descripton” is left out: a key has name, description, playerInfo and isPlayerVisible."]);
+    expect(await warned('- name: "1"\n  descripton: |\n    # A\n')).toEqual(["1: 1 has no text.", "2: “descripton” is left out: a place has name, description, playerInfo and isPlayerVisible."]);
     expect(await warned('- name: "7"\n  description: x\n- name: "7."\n  description: y\n')).toEqual(["3: 7. is there twice (it's on line 1 too). Both come in."]);
     expect(await warned('- name: "1"\n  description:\n    a: b\n')).toEqual(["1: 1 has no text.", "2: “description” isn't a text here, so it's left out. Write description: | and begin the text on the next line, a little further in."]);
   });
@@ -87,6 +101,12 @@ describe("a pasted text against the keys on the map", () => {
     const text = '- name: "1"\n  description: |\n    # A\n- name: "2"\n  description: |\n    # B\n- name: "7B"\n  description: |\n    # C\n- name: "9"\n  description: |\n    # D\n';
     expect(await plan(text, [on("1", "# A\n"), on("2", "# Old"), on("7b", "# Old"), on("10", "# Mine"), on("9. The Barn", "# D")])).toEqual(["1 same k-1", "2 changed k-2", "7B changed k-7b", "9 same k-9. The Barn"]);
     expect(await plan(text, [])).toEqual(["1 new", "2 new", "7B new", "9 new"]);
+  });
+
+  it("says which place a text would write over, if it's another one", async () => {
+    const text = ["The Quay", "The Yard!", "The Market", "", "The Barn"].map((t, i) => `- name: "${i + 1}"\n  description: |\n    ${t ? `# ${t}` : "**Notes:** a"}\n    New.\n`).join("");
+    const there = [on("1", "# The Yard"), on("2", "# The yard\nOld."), on("3", "Old, without a title."), on("4", "# The Mill")];
+    expect(planImport((await readKeys(text)).keys, there).map((p) => [p.state, p.instead])).toEqual([["changed", "The Yard"], ["changed", undefined], ["changed", undefined], ["changed", undefined], ["new", undefined]]);
   });
 
   it("pairs those with the same number in order", async () => {

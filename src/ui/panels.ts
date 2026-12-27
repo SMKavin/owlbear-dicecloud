@@ -8,7 +8,7 @@
 import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
 import { extensionPath, pluginId } from "../obr/ids";
-import { readJSON, writeJSON } from "../storage";
+import { readJSON, writeJSON, writeTab } from "../storage";
 import { EDGE, ensureLayer } from "./dragLayer";
 
 export { EDGE };
@@ -67,8 +67,9 @@ export const PANEL_TITLES: Record<string, string> = {
   monster: "Monster",
 };
 
-/** The small player (see places/music.ts): it plays while its panel is open, so it isn't brought back after a reload. */
+/** The small player (see places/music.ts), and where it's kept what it plays: nothing once its panel is closed or the room was loaded again. */
 export const MUSIC = "music";
+export const MUSIC_NOW = "music.now";
 
 export const MIN_WIDTH = 260;
 export const MIN_HEIGHT = 180;
@@ -324,6 +325,7 @@ export async function openBigSheet(of: SheetRef): Promise<void> {
 
 export async function closePanel(key: PanelKey): Promise<void> {
   setOpen(key, false);
+  if (key === MUSIC) writeTab(MUSIC_NOW, null);
   if (!inOwlbear) {
     window.close();
     return;

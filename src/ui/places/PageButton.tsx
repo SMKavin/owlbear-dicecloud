@@ -3,6 +3,7 @@
  * a place, and "Notes" on a token or a map that GM Vault linked a page to.
  */
 import { type KeyPart, linksIn, pagesIn, plainWords } from "../../dm/keyText";
+import { linkKind } from "../../dm/links";
 import { PLACES_VIEW } from "../../dm/placesKept";
 import { type VaultPage, findPage } from "../../dm/vault";
 import { linkedPage, pageLink } from "../../obr/gmVault";
@@ -20,6 +21,16 @@ export function showVault() {
   void showPage("places");
 }
 
+/** Beside a page that GM Vault's window shows: the way to it when that window stays empty. */
+function NewTab({ page, short, className }: { page?: VaultPage; short?: boolean; className?: string }) {
+  if (!page?.url || linkKind(page.url) !== "tab") return null;
+  return (
+    <a className={className ?? "pl-page-tab"} href={page.url} target="_blank" rel="noopener noreferrer" title="Opens the page in a new tab: for when GM Vault's window stays empty" aria-label={`Open ${page.name} in a new tab`}>
+      {short ? "↗" : "New tab ↗"}
+    </a>
+  );
+}
+
 export function PageButton({ page, children }: { page: VaultPage; children?: string }) {
   const app = useApp();
   return (
@@ -27,11 +38,7 @@ export function PageButton({ page, children }: { page: VaultPage; children?: str
       <button type="button" className="small" title={[...page.path, page.name].join(" / ")} onClick={() => void openPage(page).catch((err) => app.showToast(`Couldn't open it: ${(err as Error)?.message || err}`, "error"))}>
         <Icon name="sheet" size={14} /> {children ?? page.name}
       </button>
-      {page.url ? (
-        <a className="pl-page-tab" href={page.url} target="_blank" rel="noopener noreferrer" title="Open it in a new tab: for when GM Vault's window stays empty" aria-label={`Open ${page.name} in a new tab`}>
-          <Icon name="link" size={15} />
-        </a>
-      ) : null}
+      <NewTab page={page} />
     </span>
   );
 }
@@ -55,7 +62,7 @@ export function PagesOf({ part, onVault }: { part: KeyPart; onVault: () => void 
         <span className="small muted">
           <Icon name="sheet" size={13} /> {missing.map((w) => w.name).join(", ")}:{" "}
           <button type="button" className="link-btn small" onClick={onVault}>
-            {vault ? "not among your vault's pages" : "load your vault's file to open it"}
+            {vault ? "not among the pages you've loaded" : "load GM Vault's file to open it"}
           </button>
         </span>
       ) : null}
@@ -73,17 +80,20 @@ export function NotesButton({ tokenId, className }: { tokenId?: string; classNam
   if (!link || !ready) return null;
   const page = linkedPage(link, pages);
   return (
-    <button
-      type="button"
-      className={className}
-      title={page ? `Open “${page.name}”` : "GM Vault linked a page to it. Load your vault's file in Places to open it from here"}
-      onClick={() => {
-        if (page) void openPage(page).catch((err) => app.showToast(`Couldn't open it: ${(err as Error)?.message || err}`, "error"));
-        else showVault();
-      }}
-    >
-      <Icon name="sheet" size={12} /> Notes
-    </button>
+    <span className="notes-btn">
+      <button
+        type="button"
+        className={className}
+        title={page ? `Open “${page.name}”` : "GM Vault linked a page to it. Load GM Vault's file in Places to open it from here"}
+        onClick={() => {
+          if (page) void openPage(page).catch((err) => app.showToast(`Couldn't open it: ${(err as Error)?.message || err}`, "error"));
+          else showVault();
+        }}
+      >
+        <Icon name="sheet" size={12} /> Notes
+      </button>
+      <NewTab page={page} short className={`${className ?? ""} notes-tab`} />
+    </span>
   );
 }
 
@@ -103,7 +113,7 @@ export function MapNotes({ onVault }: { onVault: () => void }) {
       ))}
       {!found.size ? (
         <button type="button" className="link-btn small" onClick={onVault}>
-          load your vault's file to open them
+          load GM Vault's file to open them
         </button>
       ) : null}
     </div>

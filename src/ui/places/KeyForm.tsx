@@ -4,9 +4,8 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type KeyDraft, type PartKind, draftOf, rankOf, textOf } from "../../dm/keyText";
-import { PLACES_DRAFT } from "../../dm/placesKept";
+import { draftFor, forgetDraft, keepDraft } from "../../dm/placesKept";
 import type { KeyContent } from "../../obr/placeItems";
-import { readJSON, writeJSON } from "../../storage";
 import { useCardSpace } from "../components";
 import { Safe } from "./Safe";
 
@@ -38,18 +37,6 @@ function Box({ value, onChange, label, placeholder, focus }: { value: string; on
   return <textarea ref={ref} rows={1} value={value} placeholder={placeholder} aria-label={label} onChange={(e) => onChange(e.target.value)} />;
 }
 
-interface Kept {
-  /** The key it's for, or "new". */
-  id: string;
-  /** The text it started from: a draft for a text that has changed since isn't used. */
-  from: string;
-  content: KeyContent;
-}
-
-export function forgetDraft() {
-  writeJSON(PLACES_DRAFT, null);
-}
-
 export function KeyForm({
   id,
   start,
@@ -60,6 +47,7 @@ export function KeyForm({
   taken,
   onSave,
   onBack,
+  onCancel,
   focus,
 }: {
   /** The key it's for, or "new". */
@@ -75,12 +63,15 @@ export function KeyForm({
   taken: string[];
   onSave: (content: KeyContent, hidden: boolean) => void;
   onBack: () => void;
+  /** Besides going back: stop what the button started. */
+  onCancel?: () => void;
   focus?: "players";
 }) {
-  const from = JSON.stringify([start.name, start.description, start.playerInfo]);
+  // A new one starts from nothing on every map: only the number that's proposed is another
+  const from = id === "new" ? "" : JSON.stringify([start.name, start.description, start.playerInfo]);
   const [kept] = useState(() => {
-    const k = readJSON<Kept | null>(PLACES_DRAFT, null);
-    return k && k.id === id && k.from === from ? k.content : undefined;
+    const k = draftFor(id, from);
+    return k && { ...k, name: k.name || start.name };
   });
   const first = kept ?? start;
   const [name, setName] = useState(first.name);
@@ -93,9 +84,9 @@ export function KeyForm({
   const description = useMemo(() => whole ?? textOf(draft, base), [whole, draft, base]);
   const changed = name !== start.name || description !== start.description || playerInfo !== start.playerInfo;
   useEffect(() => {
-    if (changed) writeJSON(PLACES_DRAFT, { id, from, content: { name, description, playerInfo, shared: start.shared } } satisfies Kept);
-    else if (readJSON<Kept | null>(PLACES_DRAFT, null)?.id === id) forgetDraft();
-  }, [changed, id, from, name, description, playerInfo, start.shared]);
+    if (changed) keepDraft(id, from, { name: name === start.name ? "" : name, description, playerInfo, shared: start.shared });
+    else forgetDraft(id);
+  }, [changed, id, from, name, description, playerInfo, start.name, start.shared]);
 
   const foot = useRef<HTMLDivElement>(null);
   useCardSpace(foot);
@@ -172,6 +163,7 @@ export function KeyForm({
       <button type="button" className="link-btn small" onClick={() => (whole === undefined ? setWhole(textOf(draft, base)) : asBoxes())}>
         {whole === undefined ? "Write it as one text" : "Write it in boxes"}
       </button>
+      <Safe />
       <label className="pl-form-part pl-share">
         <span className="pl-form-label shared">For the players</span>
         <Box value={playerInfo} onChange={setPlayerInfo} label="For the players" placeholder="What they may read once you share it" focus={focus === "players"} />
@@ -181,7 +173,6 @@ export function KeyForm({
           <input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Players don't see the number on the map
         </label>
       ) : null}
-      {id === "new" && !taken.length ? <Safe /> : null}
       <div className="pl-form-foot" ref={foot}>
         <button type="submit" className="primary" disabled={busy || !name.trim() || (!changed && id !== "new")}>
           {save}
@@ -189,7 +180,8 @@ export function KeyForm({
         <button
           type="button"
           onClick={() => {
-            forgetDraft();
+            forgetDraft(id);
+            onCancel?.();
             onBack();
           }}
         >

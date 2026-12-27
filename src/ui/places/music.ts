@@ -4,8 +4,8 @@
  * plays something shows whether it's the one.
  */
 import { useSyncExternalStore } from "react";
-import { onStorageKey, readJSON, writeJSON } from "../../storage";
-import { MUSIC, closePanel, openPanel, openPanels } from "../panels";
+import { onStorageKey, readTab, writeTab } from "../../storage";
+import { MUSIC, MUSIC_NOW, closePanel, openPanel } from "../panels";
 
 export interface Playing {
   url: string;
@@ -14,26 +14,21 @@ export interface Playing {
   at: number;
 }
 
-const NOW = "music.now";
-
 const listeners = new Set<() => void>();
 let snapshot: Playing | undefined;
 let started = false;
 
 function read() {
-  const now = readJSON<Playing | null>(NOW, null);
-  // Its panel was closed: it stopped, whatever was playing
-  const next = now && openPanels().includes(MUSIC) ? now : undefined;
-  if (next?.at === snapshot?.at) return;
-  snapshot = next;
+  const now = readTab<Playing | null>(MUSIC_NOW, null) ?? undefined;
+  if (now?.at === snapshot?.at) return;
+  snapshot = now;
   for (const l of listeners) l();
 }
 
 function subscribe(listener: () => void) {
   if (!started) {
     started = true;
-    onStorageKey(NOW, read);
-    onStorageKey("panels.open", read);
+    onStorageKey(MUSIC_NOW, read);
   }
   listeners.add(listener);
   read();
@@ -45,13 +40,13 @@ export function usePlaying(): Playing | undefined {
 }
 
 export async function playMusic(url: string, name: string): Promise<void> {
-  writeJSON(NOW, { url, name, at: Date.now() } satisfies Playing);
-  await openPanel(MUSIC);
+  writeTab(MUSIC_NOW, { url, name, at: Date.now() } satisfies Playing);
   read();
+  await openPanel(MUSIC);
 }
 
+/** (Closing its panel stops it.) */
 export async function stopMusic(): Promise<void> {
-  writeJSON(NOW, null);
   await closePanel(MUSIC);
   read();
 }

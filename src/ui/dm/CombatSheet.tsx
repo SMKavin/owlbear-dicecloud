@@ -283,7 +283,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
             {inst.name !== inst.monsterName && monster ? ` · ${monster.name}` : ""}
           </div>
         </div>
-        <NotesButton tokenId={inst.id} className="small notes-btn" />
+        <NotesButton tokenId={inst.id} className="small" />
       </div>
 
       <div className="cs-vitals">

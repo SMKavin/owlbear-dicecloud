@@ -7,6 +7,7 @@ import { PICTURE_WINDOW, sharePicture, takePictureAway } from "../../obr/picture
 import { IconButton } from "../components";
 import { useApp } from "../context";
 import { Icon } from "../Icon";
+import { useShownPicture } from "./ShownPicture";
 import "./media.css";
 
 const params = new URLSearchParams(location.search);
@@ -21,7 +22,7 @@ export function PictureView() {
   const url = pictureUrl(params.get("url"));
   const name = params.get("name") ?? "";
   const mine = app.player.role === "GM" && !params.has("shown");
-  const [shown, setShown] = useState(false);
+  const shown = useShownPicture() === url;
   const [failed, setFailed] = useState(!url);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -29,10 +30,7 @@ export function PictureView() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const toggle = () => {
-    void (shown ? takePictureAway() : sharePicture(url!)).then(
-      () => setShown(!shown),
-      (err) => app.showToast((err as Error)?.message || String(err), "error"),
-    );
+    void (shown ? takePictureAway() : sharePicture(url!)).catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
   };
   const stay = (e: MouseEvent) => e.stopPropagation();
   return (

@@ -95,12 +95,14 @@ function tidyUp(source: string): string {
     .map((l) => l.replace(/^[\t\u00a0\u2000-\u200b\u202f\u3000 ]+/, (space) => space.replace(/\t/g, "  ").replace(/[^ ]/g, " ")));
   const fences = lines.flatMap((l, i) => (/^\s*(?:```|~~~)/.test(l) ? [i] : []));
   if (fences.length) {
-    // Only what's between the first two, or all behind one that isn't closed
-    const from = fences[0];
-    const to = fences[1] ?? lines.length;
-    const keys = (a: number, b: number) => lines.slice(a, b).some((l) => FIRST.test(l) || /^\s*["']?name["']?\s*:/i.test(l));
-    if (keys(from + 1, to)) lines = lines.map((l, i) => (i > from && i < to ? l : ""));
-    else lines = lines.map((l, i) => (fences.includes(i) ? "" : l));
+    // Only what's in the blocks that have keys in them (the last one may not be closed)
+    const inKeys = new Set<number>();
+    for (let f = 0; f < fences.length; f += 2) {
+      const to = fences[f + 1] ?? lines.length;
+      const block = lines.slice(fences[f] + 1, to);
+      if (block.some((l) => FIRST.test(l) || /^\s*["']?name["']?\s*:/i.test(l))) block.forEach((_, i) => inKeys.add(fences[f] + 1 + i));
+    }
+    lines = lines.map((l, i) => ((inKeys.size ? !inKeys.has(i) : fences.includes(i)) ? "" : l));
   }
   return lines.join("\n");
 }
@@ -122,7 +124,7 @@ function explain(text: string, reason: string, at: number | undefined): Problem 
   while (n > 0 && !lines[n].trim()) n--;
   const indent = (l: string) => /^ */.exec(l)![0].length;
   const problem = (line: number, words: string): Problem => ({ line: line + 1, excerpt: lines[line].trim().slice(0, 70), text: words });
-  if (/duplicated mapping key/.test(reason)) return problem(n, `This key has the same line twice. Does another key begin here? Every key begins with a dash: - name: "7"`);
+  if (/duplicated mapping key/.test(reason)) return problem(n, `This place has the same line twice. Does another one begin here? Every place begins with a dash: - name: "7"`);
   // A quotation mark that's opened and not closed, here or on the lines above
   for (let i = n; i >= 0 && i > n - 4; i--) {
     const value = /^\s*(?:-\s+)?\w+\s*:\s*(["'])(.*)$/.exec(lines[i]);
@@ -141,7 +143,7 @@ function explain(text: string, reason: string, at: number | undefined): Problem 
   }
   const value = /^\s*(?:-\s+)?(\w+)\s*:\s+(\S.*)$/.exec(lines[n]);
   if (value && (/:\s/.test(value[2]) || /^[*&!%@`#[{]/.test(value[2]))) return problem(n, `A text with signs like : or ** goes on the lines below. Write ${value[1]}: | and begin the text on the next line, a little further in.`);
-  return problem(n, `This line doesn't fit in here. Is there a dash in front of each key (- name: "7"), and does everything else of the key stand two spaces further in?`);
+  return problem(n, `This line doesn't fit in here. Is there a dash in front of each place (- name: "7"), and does everything else of it stand two spaces further in?`);
 }
 
 const unquote = (s: string) => s.trim().replace(/^[“”„"'‘’]+|[“”"'‘’]+$/g, "").trim();
@@ -169,20 +171,21 @@ export async function readKeys(source: string): Promise<KeyImport> {
       if (first <= 0 || !lines.slice(0, first).some((l) => l.trim() && !/^\s*(?:#|---)/.test(l))) throw err;
       text = lines.map((l, i) => (i < first ? "" : l)).join("\n");
       ({ docs, spots } = read());
-      out.warnings.push({ line: 1, text: "What stands before the first key is left out." });
+      out.warnings.push({ line: 1, text: "What stands before the first place is left out." });
     }
   } catch (err) {
     const e = err as { reason?: string; mark?: { line: number }; message?: string };
-    if (e.message === "no list") out.errors.push({ text: `There's no key in this text. The first one begins like this: - name: "1"` });
+    if (e.message === "no list") out.errors.push({ text: `There's no place in this text. The first one begins like this: - name: "1"` });
     else out.errors.push(explain(text, e.reason ?? e.message ?? "", e.mark?.line));
     return out;
   }
 
   const lineAt = (at: number) => (at < 0 ? undefined : text.slice(0, at).split("\n").length);
+  const lineOf = (line: number) => text.split("\n")[line - 1] ?? "";
   const entry = (raw: unknown, spot: Spot | undefined) => {
     const line = lineAt(spot?.at ?? -1) ?? 1;
-    const excerpt = text.split("\n")[line - 1]?.trim().slice(0, 70);
-    if (!isMap(raw)) return void out.errors.push({ line, excerpt, text: `This isn't a key: it has no name. A key begins like this: - name: "7"` });
+    const excerpt = lineOf(line).trim().slice(0, 70);
+    if (!isMap(raw)) return void out.errors.push({ line, excerpt, text: `This isn't a place: it has no name. A place begins like this: - name: "7"` });
     const key: ImportKey = { name: "", description: "", playerInfo: "", line };
     Object.entries(raw).forEach(([field, value], i) => {
       const fieldLine = lineAt(spot?.kids[i * 2]?.at ?? -1) ?? line;
@@ -190,14 +193,18 @@ export async function readKeys(source: string): Promise<KeyImport> {
       if (known === "name") key.name = isMap(value) || Array.isArray(value) ? "" : unquote(String(value ?? "")).replace(/\s+/g, " ");
       else if (known === "description" || known === "playerInfo") {
         if (value && typeof value === "object") out.warnings.push({ line: fieldLine, text: `“${field}” isn't a text here, so it's left out. Write ${field}: | and begin the text on the next line, a little further in.` });
-        else key[known] = String(value ?? "").trimEnd() === "~" ? "" : String(value ?? "").trimEnd();
+        else {
+          const text = String(value ?? "").trimEnd();
+          // Written for "nothing" on the line itself, and not a text of that one word
+          key[known] = /^(?:~|null)$/i.test(text) && !/[|>]/.test(lineOf(fieldLine).split(":").slice(1).join(":")) ? "" : text;
+        }
       } else if (known === "shared" || known === "visible") key[known] = yes(value);
       else if (known === "position") {
         const [x, y] = isMap(value) ? [value.x, value.y].map((v) => parseFloat(String(v))) : [NaN, NaN];
         if (Number.isFinite(x) && Number.isFinite(y)) key.position = { x, y };
-      } else if (!PASSED_OVER.has(field.toLowerCase().replace(/[\s_-]/g, ""))) out.warnings.push({ line: fieldLine, text: `“${field.slice(0, 40)}” is left out: a key has name, description, playerInfo and isPlayerVisible.` });
+      } else if (!PASSED_OVER.has(field.toLowerCase().replace(/[\s_-]/g, ""))) out.warnings.push({ line: fieldLine, text: `“${field.slice(0, 40)}” is left out: a place has name, description, playerInfo and isPlayerVisible.` });
     });
-    if (!key.name) return void out.errors.push({ line, excerpt, text: `This key has no name, so it's left out. It needs its number: - name: "7"` });
+    if (!key.name) return void out.errors.push({ line, excerpt, text: `This place has no name, so it's left out. It needs its number: - name: "7"` });
     out.keys.push(key);
   };
   docs.forEach((doc, d) => {
@@ -230,9 +237,12 @@ export interface Planned {
   /** The key on the map with this number. */
   on?: LocationKey;
   state: "new" | "changed" | "same";
+  /** What's called this on the map is another place: the text is for another scene, or the DM gave the place a new name. */
+  instead?: string;
 }
 
 const sameName = (name: string) => name.trim().toLowerCase().replace(/[.):]+$/, "");
+const plainTitle = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 /** What a key on the map says afterwards. Only what the text has to say is changed: a part that's missing in it stays, and so does sharing. */
 export function merged(key: ImportKey, on: LocationKey): { description: string; playerInfo: string; shared: boolean } {
@@ -262,6 +272,8 @@ export function planImport(keys: readonly ImportKey[], there: readonly LocationK
     if (!on) return { key, state: "new" };
     const next = merged(key, on);
     const same = next.description.trim() === on.description.trim() && next.playerInfo.trim() === on.playerInfo.trim() && next.shared === on.playerVisible;
-    return { key, on, state: same ? "same" : "changed" };
+    const [was, will] = [on, key].map((k) => placeLabel(k).title);
+    const instead = !same && was && will && plainTitle(was) !== plainTitle(will) ? { instead: was } : {};
+    return { key, on, state: same ? "same" : "changed", ...instead };
   });
 }

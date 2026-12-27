@@ -2,7 +2,8 @@
 /** GM Vault's file, finding its pages, and cleaning a page's text. */
 import { describe, expect, it } from "vitest";
 import { type Vault, type VaultPage, findPage, readVault, searchPages } from "../src/dm/vault";
-import { cleanPage, cleanStyle } from "../src/dm/vaultHtml";
+import { cleanPage, cleanStyle, markLinks } from "../src/dm/vaultHtml";
+import { renderMarkdown } from "../src/ui/Markdown";
 import { gmVaultUrl, linkedPage, pageLink } from "../src/obr/gmVault";
 
 const page = (id: string, name: string, more: object = {}) => ({ type: "page", id, name, htmlContent: `<p>${name}</p>`, ...more });
@@ -106,7 +107,7 @@ describe("GM Vault's links on tokens and maps", () => {
 });
 
 describe("cleaning a page", () => {
-  const clean = (html: string) => cleanPage(html, (id) => (id === "berta" ? id : undefined)).html;
+  const clean = (html: string) => cleanPage(html, (id) => (id === "berta" ? { id } : id === "radek" ? { id, url: "https://www.notion.so/Radek-0123" } : undefined)).html;
 
   it("takes out everything that could run", () => {
     const dirty = `
@@ -135,6 +136,16 @@ describe("cleaning a page", () => {
     expect([...box.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["evil.example", "www.youtube.com.evil.example"]);
   });
 
+  it("isn't stopped by a frame that leads nowhere", () => {
+    expect(clean(`<p>a</p><iframe src="https://"></iframe><iframe src="https://[x]"></iframe><iframe></iframe><p>b</p>`)).toBe("<p>a</p><p>b</p>");
+  });
+
+  it("makes a picture one to click if it can be shown large", () => {
+    const box = document.createElement("div");
+    box.innerHTML = clean(`<img src="https://example.org/a.png"><img src="data:image/png;base64,iVBORw0KGgo="><a href="https://example.org"><img src="https://example.org/b.png"></a>`);
+    expect([...box.querySelectorAll("img")].map((i) => i.getAttribute("role"))).toEqual(["button", null, null]);
+  });
+
   it("keeps the colours, and nothing that could lie over the window or call home", () => {
     expect(cleanStyle("color:#ea9999;border-left:4px solid #ea9999;background:#ea99991f;border-radius:4px;padding:3px 10px;margin:22px 0 8px")).toBe(
       "color:#ea9999;border-left:4px solid #ea9999;background:#ea99991f;border-radius:4px;padding:3px 10px;margin:22px 0 8px",
@@ -158,6 +169,12 @@ describe("cleaning a page", () => {
     expect([berta.dataset.page, berta.className, berta.tabIndex]).toEqual(["berta", "vp-page-link", 0]);
     expect([nobody.dataset.page, nobody.className]).toEqual([undefined, "vp-gone"]);
     expect(nobody.title).toMatch(/isn't among/);
+    // One that only has an address opens in GM Vault's window: beside it is the way for when that doesn't work
+    box.innerHTML = clean(mention("radek", "Radek"));
+    expect([...box.children].map((e) => [e.className, e.getAttribute("href"), e.getAttribute("target")])).toEqual([
+      ["vp-page-link", null, null],
+      ["vp-tab", "https://www.notion.so/Radek-0123", "_blank"],
+    ]);
   });
 
   it("says of other links where they lead", () => {
@@ -175,5 +192,23 @@ describe("cleaning a page", () => {
     expect(dark(`<h2 style="color:#c3cbdc">A</h2><p style="color:#ffd966">B</p><p style="color:#a00">C</p>`)).toBe(true);
     expect(dark(`<p style="color:#7a1f1f">C</p><p>D</p>`)).toBe(false);
     expect(dark(`<p>Plain</p>`)).toBe(false);
+  });
+});
+
+describe("the text of a place, or a message in the log", () => {
+  it("can't lie over the window, play something by itself or look like a part of it", () => {
+    const html = renderMarkdown(`**Hello** <div class="picture-viewer" id="root">there</div><audio autoplay loop src="https://evil.example/a.mp3"></audio><video autoplay><source src="https://evil.example/a.mp4"></video><dialog open>x</dialog><a href="https://example.org">site</a>`);
+    expect(html).toContain("<strong>Hello</strong>");
+    expect(html).toContain("there");
+    expect(html).toContain(`href="https://example.org"`);
+    expect(html).not.toMatch(/class=|id=|<audio|<video|<source|<dialog|evil/);
+  });
+
+  it("has links that lead out of our own site, or none", () => {
+    const box = document.createElement("div");
+    box.innerHTML = renderMarkdown("[forest](youtu.be/xNN7iTA57jM) [rules](www.example.org) [map](maps.example.org/mill) [nowhere](background.html) [there](#there) [mail](mailto:a@example.org)");
+    markLinks(box);
+    expect([...box.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual(["https://youtu.be/xNN7iTA57jM", "https://www.example.org", "https://maps.example.org/mill", null, null, "mailto:a@example.org"]);
+    expect(box.querySelector("a")!.className).toContain("to-video");
   });
 });

@@ -1,8 +1,9 @@
 /**
- * All the keys of a scene at once: the DM pastes their text, sees what will
- * come in and what's wrong with it, and then clicks each new number to its
- * place. Keys that are on the map already get their new text by their
- * number; nothing on the map is deleted or moved.
+ * All the places of a scene at once: the DM pastes their text, sees what
+ * will come in and what's wrong with it, and then clicks each new number to
+ * where it goes. Those that are on the map already get their new text by
+ * their number; nothing on the map is deleted or moved. Every scene has a 1,
+ * a 2 and a 3: if they're called something else here, the DM is asked first.
  */
 import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { findCreatures, nameIndex, pickKey } from "../../dm/creatures";
@@ -20,6 +21,13 @@ import { type Places, usePicks } from "./usePlaces";
 import { Safe } from "./Safe";
 
 const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** "1 is The Yard, 2 is The Loft and 3 is The Cellar" */
+function called(list: Planned[]): string {
+  const said = list.slice(0, 4).map((p) => `${placeLabel(p.key).number} is ${p.instead}`);
+  if (list.length > 4) said.push(`${list.length - 4} more have another name`);
+  return said.length > 1 ? `${said.slice(0, -1).join(", ")} and ${said[said.length - 1]}` : said[0];
+}
 const SAID: Record<Planned["state"], string> = { new: "new", changed: "new text", same: "same as now" };
 
 function Problems({ list, onLine, bad }: { list: Problem[]; onLine: (line: number) => void; bad?: boolean }) {
@@ -52,6 +60,8 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
   const [read, setRead] = useState<KeyImport & { of: string }>();
   const [hide, setHide] = useState(true);
   const [ownPlaces, setOwnPlaces] = useState(true);
+  /** Write over places that are called something else on this map: the DM's own answer. */
+  const [over, setOver] = useState<boolean>();
   const [busy, setBusy] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -84,7 +94,11 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
   }, [read, names, entries, picks]);
 
   const fresh = plan.filter((p) => p.state === "new");
-  const changed = plan.filter((p) => p.state === "changed");
+  // Places with these numbers that are called something else here. Most of them: it's the text of another scene
+  const others = plan.filter((p) => p.instead);
+  const wrongScene = others.length * 2 > plan.length - fresh.length;
+  const writeOver = over ?? !wrongScene;
+  const changed = plan.filter((p) => p.state === "changed" && (writeOver || !p.instead));
   const placed = ownPlaces ? fresh.filter((p) => p.key.position) : [];
   const toClick = fresh.filter((p) => !placed.includes(p));
   const waiting = text !== undefined && text.trim() !== "" && read?.of !== text;
@@ -110,14 +124,18 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
       const content = (p: Planned): KeyContent => ({ name: p.key.name, description: p.key.description, playerInfo: p.key.playerInfo, shared: p.key.shared === true });
       if (changed.length) await changeKeys(new Map(changed.map((p) => [p.on!.id, merged(p.key, p.on!)])));
       if (placed.length) await addKeys(placed.map((p) => ({ key: content(p), position: p.key.position!, hidden: hide || p.key.visible === false })));
-      const said = [changed.length ? `${many(changed.length, "key has its", "keys have their")} new text.` : "", placed.length ? `${many(placed.length, "key is", "keys are")} on the map.` : ""].filter(Boolean).join(" ");
+      const said = [changed.length ? `${many(changed.length, "place has its", "places have their")} new text.` : "", placed.length ? `${many(placed.length, "place is", "places are")} on the map.` : ""].filter(Boolean).join(" ");
+      const before = new Map(changed.map((p) => [p.on!.id, { description: p.on!.description, playerInfo: p.on!.playerInfo, shared: p.on!.playerVisible }]));
+      const undo = changed.length ? { label: "Undo", run: () => changeKeys(before), done: before.size === 1 ? "It has its old text again." : "They have their old texts again." } : undefined;
+      if (said) app.showToast(said, "info", undo);
       if (toClick.length) {
-        if (said) app.showToast(said);
         tellBackground({ type: "place-keys", keys: toClick.map(content), hidden: hide });
+        // Until it says so itself: a second press now would be a second start
+        await pause(700);
         return;
       }
+      if (changed.length + placed.length < plan.filter((p) => p.state !== "same").length) return;
       await dmDel(PASTED);
-      app.showToast(said);
       onDone();
     } catch (err) {
       app.showToast(`It stopped halfway: ${(err as Error)?.message || err}. What's here as “new” isn't on the map yet.`, "error");
@@ -141,12 +159,12 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
       <button type="button" className="link-btn" onClick={onBack}>
         ← Places
       </button>
-      <h2>Paste a scene's keys</h2>
+      <h2>Paste all places of a scene</h2>
       <p className="muted small">
-        All the places of a map as one text, in the format of Map Location Keys. Or{" "}
+        As one text, in the format that Map Location Keys imports too. Or{" "}
         <label className="link-btn pl-file">
           choose a file
-          <input type="file" accept=".yaml,.yml,.txt,.json,text/*" onChange={(e) => fromFile(e.target.files?.[0])} aria-label="Choose a file with keys" />
+          <input type="file" accept=".yaml,.yml,.txt,.json,text/*" onChange={(e) => fromFile(e.target.files?.[0])} aria-label="Choose a file with places" />
         </label>
         .{" "}
         <button type="button" className="link-btn" aria-expanded={help} onClick={() => setHelp((v) => !v)}>
@@ -157,7 +175,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
         <div className="pl-help">
           <pre>{EXAMPLE}</pre>
           <p className="small muted">
-            Every key begins with a dash and its number. The text below it stands further in. Only the number is needed; what the players may read is <code>playerInfo</code>.
+            Every place begins with a dash and its number. The text below it stands further in. Only the number is needed; what the players may read is <code>playerInfo</code>.
           </p>
           <button
             type="button"
@@ -182,7 +200,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
           wrap="off"
           spellCheck={false}
           placeholder="Paste the text here"
-          aria-label="The text of the keys"
+          aria-label="The text of the places"
           data-autofocus
           onChange={(e) => setText(e.target.value)}
           onDragOver={(e: DragEvent) => e.preventDefault()}
@@ -202,24 +220,38 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
       {read ? <Problems list={read.warnings} onLine={toLine} /> : null}
       {plan.length ? (
         <>
-          <h4 className="pl-h">What comes in: {many(plan.length, "key")}</h4>
+          <h4 className="pl-h">What comes in: {many(plan.length, "place")}</h4>
           <ul className="pl-coming">
             {plan.map((p, i) => {
               const label = placeLabel(p.key);
               return (
                 <li key={i}>
                   <span className="pl-n s">{label.number}</span>
-                  <span className="pl-ct">{label.title}</span>
-                  <span className={`small pl-is-${p.state}`}>
-                    {SAID[p.state]}
-                    {placed.includes(p) ? ", with its place" : ""}
+                  <span className="pl-ct">
+                    {label.title}
+                    {p.instead ? <span className="muted small"> instead of {p.instead}</span> : null}
+                  </span>
+                  <span className={`small pl-is-${p.instead && !writeOver ? "same" : p.state}`}>
+                    {p.instead && !writeOver ? "left out" : SAID[p.state]}
+                    {placed.includes(p) ? ", where the text says" : ""}
                   </span>
                 </li>
               );
             })}
           </ul>
           {unknown.length ? <p className="small muted">Not in your monster library: {unknown.join(", ")}. You can choose a monster for {unknown.length === 1 ? "it" : "them"} later.</p> : null}
-          <p className="small muted">What's on the map stays there: no key is deleted or moved.</p>
+          {others.length ? (
+            <div className="pl-over">
+              <p className="small">
+                {wrongScene ? <b>Is this the right scene? </b> : null}
+                On this map, {called(others)}.
+              </p>
+              <label className="check-row small">
+                <input type="checkbox" checked={writeOver} onChange={(e) => setOver(e.target.checked)} /> Write over {others.length === 1 ? "it" : "them"}
+              </label>
+            </div>
+          ) : null}
+          <p className="small muted">What's on the map stays there: no place is deleted or moved.</p>
           {fresh.length ? (
             <label className="check-row small">
               <input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} /> Players don't see the numbers on the map
@@ -227,7 +259,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
           ) : null}
           {fresh.some((p) => p.key.position) ? (
             <label className="check-row small">
-              <input type="checkbox" checked={ownPlaces} onChange={(e) => setOwnPlaces(e.target.checked)} /> Put {many(fresh.filter((p) => p.key.position).length, "key")} where the text says
+              <input type="checkbox" checked={ownPlaces} onChange={(e) => setOwnPlaces(e.target.checked)} /> Put {many(fresh.filter((p) => p.key.position).length, "place")} where the text says
             </label>
           ) : null}
         </>
@@ -237,7 +269,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
         <div className="pl-foot" ref={foot}>
           {placing ? (
             <p className="small">
-              <b>You're placing them now:</b> {placing.placed} of {placing.total}. Click on the map where {placing.number} goes.
+              <b>You're putting them on the map now:</b> {placing.placed} of {placing.total}. Click where {placing.number} goes.
             </p>
           ) : all ? (
             <>
@@ -248,13 +280,10 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
             </>
           ) : (
             <>
-              <button type="button" className="primary" disabled={busy || waiting} onClick={() => void go()}>
-                {toClick.length ? `Place ${many(toClick.length, "new key")} on the map` : placed.length ? `Put ${many(placed.length, "new key")} on the map` : `Change ${many(changed.length, "text")}`}
+              <button type="button" className="primary" disabled={busy || waiting || !(changed.length + fresh.length)} onClick={() => void go()}>
+                {[changed.length || !fresh.length ? `Change ${many(changed.length, "text")}` : "", fresh.length ? `put ${many(fresh.length, "new place")} on the map` : ""].filter(Boolean).join(", ").replace(/^p/, "P")}
               </button>
-              <span className="muted small">
-                {toClick.length > 1 ? "You click each number's place, one after the other." : toClick.length ? "You click its place on the map." : ""}
-                {(toClick.length || placed.length) && changed.length ? ` ${changed.length === 1 ? `${changed[0].key.name} gets its` : `${changed.length} others get their`} new text.` : ""}
-              </span>
+              <span className="muted small">{toClick.length > 1 ? "You click where each number goes, one after the other." : toClick.length ? "You click where its number goes." : ""}</span>
             </>
           )}
         </div>

@@ -2,11 +2,11 @@
 import { useMemo } from "react";
 import { type KeyPart, type TextLink, linksIn, plainWords } from "../../dm/keyText";
 import { linkKind } from "../../dm/links";
-import { markLinks } from "../../dm/vaultHtml";
+import { markLinks, markPictures } from "../../dm/vaultHtml";
 import { Icon } from "../Icon";
 import { renderMarkdown } from "../Markdown";
 import { stopMusic, usePlaying } from "./music";
-import { onLinkClick, openOver } from "./openLink";
+import { onTextClick, onTextKey, openOver } from "./openLink";
 import "./media.css";
 
 export function Text({ text }: { text: string }) {
@@ -14,10 +14,11 @@ export function Text({ text }: { text: string }) {
     const box = document.createElement("template");
     box.innerHTML = renderMarkdown(text);
     markLinks(box.content);
+    markPictures(box.content);
     return box.innerHTML;
   }, [text]);
   // (A click on one of its links bubbles up to here; the links themselves can be reached with the keyboard)
-  return <div className="markdown" onClick={onLinkClick} role="presentation" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="markdown" onClick={onTextClick} onKeyDown={onTextKey} role="presentation" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /** What's written in a "Play:" part beside its links and their groups. */

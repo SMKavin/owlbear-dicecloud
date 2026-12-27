@@ -76,7 +76,14 @@ export function kindOf(label: string): PartKind {
   );
 }
 
-const HEADING = /^[ \t]{0,3}#{1,6}[ \t]+(.*?)[ \t]*#*[ \t]*\r?\n?$/;
+/** The words of a heading: "## The Yard ##" is "The Yard". Undefined for any other line. */
+function headingOf(line: string): string | undefined {
+  const words = /^[ \t]{0,3}#{1,6}[ \t]+(.*)/.exec(line)?.[1].trimEnd();
+  if (words === undefined) return undefined;
+  let end = words.length;
+  while (end > 0 && words[end - 1] === "#") end--;
+  return end === 0 || /[ \t]/.test(words[end - 1]) ? words.slice(0, end).trim() : words;
+}
 /** "**Label:** text", "**Label**: text" and the same with underscores, at the start of a line. */
 const BOLD = /^[ \t]{0,3}(\*\*|__)[ \t]*([^*_:\n]{1,60}?)[ \t]*(?::[ \t]*\1|\1[ \t]*:)[ \t]*/;
 /** "Creatures: text": only for names we know, or every sentence with a colon would be one. */
@@ -94,10 +101,10 @@ interface Piece {
 /** Cut a line where parts begin in it. */
 function piecesOf(line: string): Piece[] {
   const cuts: { at: number; end: number; label: string; heading: boolean }[] = [];
-  const heading = HEADING.exec(line);
-  const bold = heading ? null : BOLD.exec(line);
-  const plain = heading || bold ? null : PLAIN.exec(line);
-  if (heading && !/\*\*|__/.test(line)) return [{ start: { label: heading[1].replace(/:$/, ""), kind: kindOf(heading[1].replace(/:$/, "")), heading: true }, text: "", raw: line }];
+  const heading = headingOf(line);
+  const bold = heading !== undefined ? null : BOLD.exec(line);
+  const plain = heading !== undefined || bold ? null : PLAIN.exec(line);
+  if (heading !== undefined && !/\*\*|__/.test(line)) return [{ start: { label: heading.replace(/:$/, ""), kind: kindOf(heading.replace(/:$/, "")), heading: true }, text: "", raw: line }];
   if (bold) cuts.push({ at: 0, end: bold[0].length, label: bold[2], heading: false });
   else if (plain && kindOf(plain[1]) !== "other") cuts.push({ at: 0, end: plain[0].length, label: plain[1], heading: false });
   for (const m of line.matchAll(INLINE)) if (m.index >= (cuts[0]?.end ?? 0) && kindOf(m[2]) !== "other") cuts.push({ at: m.index, end: m.index + m[0].length, label: m[2], heading: false });
@@ -127,7 +134,7 @@ export function readKeyText(text: string): KeyText {
   const pieces: Piece[] = [];
   if (/^[ \t]{0,3}#{1,6}[ \t]/.test(first)) {
     const [head, ...rest] = piecesOf(first);
-    const title = (HEADING.exec(head.raw)?.[1] ?? head.raw.replace(/^[ \t#]+/, "")).trim();
+    const title = (headingOf(head.raw) ?? head.raw.replace(/^[ \t#]+/, "")).trim();
     if (kindOf(title.replace(/:$/, "")) === "other") {
       out.title = plainWords(title);
       out.titleRaw = lines.slice(0, i).join("") + head.raw;
@@ -220,7 +227,7 @@ export function textOf(draft: KeyDraft, before = ""): string {
     if (out && !goesOn && !out.endsWith("\n")) out += "\n";
     if (same) out += p.was!.raw;
     else if (!p.label) out += `${text}\n`;
-    else if (p.was && HEADING.test(p.was.raw.split("\n")[0])) out += `${p.was.raw.split("\n")[0]}\n${text}\n`;
+    else if (p.was && headingOf(p.was.raw.split("\n")[0]) !== undefined) out += `${p.was.raw.split("\n")[0]}\n${text}\n`;
     else out += `**${p.label}:**${/^(?:[-*+>#|]|\d+[.)])\s/.test(text) ? "\n" : " "}${text}\n`;
     last = at;
   }
@@ -280,13 +287,23 @@ export interface TextLink {
   url: string;
 }
 
+/** An address as a browser takes it: YouTube's also without the https in front. Undefined for one that isn't finished ("https://…"). */
+function addressOf(text: string): string | undefined {
+  const url = /^https?:/i.test(text) ? text : `https://${text}`;
+  try {
+    return new URL(url).hostname.includes(".") ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The links of a "Play:" part: "[forest](…). **In a fight:** [battle](…)". Addresses without a name in brackets count too. */
 export function linksIn(text: string): TextLink[] {
   const out: TextLink[] = [];
   let group = "";
   // The words since the last link: the name of an address that has none of its own
   let words = "";
-  const token = /(\*\*|__)[ \t]*([^*_:\n]{1,60}?)[ \t]*(?::[ \t]*\1|\1[ \t]*:)|\[([^\]\n]*)\]\(\s*<?(https?:\/\/[^\s)>]+)>?[^)\n]*\)|<?(https?:\/\/[^\s<>]+)>?/g;
+  const token = /(\*\*|__)[ \t]*([^*_:\n]{1,60}?)[ \t]*(?::[ \t]*\1|\1[ \t]*:)|\[([^\]\n]*)\]\(\s*<?((?:https?:\/\/|(?:www\.|m\.|music\.)?youtu\.?be)[^\s)>]+)>?[^)\n]*\)|<?((?:https?:\/\/|\b(?:www\.|m\.|music\.)?youtu(?:\.be|be\.com)\/)[^\s<>]+)>?/gi;
   let from = 0;
   for (const m of text.matchAll(token)) {
     words += text.slice(from, m.index);
@@ -296,9 +313,9 @@ export function linksIn(text: string): TextLink[] {
       words = "";
       continue;
     }
-    const url = (m[4] ?? m[5]).replace(/[.,;:!?)]+$/, "");
+    const url = addressOf((m[4] ?? m[5]).replace(/[.,;:!?)]+$/, ""));
     const near = plainWords(words).replace(/^[\s.,;:–—-]+|[\s.,;:–—-]+$/g, "");
-    out.push({ group, name: plainWords(m[3] ?? "") || (near.length <= 40 ? near : ""), url });
+    if (url) out.push({ group, name: plainWords(m[3] ?? "") || (near.length <= 40 ? near : ""), url });
     words = "";
   }
   return out;

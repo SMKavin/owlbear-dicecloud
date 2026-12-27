@@ -8,7 +8,7 @@
  */
 import OBR, { type Text, type TextStyle, type Vector2 } from "@owlbear-rodeo/sdk";
 import { placeLabel } from "../dm/keyText";
-import { PASTED, PLACES_DRAFT, PLACES_VIEW, PLACING, askForPlace } from "../dm/placesKept";
+import { PASTED, PLACES_VIEW, PLACING, askForPlace, forgetDraft } from "../dm/placesKept";
 import { dmDel } from "../dm/store";
 import { writeJSON } from "../storage";
 import { screenSize } from "../ui/panels";
@@ -23,6 +23,8 @@ const PREVIEW = pluginId("place-keys-preview");
 export const PLACING_BAR = pluginId("place-keys-bar");
 /** Nobody clicked for this long: whoever started it has forgotten it. */
 const FORGOTTEN_MS = 15 * 60_000;
+/** Two clicks this close to each other, in time and on the map, are a double click: one number, not two. */
+const DOUBLE_CLICK = { ms: 450, distance: 25 };
 
 export interface PlacingRequest {
   keys: KeyContent[];
@@ -47,6 +49,10 @@ export interface PlacingState {
 }
 
 let active: { step: (s: PlacingStep) => void } | undefined;
+/** It's being set up: a second press of the button (a double click) is the same start. */
+let starting = false;
+/** The last one has taken its tool and its bar away. */
+let ended: Promise<void> = Promise.resolve();
 
 /** The bar's buttons. */
 export function placingStep(step: PlacingStep) {
@@ -58,11 +64,21 @@ export function forgetPlacing() {
   writeJSON(PLACING, null);
 }
 
-const many = (n: number) => (n === 1 ? "1 key" : `${n} keys`);
+const many = (n: number) => (n === 1 ? "1 place" : `${n} places`);
 
 export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
-  active?.step("stop");
-  if (!req.keys.length || !(await OBR.scene.isReady())) return;
+  if (starting || !req.keys.length) return;
+  starting = true;
+  try {
+    active?.step("stop");
+    await ended;
+    if (await OBR.scene.isReady()) await place(req);
+  } finally {
+    starting = false;
+  }
+}
+
+async function place(req: PlacingRequest): Promise<void> {
   const style: Partial<TextStyle> = keyStyle(await OBR.scene.items.getItems((i) => i.type === "TEXT"));
   /** Each with its item on the map, once it's there. */
   const list = req.keys.map((key) => ({ key, id: undefined as string | undefined }));
@@ -78,24 +94,32 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
   const previousTool = await OBR.tool.getActiveTool().catch(() => "rodeo.owlbear.tool/move");
   const windowOpen = await OBR.action.isOpen().catch(() => false);
 
-  const finish = async (why: "done" | "stop" | "tool" | "scene") => {
+  const finish = (why: "done" | "stop" | "tool" | "scene") => {
     if (done) return;
     done = true;
     active = undefined;
     clearTimeout(forgotten);
     stopScene();
+    ended = cleanUp(why).catch(() => undefined);
+  };
+
+  const cleanUp = async (why: "done" | "stop" | "tool" | "scene") => {
     await work.catch(() => undefined);
     await OBR.popover.close(PLACING_BAR).catch(() => undefined);
     await OBR.scene.local.deleteItems([PREVIEW]).catch(() => undefined);
     if (why !== "tool") await OBR.tool.activateTool(previousTool && previousTool !== TOOL ? previousTool : "rodeo.owlbear.tool/move").catch(() => undefined);
     await OBR.tool.removeMode(MODE).catch(() => undefined);
     await OBR.tool.remove(TOOL).catch(() => undefined);
-    if (why === "scene") return forgetPlacing();
     const placed = list.filter((k) => k.id);
     const left = list.length - placed.length;
+    if (why === "scene") {
+      forgetPlacing();
+      if (left) void notify(`The scene changed before ${placed.length ? "all of them were" : left === 1 ? "it was" : "they were"} on the map. ${left === 1 ? "It's" : `The ${left} that are left are`} still in Places.`);
+      return;
+    }
     // Back to where it began: the place itself, the list, or what's left of the text
     if (req.written && placed[0]?.id) {
-      writeJSON(PLACES_DRAFT, null);
+      forgetDraft("new");
       askForPlace(placed[0].id);
     } else if (!req.written && !left) {
       writeJSON(PLACES_VIEW, { at: "list" });
@@ -108,7 +132,7 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
 
   const show = () => {
     clearTimeout(forgotten);
-    forgotten = setTimeout(() => void finish("stop"), FORGOTTEN_MS);
+    forgotten = setTimeout(() => finish("stop"), FORGOTTEN_MS);
     const { key, id } = list[at];
     const label = placeLabel(key);
     writeJSON(PLACING, { number: label.number, title: label.title, placed: list.filter((k) => k.id).length, total: list.length, back: at > 0, again: !!id } satisfies PlacingState);
@@ -121,7 +145,7 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
 
   const go = (to: number) => {
     at = Math.max(0, to);
-    if (at >= list.length) void finish("done");
+    if (at >= list.length) finish("done");
     else show();
   };
 
@@ -147,6 +171,13 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
     go(at + 1);
   };
 
+  let clicked = { at: 0, x: 0, y: 0 };
+  const twice = ({ x, y }: Vector2) => {
+    const again = Date.now() - clicked.at < DOUBLE_CLICK.ms && Math.hypot(x - clicked.x, y - clicked.y) < DOUBLE_CLICK.distance;
+    clicked = { at: Date.now(), x, y };
+    return again;
+  };
+
   const movePreview = async () => {
     if (moving) return;
     moving = true;
@@ -169,24 +200,24 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
   };
 
   const stopScene = OBR.scene.onReadyChange((ready) => {
-    if (!ready) void finish("scene");
+    if (!ready) finish("scene");
   });
   active = {
     step(s) {
       if (done) return;
-      if (s === "stop") void finish("stop");
+      if (s === "stop") finish("stop");
       else go(s === "back" ? at - 1 : at + 1);
     },
   };
 
   await OBR.tool.create({
     id: TOOL,
-    icons: [{ icon: extensionPath("icons/place.svg"), label: "Place location keys" }],
+    icons: [{ icon: extensionPath("icons/place.svg"), label: "Put places on the map" }],
     defaultMode: MODE,
   });
   await OBR.tool.createMode({
     id: MODE,
-    icons: [{ icon: extensionPath("icons/place.svg"), label: "Place location keys", filter: { activeTools: [TOOL] } }],
+    icons: [{ icon: extensionPath("icons/place.svg"), label: "Put places on the map", filter: { activeTools: [TOOL] } }],
     cursors: [{ cursor: "crosshair" }],
     onToolMove(_ctx, event) {
       if (done) return;
@@ -194,16 +225,16 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
       void movePreview();
     },
     onToolClick(_ctx, event) {
-      if (!done && at < list.length) put(event.pointerPosition);
+      if (!done && at < list.length && !twice(event.pointerPosition)) put(event.pointerPosition);
       return false;
     },
     onKeyDown(_ctx, event) {
-      if (event.key === "Escape") void finish("stop");
+      if (event.key === "Escape") finish("stop");
       if (event.key === "Backspace" && at > 0) go(at - 1);
     },
     onDeactivate() {
       // Another tool was chosen: that's a stop too
-      void finish("tool");
+      finish("tool");
     },
   });
   // A see-through copy, only in this browser, that follows the pointer
@@ -216,6 +247,7 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
   show();
   const screen = await screenSize();
   const width = Math.min(440, screen.width - 32);
+  if (done) return;
   await OBR.popover.open({
     id: PLACING_BAR,
     url: extensionPath("index.html?view=placing"),
@@ -228,5 +260,7 @@ export async function startPlacingKeys(req: PlacingRequest): Promise<void> {
     disableClickAway: true,
     hidePaper: true,
   });
+  // Stopped while the bar was on its way
+  if (done) return void OBR.popover.close(PLACING_BAR).catch(() => undefined);
   if (windowOpen) await OBR.action.close();
 }

@@ -449,10 +449,10 @@
   flex: none;
 }
 .pl-page-tab {
-  display: inline-grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
+  flex: none;
+  padding: 6px 4px 6px 7px;
+  font-size: 12px;
+  white-space: nowrap;
   color: var(--text-3);
 }
 .pl-page-tab:hover {
@@ -520,7 +520,28 @@
   gap: 8px;
 }
 
-/* "Notes" of a token, at the right of the name on its combat sheet */
+/* "Notes" of a token, and the way to its page in a new tab */
+.notes-btn {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+.notes-tab {
+  display: inline-grid;
+  place-items: center;
+  text-decoration: none;
+}
+.notes-tab.small {
+  padding: 0 9px;
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.notes-tab.small:hover {
+  background: var(--hover);
+}
+/* On the combat sheet they're at the right of the name */
 .cs-head:has(> .notes-btn) {
   display: flex;
   align-items: flex-start;

@@ -130,8 +130,24 @@ function unknownAt(text: string, at: number): { end: number; name: string } | un
   return { end: at + end, name: text.slice(at, at + end) };
 }
 
-/** "2x ", "2 x ", "2× " in front of a name. Not the 4 of "1d4". */
-const TIMES = /(?<![\p{L}\p{N}.,/])(\d{1,3})[ \t]*[x×][ \t]*(?=\p{L})/giu;
+/** "2x ", "2 x ", "2× " in front of a name. Not the 4 of "1d4", and not "50 XP". */
+const TIMES = /(?<![\p{L}\p{N}.,/])(\d{1,3})[ \t]*[x×](?!p\b)[ \t]*(?=\p{L})/giu;
+/** The next creature of a list can begin here: at its start, after a comma, after "and". */
+const ITEM = /(?:^|[,;:.(\n]|\b(?:and|with|or|plus))[ \t]*(?:[-*+•][ \t]+)?$/i;
+/** A number after one of these doesn't count creatures: "DC 12", "a level 3 priest". */
+const OF_SOMETHING = /(?:^|\P{L})(?:cr|ac|dc|hp|level|lvl|area|room|key|page|round|turn|floor)[.:]?[ \t]*$/iu;
+
+/** "a wolf pelt", "a guard dog", "a mage's staff": there's more to it than the creature. ("an ogre asleep" is one.) */
+function partOfAThing(behind: string): boolean {
+  const next = /^(?:(['’])|[ \t]+([\p{L}]+))/u.exec(behind);
+  if (!next) return false;
+  return !!next[1] || !(AFTER_NAME.has(next[2].toLowerCase()) || /^\p{Lu}|(?:ing|ed)$/u.test(next[2]));
+}
+
+/** An unknown name is only taken for one where a creature would stand: not the "59 HP" in "(AC 11, 59 HP)". */
+function couldBeOne(before: string, name: string): boolean {
+  return ITEM.test(before) && before.split("(").length <= before.split(")").length && /^\p{Lu}/u.test(name) && !/^\p{Lu}{1,3}(?!\p{L})/u.test(name);
+}
 
 /** Every "2x Goblin" in a text; in the creatures' part also "2 Goblins", "a goblin" and a name alone. */
 function mentions(text: string, index: NameIndex, about: boolean): Mention[] {
@@ -150,13 +166,15 @@ function mentions(text: string, index: NameIndex, about: boolean): Mention[] {
   // "2 Goblins", "two goblins", "an ogre"
   for (const m of text.matchAll(/(?<![\p{L}\p{N}.,/'’-])(\d{1,3}|[A-Za-z]+)[ \t]+(?=\p{L})/gu)) {
     const count = /^\d/.test(m[1]) ? Number(m[1]) : NUMBERS[m[1].toLowerCase()];
-    if (!count || taken(m.index)) continue;
+    const before = text.slice(0, m.index);
+    if (!count || taken(m.index) || OF_SOMETHING.test(before)) continue;
     // Not "one of them a spy"
-    if (count === 1 && !/(?:^|[,;:.(\n]|\b(?:and|with|or|plus))[ \t]*(?:[-*+•][ \t]+)?$/i.test(text.slice(0, m.index))) continue;
+    if (count === 1 && !ITEM.test(before)) continue;
     const at = m.index + m[0].length;
     const known = nameAt(text, at, index);
-    if (known) out.push({ from: m.index, to: known.end, count, name: known.found[0].name, found: known.found });
-    else if (/^\d/.test(m[1]) && /^\p{Lu}/u.test(text.slice(at))) {
+    if (known) {
+      if (/^\d/.test(m[1]) || count > 1 || !partOfAThing(text.slice(known.end))) out.push({ from: m.index, to: known.end, count, name: known.found[0].name, found: known.found });
+    } else if (/^\d/.test(m[1]) && couldBeOne(before, text.slice(at, at + 40))) {
       const unknown = unknownAt(text, at);
       if (unknown) out.push({ from: m.index, to: unknown.end, count, name: unknown.name, found: [] });
     }
@@ -177,7 +195,7 @@ function mentions(text: string, index: NameIndex, about: boolean): Mention[] {
 
 /** The words around a name, without the commas and brackets that hung on it. */
 function tidy(text: string): string {
-  let t = plainWords(text).replace(/^(?:[\s,;:.–—-]|and\b)+|(?:[\s,;:–—-]|\band)+$/gi, "");
+  let t = plainWords(text).replace(/^(?:[\s,;:.–—-]|and\b)+|(?:[\s,;:–—-]|\b(?:and|with|plus))+$/gi, "");
   if (/^\([^()]*\)[.]?$/.test(t)) t = t.replace(/^\(|\)[.]?$/g, "");
   return t.replace(/[.]$/, "").trim();
 }

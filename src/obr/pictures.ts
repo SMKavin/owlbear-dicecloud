@@ -7,10 +7,28 @@ import OBR from "@owlbear-rodeo/sdk";
 import { pictureUrl } from "../dm/links";
 import { inOwlbear } from "./env";
 import { extensionPath, pluginId } from "./ids";
+import { onStorageKey, readTab, writeTab } from "../storage";
 import { senderIsGM } from "./rollLog";
 
 export const PICTURE_WINDOW = pluginId("picture");
 const CHANNEL = pluginId("picture");
+
+// What the DM is showing them. A player may have closed it since: nobody hears of that.
+const SHOWN = "picture.shown";
+const listeners = new Set<() => void>();
+export const shownPicture = () => readTab<string | null>(SHOWN, null) ?? undefined;
+export function onShownPicture(listener: () => void): () => void {
+  listeners.add(listener);
+  const stop = onStorageKey(SHOWN, listener);
+  return () => {
+    listeners.delete(listener);
+    stop();
+  };
+}
+function setShown(url: string | null) {
+  writeTab(SHOWN, url);
+  for (const l of listeners) l();
+}
 
 /** Show a picture in this browser. `shown`: the DM shows it, and it has no more than a way to close it. */
 export async function openPicture(url: string, name = "", shown = false): Promise<void> {
@@ -26,11 +44,13 @@ export async function openPicture(url: string, name = "", shown = false): Promis
 export async function sharePicture(url: string): Promise<void> {
   if (!pictureUrl(url)) throw new Error("Only a picture with an https address can be shown to the players.");
   await OBR.broadcast.sendMessage(CHANNEL, { show: url }, { destination: "REMOTE" });
+  setShown(url);
 }
 
 /** And takes it away again, from whoever hasn't closed it. */
 export async function takePictureAway(): Promise<void> {
   await OBR.broadcast.sendMessage(CHANNEL, { show: null }, { destination: "REMOTE" });
+  setShown(null);
 }
 
 /** Every browser's background page: show what the DM shows. */
