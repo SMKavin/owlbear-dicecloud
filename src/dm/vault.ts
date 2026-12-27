@@ -51,7 +51,7 @@ const holds = (x: Dict) => ["categories", "items", "pages"].some((k) => Array.is
  */
 export function readVault(source: string): VaultFile {
   const text = source.replace(/^\uFEFF/, "").trim();
-  if (/^-\s+["']?name["']?\s*:/m.test(text) && !text.startsWith("{")) throw new Error("This is a text with the keys of a scene. It goes under “Paste keys” on the Places page.");
+  if (/^-\s+["']?name["']?\s*:/m.test(text) && !text.startsWith("{")) throw new Error("This is a text with the places of a scene. It goes under “Paste” on the Places page.");
   let data: unknown;
   try {
     data = JSON.parse(text);

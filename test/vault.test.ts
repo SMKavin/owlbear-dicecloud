@@ -48,7 +48,7 @@ describe("a file of GM Vault", () => {
   });
 
   it("says what's wrong with another file", () => {
-    expect(() => readVault('- name: "1"\n  description: The Yard')).toThrow(/keys of a scene/);
+    expect(() => readVault('- name: "1"\n  description: The Yard')).toThrow(/places of a scene/);
     expect(() => readVault("PK\u0003\u0004")).toThrow(/isn't a file of GM Vault/);
     expect(() => readVault('{"categories": [')).toThrow(/part of one/);
     expect(() => readVault('{"monsters": []}')).toThrow(/no pages in this file/);
