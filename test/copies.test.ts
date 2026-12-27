@@ -47,6 +47,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
   closeSheets();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -241,6 +242,22 @@ describe("something taken off in DiceCloud itself", () => {
     dc.takeOff("Shield of Faith");
     await dc.answers(sheet);
     expect([names(sheet), sheet.state.concentration, dc.asked]).toEqual([[], undefined, ["on Shield of Faith"]]);
+  });
+
+  it("is gone here too if that was right after an Undo, once DiceCloud can't be behind any more", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true });
+    const { dc, sheet } = await having(things.mageArmor, "Mage Armor");
+    const undo = sheet.removeEffects(ids(sheet))!;
+    await dc.answers(sheet);
+    undo();
+    await dc.answers(sheet);
+    expect(dc.on()).toEqual(["Mage Armor"]);
+    dc.takeOff("Mage Armor");
+    await dc.answers(sheet);
+    // This may be from before the Undo
+    expect(names(sheet)).toEqual(["Mage Armor"]);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect([names(sheet), dc.asked]).toEqual([[], ["on Mage Armor", "off Mage Armor", "back Mage Armor"]]);
   });
 
   it("isn't what's still to come after it was cast", async () => {

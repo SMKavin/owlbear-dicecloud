@@ -493,6 +493,24 @@ describe("what characters' sheets are told", () => {
     expect([readInstance(table.item("o1"))!.fx, (await names()).sort()]).toEqual([undefined, ["Bless", "Geas", "Half cover", "Hex", "Mage Armor"].sort()]);
   });
 
+  it("a spell that was over with the fight is concentrated on again if that goes on after all", async () => {
+    table.others = [ANN];
+    await fight(hero("ann", "p1", { conc: "Bane", concAt: 5 }), ogre("o1"));
+    await put("Bane", ["o1"], "ann");
+    const was = await endCombat();
+    await table.settle();
+    // Her sheet has let go of it: a minute is over
+    table.edit("ann", (i) => {
+      const v = i.metadata[VITALS_KEY] as Record<string, unknown>;
+      delete v.conc;
+      v.concAt = 9;
+    });
+    await restoreCombat(was!);
+    await reconcileConcentration();
+    expect(await names()).toEqual(["Bane"]);
+    expect(readInbox(table.item("ann").metadata)).toMatchObject([{ conc: { name: "Bane" } }]);
+  });
+
   it("a new target of an effect gets its hit points too", async () => {
     await fight(ogre("o1"), ogre("o2"));
     const [aid] = await put("Aid", ["o1"], "o1");

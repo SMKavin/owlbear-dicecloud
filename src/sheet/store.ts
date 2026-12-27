@@ -29,8 +29,8 @@ import {
   saveSnapshot,
   writeJSON,
 } from "../storage";
-import { HOURS } from "../rules/build";
-import { COMING_MS, type Copy, type Named, type NowOn, SHEET, UNANSWERED_MS, askAgain, compare, done, ended, failed, helpsCaster, isComing, isDue, isFor, isLeftOver, isMissing, isToEnd, isUnsaved, isWaiting, judge, lastsFor, nextLook, sameNote, stillNeeded, todo, usedAgain } from "./copies";
+import { HOURS, MIN } from "../rules/build";
+import { COMING_MS, type Copy, type Named, type NowOn, SHEET, UNANSWERED_MS, askAgain, compare, done, ended, failed, helpsCaster, isComing, isDue, isFor, isLeftOver, isLost, isMissing, isToEnd, isUnsaved, isWaiting, judge, lastsFor, nextLook, sameNote, stillNeeded, sureAt, todo, usedAgain } from "./copies";
 import { Sheet, buildSheet } from "./model";
 import { abilityModifiers, acParts, classLevels, defensesOf, passives, saveBonuses, skillBonuses, spellNumbers } from "./numbers";
 import { type Changed, type OwnEffect, afterRest, countDown, countingOf, newEffectId, overAfter, ownFrom, putOn, rollGift, timePasses, turnsByItself } from "./ownEffects";
@@ -200,6 +200,8 @@ export class CharacterStore {
   private outside: Situation = [];
   /** The fight on this scene. */
   private fight?: string;
+  /** How to put back what ended with the last fight, if the GM takes its end back. */
+  private overWith?: { fight: string; back: () => void };
 
   constructor(
     public readonly id: string,
@@ -1111,13 +1113,15 @@ export class CharacterStore {
   private lookLater() {
     if (this.copyTimer) clearTimeout(this.copyTimer);
     this.copyTimer = undefined;
-    if (this.disposed || !this.canWrite) return;
-    const wait = nextLook(this.copies, Date.now(), this.status.live === "live");
+    const { server } = this;
+    if (this.disposed || !this.canWrite || !server) return;
+    const wait = nextLook(this.copies, Date.now(), this.status.live === "live", server);
     if (wait === undefined) return;
     this.copyTimer = setTimeout(() => {
       this.copyTimer = undefined;
       const now = Date.now();
-      if (this.status.live !== "live" && this.copies.some((c) => isMissing(c, now))) void this.refresh();
+      const missing = this.status.live !== "live" && this.copies.some((c) => isMissing(c, now));
+      if (missing || this.copies.some((c) => isLost(c, this.server!) && sureAt(c) < now)) void this.refresh();
       this.keepTime(now - UNANSWERED_MS);
       this.tend();
     }, wait);
@@ -1313,11 +1317,17 @@ export class CharacterStore {
    * a slip of the finger; undefined: there was nothing to take off.
    */
   removeEffects(ids: readonly string[]): (() => void) | undefined {
+    return this.takingBack(() => this.endEffects(ids));
+  }
+
+  /** Do something that ends effects. Returns how to put them back as they were; undefined: nothing ended. */
+  private takingBack(end: () => readonly OwnEffect[]): (() => void) | undefined {
     this.fresh();
     const before = this.state;
     const [hp, temp] = [this.hitPoints()?.value ?? 0, Number(this.sheet?.tempHp?.value) || 0];
-    const ended = this.endEffects(ids);
-    if (!ended.length) return undefined;
+    const ended = end();
+    const conc = this.state.concentration ? undefined : before.concentration;
+    if (!ended.length && !conc) return undefined;
     const lost = hp - (this.hitPoints()?.value ?? hp);
     // What followed on them: Haste's lethargy
     const had = new Set(before.effects?.map((e) => e.id));
@@ -1326,10 +1336,10 @@ export class CharacterStore {
       if (!this.editable) return;
       this.fresh();
       const now = this.effects.filter((e) => !followed.has(e.id));
-      this.state = { ...this.state, effects: [...now, ...ended.filter((e) => !now.some((x) => x.id === e.id))] };
+      const all = [...now, ...ended.filter((e) => !now.some((x) => x.id === e.id))];
+      this.state = { ...this.state, effects: all.length ? all : undefined };
       this.cached = undefined;
-      const conc = before.concentration;
-      if (conc && !this.state.concentration && ended.some((e) => e.conc && !e.by)) this.setConcentration(conc.name, conc.propId);
+      if (conc && !this.state.concentration) this.setConcentration(conc.name, conc.propId);
       if (ended.some((e) => e.temp) && (Number(this.sheet?.tempHp?.value) || 0) < temp) this.setTempHitPoints(temp, false);
       if (lost > 0) this.healBy(lost);
       this.saveState();
@@ -1346,7 +1356,6 @@ export class CharacterStore {
   passTime(rounds: number): OwnEffect[] {
     if (!this.editable) return [];
     this.fresh();
-    const had = new Set(this.effects.map((e) => e.id));
     const before = this.state;
     this.outlasted(rounds);
     this.ageCopies(rounds);
@@ -1355,12 +1364,47 @@ export class CharacterStore {
       if (this.state !== before) this.saveState();
       return [];
     }
-    this.settle(changed);
-    // What followed on one of them and is over by now as well (Haste's lethargy)
-    const over = this.effects.filter((e) => !had.has(e.id) && e.left !== undefined && e.left <= rounds);
-    if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
+    this.runOut(changed, rounds);
     this.saveState();
     return changed.ended;
+  }
+
+  /** These ran out as so many rounds went by, and so did what followed on them and is shorter (Haste's lethargy). */
+  private runOut(changed: Changed, rounds: number) {
+    const had = new Set(this.effects.map((e) => e.id));
+    this.settle(changed);
+    const over = this.effects.filter((e) => !had.has(e.id) && e.left !== undefined && e.left <= rounds);
+    if (over.length) this.settle({ list: this.effects.filter((e) => !over.includes(e)), ended: over });
+  }
+
+  /**
+   * The fight it was in is over. A minute is over by the time everyone has
+   * caught their breath, so what doesn't last longer ends with the fight, as
+   * it does in the turn order (dm/fightStore.ts). Returns what that was.
+   */
+  fightOver(fight: string): string[] {
+    if (!this.editable || !this.sheet) return [];
+    const conc = this.state.concentration?.name;
+    let ended: OwnEffect[] = [];
+    const back = this.takingBack(() => {
+      ended = this.effects.filter((e) => e.left !== undefined && e.left <= MIN);
+      if (ended.length) this.runOut({ list: this.effects.filter((e) => !ended.includes(e)), ended }, MIN);
+      this.outlasted(MIN);
+      return ended;
+    });
+    if (!back) return [];
+    this.overWith = { fight, back };
+    this.saveState();
+    const names = ended.map((e) => titleOf(e.name, e.pick));
+    return conc && !this.state.concentration && !ended.some((e) => sameEffect(heldBy(e.name), conc)) ? [...names, conc] : names;
+  }
+
+  /** That fight goes on after all: what ended with it is back. */
+  fightGoesOn(fight: string) {
+    if (this.overWith?.fight !== fight) return;
+    const { back } = this.overWith;
+    this.overWith = undefined;
+    back();
   }
 
   /** Effects of its own that end because of what the character did: it attacked, it cast a spell. */

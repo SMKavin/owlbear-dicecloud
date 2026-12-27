@@ -92,6 +92,8 @@ const ANSWER_MS = 60_000;
 export const COMING_MS = 15_000;
 /** After it has brought a buff back or taken one off, what it says may be a little behind. */
 const BEHIND_MS = 10_000;
+/** From when on it can't be, whoever has read it. */
+export const sureAt = (c: Copy): number => (c.since ?? c.at) + 3 * BEHIND_MS;
 /** The window that asks who a spell is on isn't there any more after this long. */
 export const UNANSWERED_MS = 600_000;
 /** How long an ended copy is remembered, for an Undo. */
@@ -158,7 +160,7 @@ export function compare(copies: readonly Copy[], char: CharacterData, asOf: numb
     }
     // (Data that's older than the copy says nothing. Nor does another page's that's a little behind)
     const since = c.since ?? c.at;
-    if (c.out || asOf <= since || !(before?.byId.has(c.id) || asOf > since + 3 * BEHIND_MS)) return [c];
+    if (c.out || asOf <= since || !(before?.byId.has(c.id) || asOf > sureAt(c))) return [c];
     if (c.off) return [{ ...c, out: asOf, asked: undefined, why: undefined }];
     // (Being taken off as an Undo came: it comes back)
     return [{ ...c, out: asOf, gone: c.asked ? undefined : true }];
@@ -215,12 +217,17 @@ export const isDue = (c: Copy, now: number): boolean => !!todo(c) && !c.why && (
 /** Nobody has said who it's on yet. */
 export const isWaiting = (c: Copy): boolean => !c.seen && !c.off && !c.others && !c.hand && !c.gone;
 
+/** It's on, and what DiceCloud says doesn't have it: that's from before it was brought back, or somebody has taken it off since. */
+export const isLost = (c: Copy, char: CharacterData): boolean => !!c.id && !c.off && !c.out && !c.gone && !char.byId.has(c.id);
+
 /** When to look at the copies again though nothing changes, in milliseconds: another page may have been closed over its work, or a copy hasn't come. */
-export function nextLook(copies: readonly Copy[], now: number, live: boolean): number | undefined {
+export function nextLook(copies: readonly Copy[], now: number, live: boolean, char: CharacterData): number | undefined {
   const waits = copies.flatMap((c) => {
     if (isDue(c, now)) return [1500];
     if (todo(c) && c.asked) return [c.asked + ANSWER_MS - now + 100];
     if (!live && isMissing(c, now)) return [6000];
+    // (Once: after that it's known, if DiceCloud answers)
+    if (isLost(c, char) && sureAt(c) > now) return [sureAt(c) - now + 100];
     const open = c.at + UNANSWERED_MS - now;
     return isWaiting(c) && open > 0 ? [open + 100] : [];
   });

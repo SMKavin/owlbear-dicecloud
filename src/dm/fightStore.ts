@@ -1043,8 +1043,9 @@ function handOver(state: CombatState, ctx: Ctx, back = false) {
  * End the fight: its effects end with it, and the conditions and pictures
  * they gave; those that last longer stay with whoever they're on (Mage
  * Armor goes to the character's sheet). What anyone is concentrating on
- * stays (Hex lasts an hour, fight or no fight). Initiative rolls are used
- * up: the next fight needs new ones. Returns the state, for undo.
+ * stays (Hex lasts an hour, fight or no fight); a character's sheet lets go
+ * of what's over by itself. Initiative rolls are used up: the next fight
+ * needs new ones. Returns the state, for undo.
  */
 export async function endCombat(): Promise<CombatState | undefined> {
   let last: readonly Item[] = [];
@@ -1104,6 +1105,9 @@ export async function restoreCombat(state: CombatState) {
     for (const e of state.effects) {
       applyConditions(state, Object.entries(e.applied ?? {}).map(([t, add]) => ({ combatant: t, add: add.filter((x) => !ctx.has(t, x, state)) })), ctx);
       addEffectMarkers(state, e, ctx);
+      // Its caster's sheet let go of it: a spell of a minute was over with the fight
+      const source = findCombatant(state, e.source);
+      if (e.concentration && source && !ctx.concentration(source)) ctx.setConcentration(source, heldBy(e.name));
     }
     // Rolls made since then still count as looked at
     state.rolls = { ...(state.rolls ?? {}), ...(now?.rolls ?? {}) };

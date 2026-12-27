@@ -99,6 +99,7 @@ export function SettingsView({ onBack, onImport, activeId, focus }: { onBack: ()
   function removeCharacter(id: string) {
     setCharacters(characters.filter((c) => c.id !== id));
     removeKey(`state.${id}`);
+    removeKey(`fight.${id}`);
     void deleteSnapshot(id);
     if (activeId === id) writeJSON("active", undefined);
   }

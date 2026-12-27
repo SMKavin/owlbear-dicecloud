@@ -61,6 +61,12 @@ describe("a copy of an effect in the turn order", () => {
     await dc.answers(sheet);
     await table.settle(90);
   };
+  const fightEnds = () => {
+    table.say(pluginId("fight"), { v: 2, fight: null, id: f, rev: ++rev, at: Date.now() }, GM);
+    void table.obr.scene.setMetadata({ [FIGHT_KEY]: undefined });
+  };
+  /** The background page of the player's browser. */
+  const follow = () => followMyCharacters({ me: () => ({ id: "p1", name: "P", color: "", role: "PLAYER", roomId: "room" }), storeFor: async () => sheet, publish: async () => undefined });
   const names = () => sheet.effects.map((e) => e.name);
   const shown = () => situationOf(sheet, { items: table.items, fight: table.metadata[FIGHT_KEY] as CombatState | undefined }, "PLAYER", true);
 
@@ -71,7 +77,13 @@ describe("a copy of an effect in the turn order", () => {
     table.me = { ...table.me, id: "p1", role: "PLAYER" };
     table.others = [GM];
     writeJSON("characters", [{ id: ID, name: "Thorin", addedAt: 1 }]);
-    dc = new FakeDiceCloud(action(SANCTUARY, buff("Twilight Sanctuary", { adds: { armor: 1 } })), spell("Shield of Faith", 1, buff("Shield of Faith", { adds: { armor: 2 } }), concentration), spell("Mage Armor", 1, buff("Mage Armor", { adds: { armor: 3 } })));
+    dc = new FakeDiceCloud(
+      action(SANCTUARY, buff("Twilight Sanctuary", { adds: { armor: 1 } })),
+      spell("Shield of Faith", 1, buff("Shield of Faith", { adds: { armor: 2 } }), concentration),
+      spell("Mage Armor", 1, buff("Mage Armor", { adds: { armor: 3 } })),
+      spell("Shield", 1, buff("Shield", { adds: { armor: 5 } })),
+      spell("Bless", 1, buff("Bless", { adds: { strengthSave: 1 } }), concentration),
+    );
     sheet = await dc.sheet();
     asked = [];
     f = `f${++rev}`;
@@ -81,7 +93,7 @@ describe("a copy of an effect in the turn order", () => {
       asked.push(m.what);
       table.say(ASK_CHANNEL, { type: "answer", id: m.id, to: m.from, from: GM.id, answer: { ok: true } }, GM);
     });
-    stop = followMyCharacters({ me: () => ({ id: "p1", name: "P", color: "", role: "PLAYER", roomId: "room" }), storeFor: async () => sheet, publish: async () => undefined });
+    stop = follow();
     // The scene store is one for the whole file: a scene opens again for each test
     table.openScene(false);
     await table.settle();
@@ -139,14 +151,13 @@ describe("a copy of an effect in the turn order", () => {
   it("stays when the sheet takes the effect over from a fight that ends", async () => {
     await sanctuary();
     const t = token();
-    leaveNote(t.metadata, { id: "n1", t: 1, add: [{ id: "e0", name: "Twilight Sanctuary", at: Date.now(), left: 7 }] });
+    leaveNote(t.metadata, { id: "n1", t: 1, add: [{ id: "e0", name: "Twilight Sanctuary", at: Date.now(), left: 40 }] });
     scene(fightWith([on("tho", "ann", "bo")]), [t]);
     await table.settle(90);
-    table.say(pluginId("fight"), { v: 2, fight: null, id: f, rev: ++rev, at: Date.now() }, GM);
-    void table.obr.scene.setMetadata({ [FIGHT_KEY]: undefined });
+    fightEnds();
     await wait();
     expect([dc.on(), names()]).toEqual([["Twilight Sanctuary"], ["Twilight Sanctuary"]]);
-    sheet.passTime(7);
+    sheet.passTime(40);
     await wait();
     expect([dc.on(), names()]).toEqual([[], []]);
   });
@@ -162,10 +173,79 @@ describe("a copy of an effect in the turn order", () => {
     // Back again, and it's over
     scene(fightWith([on("tho")]));
     await wait();
-    table.say(pluginId("fight"), { v: 2, fight: null, id: f, rev: ++rev, at: Date.now() }, GM);
-    void table.obr.scene.setMetadata({ [FIGHT_KEY]: undefined });
+    fightEnds();
     await wait();
     expect(dc.on()).toEqual([]);
+  });
+
+  describe("when the fight is over", () => {
+    /** In a fight: Shield and Mage Armor, which the sheet keeps itself. */
+    const armored = async () => {
+      scene(fightWith([]));
+      await wait();
+      await cast(sheet, "Shield", "me");
+      await cast(sheet, "Mage Armor", "me");
+      await wait();
+      expect([dc.on().sort(), names(), sheet.sheet!.ac]).toEqual([["Mage Armor", "Shield"], ["Shield", "Mage Armor"], 26]);
+    };
+
+    it("a minute is over too: what the sheet keeps goes if it doesn't last longer, and is back if the fight goes on after all", async () => {
+      await armored();
+      fightEnds();
+      await wait();
+      expect([dc.on(), names(), sheet.sheet!.ac]).toEqual([["Mage Armor"], ["Mage Armor"], 21]);
+      // The GM takes the end back
+      scene(fightWith([]));
+      await wait();
+      expect([dc.on().sort(), names().sort(), sheet.sheet!.ac]).toEqual([["Mage Armor", "Shield"], ["Mage Armor", "Shield"], 26]);
+      fightEnds();
+      await wait();
+      expect([dc.on(), names()]).toEqual([["Mage Armor"], ["Mage Armor"]]);
+    });
+
+    it("...also for a player who only comes back later", async () => {
+      await armored();
+      stop();
+      table.openScene(false);
+      await table.settle();
+      scene(undefined);
+      table.openScene(true);
+      stop = follow();
+      await wait();
+      expect([dc.on(), names()]).toEqual([["Mage Armor"], ["Mage Armor"]]);
+    });
+
+    it("...but not because another scene is open, or a fight that hasn't begun is called off", async () => {
+      await armored();
+      scene(undefined, []);
+      await wait();
+      scene(fightWith([]));
+      await wait();
+      expect(names()).toEqual(["Shield", "Mage Armor"]);
+      fightEnds();
+      await wait();
+      await cast(sheet, "Shield", "me");
+      f = `f${++rev}`;
+      scene({ ...fightWith([]), started: false });
+      await wait();
+      fightEnds();
+      await wait();
+      expect(names()).toEqual(["Mage Armor", "Shield"]);
+    });
+
+    it("a spell of a minute isn't concentrated on any more, one of an hour is", async () => {
+      for (const [name, turnsLeft, on] of [["Bless", 9, []], ["Shield of Faith", 90, ["Shield of Faith"]]] as const) {
+        scene(fightWith([]));
+        await cast(sheet, name, "us");
+        scene(fightWith([{ name, targets: ["tho", "ann"], concentration: true, turnsLeft }]));
+        await wait();
+        expect([dc.on(), sheet.state.concentration?.name]).toEqual([[name], name]);
+        fightEnds();
+        await wait();
+        expect([dc.on(), sheet.state.concentration?.name]).toEqual([on, on[0]]);
+        f = `f${++rev}`;
+      }
+    });
   });
 
   it("taken off in DiceCloud, it has the GM's browser end the effect, for everybody it's on", async () => {
