@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { EDGE, MIN_HEIGHT, MIN_WIDTH, clampGeom, clampMove, defaultGeom, layerGeom, onScreen, resizeGeom } from "../src/ui/panels";
+import { EDGE, MIN_HEIGHT, MIN_WIDTH, besideGeom, clampGeom, clampMove, defaultGeom, layerGeom, onScreen, resizeGeom } from "../src/ui/panels";
 
 const screen = { width: 1600, height: 900 };
 
@@ -10,6 +10,30 @@ describe("pop-out panels", () => {
     expect(defaultGeom("log", screen, 1)).toEqual({ left: 1600 - 360 - 72 - 28, top: 92, width: 360, height: 520 });
     // A small screen: the panel shrinks to fit
     expect(defaultGeom("sheet", { width: 400, height: 500 }, 0)).toMatchObject({ width: 360, height: 400 });
+  });
+
+  it("a page of the vault and the small player open beside what's there, not on it", () => {
+    const laptop = { width: 1536, height: 735 };
+    const notes = clampGeom(defaultGeom("notes", laptop, 0), laptop);
+    expect(besideGeom("notes", laptop, [])).toEqual(notes);
+    // Between the window behind the extension's button and a page, also when the page comes later
+    const music = besideGeom("music", laptop, []);
+    expect(besideGeom("music", laptop, [notes])).toEqual(music);
+    expect(music.top).toBe(64);
+    expect(music.left).toBeGreaterThanOrEqual(456);
+    expect(music.left + music.width).toBeLessThanOrEqual(notes.left);
+    // Places popped out: the page to the left of it
+    const places = clampGeom(defaultGeom("places", screen, 0), screen);
+    const page = besideGeom("notes", screen, [places]);
+    expect(page.left + page.width).toBeLessThanOrEqual(places.left);
+    // Under a short panel on a tall screen
+    const log = { left: 456, top: 40, width: 700, height: 400 };
+    expect(besideGeom("music", { width: 1600, height: 1200 }, [log])).toMatchObject({ left: 1148, top: 864 });
+    // No room anywhere: still on the screen
+    const small = { width: 700, height: 500 };
+    const tight = besideGeom("music", small, [{ left: 0, top: 0, width: 700, height: 500 }]);
+    expect(tight.left).toBeGreaterThanOrEqual(0);
+    expect(tight.left + tight.width).toBeLessThanOrEqual(small.width);
   });
 
   it("are where Owlbear puts them: Owlbear moves a frame that would go off the screen back onto it", () => {

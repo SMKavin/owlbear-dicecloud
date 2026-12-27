@@ -67,6 +67,9 @@ export const PANEL_TITLES: Record<string, string> = {
   monster: "Monster",
 };
 
+/** The small player (see places/music.ts): it plays while its panel is open, so it isn't brought back after a reload. */
+export const MUSIC = "music";
+
 export const MIN_WIDTH = 260;
 export const MIN_HEIGHT = 180;
 
@@ -176,6 +179,31 @@ export function defaultGeom(key: PanelKey, screen: { width: number; height: numb
   return { left: screen.width - width - 72 - index * 28, top: 64 + index * 28, width, height };
 }
 
+/** Panels that belong to another one, and shouldn't lie on it: a page of the vault, the small player. */
+const BESIDE = ["notes", MUSIC];
+
+/** A first place beside what's open already: of a few places, the one where it covers the least of the other panels and of the window behind the extension's button (at the top left). */
+export function besideGeom(key: PanelKey, screen: Size, open: readonly PanelGeom[]): PanelGeom {
+  const first = clampGeom(defaultGeom(key, screen, 0), screen);
+  // A place is kept from then on: the player's is one where a page can open later
+  const others = kindOf(key) === MUSIC ? [...open, clampGeom(defaultGeom("notes", screen, 0), screen)] : open;
+  const window = { left: 0, top: 0, width: 456, height: 850 };
+  const lefts = [first.left, ...others.map((o) => o.left - first.width - 8), window.width + 8];
+  const tops = [first.top, screen.height - first.height - 40];
+  const covered = (g: PanelGeom, o: PanelGeom) =>
+    Math.max(0, Math.min(g.left + g.width, o.left + o.width) - Math.max(g.left, o.left)) * Math.max(0, Math.min(g.top + g.height, o.top + o.height) - Math.max(g.top, o.top));
+  let best = first;
+  let least = Infinity;
+  for (const top of tops)
+    for (const left of lefts) {
+      const g = clampGeom({ ...first, left, top }, screen);
+      // The window first: it's where the button was pressed. And rather the foot of a panel than its head
+      const sum = 3 * covered(g, window) + others.reduce((n, o) => n + covered(g, o), 0);
+      if (sum < least || (sum === least && sum > 0)) [best, least] = [g, sum];
+    }
+  return best;
+}
+
 function popover(key: PanelKey, g: PanelGeom) {
   return {
     id: panelId(key),
@@ -266,9 +294,10 @@ export async function openPanel(key: PanelKey): Promise<void> {
   // Not knowing the window's size, a panel goes back where it was (Owlbear
   // keeps it on the screen) rather than being kept to a guess
   const open = openPanels();
-  let g = saved && !known ? saved : clampGeom(saved ?? defaultGeom(key, screen, open.length), screen);
+  const others = open.filter((k) => k !== key).map((k) => allGeoms()[k]).filter((o): o is PanelGeom => !!o);
+  const first = () => (BESIDE.includes(kindOf(key)) ? besideGeom(key, screen, others) : defaultGeom(key, screen, open.length));
+  let g = saved && !known ? saved : clampGeom(saved ?? first(), screen);
   if (known && !open.includes(key)) {
-    const others = open.map((k) => allGeoms()[k]).filter((o): o is PanelGeom => !!o);
     g = clampGeom(clearOf(g, others), screen);
   }
   await OBR.popover.open(popover(key, g));

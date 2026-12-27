@@ -5,7 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { onStorageKey, readJSON, writeJSON } from "../../storage";
-import { closePanel, openPanel, openPanels } from "../panels";
+import { MUSIC, closePanel, openPanel, openPanels } from "../panels";
 
 export interface Playing {
   url: string;
@@ -15,7 +15,6 @@ export interface Playing {
 }
 
 const NOW = "music.now";
-export const MUSIC = "music";
 
 const listeners = new Set<() => void>();
 let snapshot: Playing | undefined;
