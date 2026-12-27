@@ -17,16 +17,15 @@ import "./whose.css";
 /** Says it, and what follows from it. */
 function useSay() {
   const app = useApp();
-  const sheetOf = (p: Player) => (p.id === app.player.id ? "your copy" : `${p.name}'s sheet`);
+  const nameOf = (p: Player) => (p.id === app.player.id ? "you" : p.name || "somebody");
   const say = async (character: string, name: string, to: Player) => {
     try {
-      await sayWhose(character, to);
-      app.showToast(`${name}'s token goes by ${sheetOf(to)} now.`);
+      app.showToast((await sayWhose(character, to)) || `${name} belongs to ${nameOf(to)} now.`);
     } catch (err) {
       app.showToast((err as Error)?.message || String(err), "error");
     }
   };
-  return { sheetOf, say };
+  return { nameOf, say };
 }
 
 /** "Is Wizard Riya's now?", or whose of two. */
@@ -36,7 +35,7 @@ export function WhoseCard({ call }: { call: Call }) {
   const { character, name, from, to } = call.whose!;
   const [one] = to;
   const who = from.name || "somebody";
-  const have = `${listNames(to.map((p) => p.name))} ${to.length > 1 ? "both have" : "has"} this character`;
+  const have = `${listNames(to.map((p) => p.name))} ${["has", "both have"][to.length - 1] ?? "all have"} this character`;
   const why = {
     dm: `${have}.`,
     away: `Its token is ${who}'s, who isn't here. ${have}${to.length > 1 ? "" : " too"}.`,
@@ -67,7 +66,7 @@ export function WhoseCard({ call }: { call: Call }) {
           </button>
         ))}
         <button type="button" className="small ghost" disabled={busy} onClick={() => run(() => sayNot(call.whose!))}>
-          {from.is === "dm" ? "Not now" : `No, it stays ${who}'s`}
+          {from.is === "dm" ? "It stays mine" : `No, it stays ${who}'s`}
         </button>
       </div>
     </div>
@@ -89,12 +88,12 @@ function useSaid(): Record<string, Said> {
   return said;
 }
 
-/** On the Party page: whose sheet a character's token goes by. Nothing where only one could be meant. */
+/** On the Party page: whose a character's token is. Nothing where only one could be meant. */
 export function WhoseToken({ character, name, members }: { character: string; name: string; members: readonly PartyMember[] }) {
   const app = useApp();
   const { items } = useScene();
   const said = useSaid();
-  const { sheetOf, say } = useSay();
+  const { nameOf, say } = useSay();
   const choice = useMemo(() => {
     const { id, name: mine, color, role } = app.player;
     const characters = app.characters.map((c) => ({ id: c.id, name: c.name, updatedAt: 0 }));
@@ -106,20 +105,20 @@ export function WhoseToken({ character, name, members }: { character: string; na
   const { now, away, could } = choice;
   const options = now && !could.some((p) => p.id === now.id) ? [now, ...could] : could;
   return (
-    <label className="saved-sub whose-sheet">
-      Its token goes by
+    <label className="saved-sub whose-token">
+      Its token belongs to
       <select
         value={now?.id ?? ""}
-        aria-label={`Whose sheet ${name}'s token goes by`}
+        aria-label={`Whose ${name}'s token is`}
         onChange={(e) => {
           const to = options.find((p) => p.id === e.target.value);
           if (to) void say(character, name, to);
         }}
       >
-        {now ? null : <option value="">choose whose sheet</option>}
+        {now ? null : <option value="">choose who</option>}
         {options.map((p) => (
           <option key={p.id} value={p.id}>
-            {away && p.id === now?.id ? `${p.name || "somebody"}'s sheet (not here)` : sheetOf(p)}
+            {away && p.id === now?.id ? `${nameOf(p)} (not here)` : nameOf(p)}
           </option>
         ))}
       </select>

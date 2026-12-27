@@ -10,6 +10,8 @@ import { rawFixture } from "./helpers";
 import { type FakePlayer, table } from "./fakeOwlbear";
 import { loadCalls } from "../src/dm/callStore";
 import { openCallOf } from "../src/dm/calls";
+import { readFightLog } from "../src/dm/fightLog";
+import { addTokens, loadCombat } from "../src/dm/fightStore";
 import { choiceOf, handOver, loadSaid, sayNot, sayWhose, whoseIs } from "../src/dm/handOver";
 import { dmSet } from "../src/dm/store";
 import { BUBBLES_KEY, INBOX_KEY, LINK_KEY, PARTY_KEY, type TokenLink, VITALS_KEY, readLink, readVitals } from "../src/obr/ids";
@@ -18,7 +20,7 @@ import { needsTheDm } from "../src/obr/rollPrompt";
 import { type PartyMember, fitParty, hasCharacter, readParty } from "../src/obr/party";
 import { VitalsKeeper } from "../src/obr/vitals";
 import { ownFrom } from "../src/sheet/ownEffects";
-import { CharacterStore } from "../src/sheet/store";
+import { AT_ZERO, CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS } from "../src/storage";
 
 const ID = "TestCreature12345";
@@ -65,6 +67,7 @@ describe("whose a token is", () => {
     expect(whoseIs(by("ben"), here, ben)).toBeUndefined();
     // Their own: a character of the DM's that a player has looked at once
     expect(whoseIs(by("gm"), here, { keeper: { id: "gm", name: "Gina" } })).toBeUndefined();
+    expect(whoseIs(by("gm"), [{ ...GINA, info: undefined }, ...here.slice(1)], { keeper: { id: "gm", name: "Gina" } })).toBeUndefined();
   });
 
   it("who the DM said isn't here, or hasn't got it any more", () => {
@@ -77,6 +80,23 @@ describe("whose a token is", () => {
     // Ben took the character off his list
     expect(whoseIs(by("gm"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", [])], ben)).toEqual({ to: { id: "ana", name: "Ana" } });
     expect(whoseIs(by("ben", "Ben"), [GINA, member("ana", "Ana", ["wiz"]), member("ben", "Ben", [])])).toEqual({ ask: [{ id: "ana", name: "Ana" }] });
+  });
+
+  it("who the DM said is back with another login: it's theirs as before", () => {
+    const ben = { keeper: { id: "ben", name: "Ben" } };
+    const two = [GINA, member("ana", "Ana", ["wiz"]), member("ben-2", "Ben", ["wiz"])];
+    expect(whoseIs(by("gm", "Gina"), two, ben)).toEqual({ to: { id: "ben-2", name: "Ben" } });
+    expect(whoseIs(by("ana", "Ana"), two, ben)).toEqual({ to: { id: "ben-2", name: "Ben" } });
+    // Two of that name
+    expect(whoseIs(by("gm", "Gina"), [...two, member("ben-3", "Ben", ["wiz"])], ben)).toEqual({ ask: ["ana", "ben-2", "ben-3"].map((id) => ({ id, name: id === "ana" ? "Ana" : "Ben" })) });
+  });
+
+  it("two DMs who said different things: what was said last counts, and it isn't passed back and forth", () => {
+    const here = [GINA, member("kim", "Kim", [], "GM"), member("ana", "Ana", ["wiz"]), member("ben", "Ben", ["wiz"])];
+    const gina = { keeper: { id: "ana", name: "Ana" }, at: 10 };
+    const kim = { keeper: { id: "ben", name: "Ben" }, at: 20 };
+    expect(whoseIs({ ...by("ana"), said: 10 }, here, kim)).toEqual({ to: { id: "ben", name: "Ben" }, said: 20 });
+    expect(whoseIs({ ...by("ben"), said: 20 }, here, gina)).toBeUndefined();
   });
 });
 
@@ -115,7 +135,7 @@ describe("handing tokens over", () => {
     table.setItems([token("t1", "gm"), token("t2", "gm"), token("t3", "ana")]);
     await handOver(table.items);
     expect([owner("t1"), owner("t2"), readLink(table.item("t1").metadata)?.ownerName]).toEqual(["ana", "ana", "Ana"]);
-    expect(table.notices).toEqual(["Wizard's token goes by Ana's sheet now, because Ana has that character. You can change that on the Party page."]);
+    expect(table.notices).toEqual(["Wizard's token belongs to Ana now, and Ana's sheet keeps its hit points. You can change that on the Party page."]);
     const { writes } = table;
     await handOver(table.items);
     expect([table.writes, table.notices.length, (await cards()).length]).toEqual([writes, 1, 0]);
@@ -149,6 +169,31 @@ describe("handing tokens over", () => {
     await sayWhose(ID, ANA);
     await handOver(table.items);
     expect([owner("t1"), owner("t2")]).toEqual(["ana", "ana"]);
+    // Another DM's browser, where somebody else was said before
+    const gina = await loadSaid();
+    const kim = { [ID]: { keeper: { id: "ben", name: "Ben" }, at: Date.now() - 1000 } };
+    await dmSet("keepers", kim);
+    await handOver(table.items);
+    expect([owner("t1"), owner("t2")]).toEqual(["ana", "ana"]);
+    // Ana links a new one herself. That goes to whoever was said last, too
+    table.setItems([token("t3", "cid", {}, "Cid")]);
+    for (const said of [kim, gina, kim, gina]) {
+      await dmSet("keepers", said);
+      await handOver(table.items);
+    }
+    expect(owner("t3")).toBe("ana");
+  });
+
+  it("...or that it stays the DM's: then it does, whoever gets a copy of the character later", async () => {
+    table.others = [ANA, BEN];
+    table.setItems([token("t1", "gm")]);
+    await handOver(table.items);
+    await sayNot((await cards())[0].whose!);
+    for (const others of [[ANA, BEN], [ANA], [{ ...ANA, id: "cid", name: "Cid", connectionId: "c3" }]]) {
+      table.others = others;
+      await handOver(table.items);
+      expect([owner("t1"), (await cards()).length]).toEqual(["gm", 0]);
+    }
   });
 
   it("somebody with a copy while its player isn't here: asked once, and forgotten when they're back", async () => {
@@ -193,7 +238,7 @@ describe("what was on the token goes along", () => {
   };
   /** As the DM's copy of the sheet left it. */
   const kept = (more: Record<string, unknown> = {}) => ({
-    [VITALS_KEY]: { hp: 11, maxHp: 44, tempHp: 0, updatedAt: 5, ...more },
+    [VITALS_KEY]: { hp: 11, maxHp: 44, tempHp: 0, updatedAt: Date.now() - 1000, ...more },
     [BUBBLES_KEY]: { health: 11, "max health": 44, "temporary health": 0 },
   });
 
@@ -239,6 +284,43 @@ describe("what was on the token goes along", () => {
     expect(ana.effects.map((e) => [e.name, e.id === "o3"])).toEqual([["Poisoned", false], ["Blinded", false], ["Haste", false]]);
     expect(said).toHaveLength(2);
     expect([ana.state.concentration?.name, ana.vitals().conc, ana.vitals().concAt]).toEqual(["Haste", "Haste", 77]);
+  });
+
+  it("the DM hears what changes with it, and it's in the fight's log", async () => {
+    table.others = [{ ...ANA, metadata: { [PARTY_KEY]: { v: 1, characters: [{ id: ID, name: "Wizard", hp: 34, maxHp: 44, updatedAt: 1 }], updatedAt: 1 } } }];
+    table.setItems([token("t1", "gm", kept())]);
+    await addTokens(["t1"]);
+    await handOver(table.items);
+    expect(table.notices).toEqual(["Wizard's token belongs to Ana now, and Ana's sheet keeps its hit points: 34 instead of 11. You can change that on the Party page."]);
+    const log = await readFightLog((await loadCombat())!.id);
+    expect(log[log.length - 1].text).toBe("Wizard's token belongs to Ana now, and Ana's sheet keeps its hit points: 34 instead of 11.");
+  });
+
+  it("what's on it from another day stays behind, and the DM hears what that was", async () => {
+    const at = Date.now() - 60 * 24 * 3600_000;
+    const fx = [
+      { ...ownFrom({ name: "Unconscious", rounds: null }), id: AT_ZERO, at },
+      { ...ownFrom({ name: "Prone" }), id: "p", at },
+      { ...ownFrom({ name: "Exhaustion", pick: "2" }), id: "e", at },
+      { ...ownFrom({ name: "Bless" }, { id: "somebody", name: "Mira" }), id: "b", at },
+    ];
+    table.setItems([token("t1", "gm", kept({ fx, conc: "Haste", concAt: at, updatedAt: at }))]);
+    await handOver(table.items);
+    // Her sheet has a look all the same, and puts its own numbers there
+    expect(readInbox(table.item("t1").metadata).map((n) => n.had)).toEqual([{}]);
+    expect(takes()).toEqual([]);
+    expect([ana.effects, ana.state.concentration]).toEqual([[], undefined]);
+    expect(table.notices).toEqual(["Wizard's token belongs to Ana now, and Ana's sheet keeps its hit points. Not on it any more, from another day: Prone and Exhaustion 2. You can change that on the Party page."]);
+    await keeper.publish(ID, ana);
+    expect([bubble(), readVitals(table.item("t1").metadata)?.fx]).toEqual([34, undefined]);
+  });
+
+  it("nobody with hit points is unconscious because the other sheet had none", async () => {
+    const fx = [{ ...ownFrom({ name: "Unconscious", rounds: null }), id: AT_ZERO, at: 3 }, { ...ownFrom({ name: "Prone" }), id: "p", at: 3 }];
+    table.setItems([token("t1", "gm", kept({ hp: 0, fx }))]);
+    await handOver(table.items);
+    takes();
+    expect([ana.effects.map((e) => e.name), ana.hitPoints()?.value]).toEqual([["Prone"], 34]);
   });
 
   it("a sheet that concentrates on something itself goes on with that", async () => {

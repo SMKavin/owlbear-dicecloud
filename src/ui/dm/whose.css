@@ -1,11 +1,11 @@
 /* Whose a character's token is, on the Party page (WhoseToken.tsx) */
-.whose-sheet {
+.whose-token {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
-.whose-sheet select {
+.whose-token select {
   width: auto;
   max-width: 100%;
   padding: 2px 6px;
