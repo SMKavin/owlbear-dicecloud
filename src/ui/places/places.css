@@ -9,7 +9,18 @@
 
 .app-page > .places,
 .panel-body > .places {
+  box-sizing: border-box;
+  min-height: 100%;
   padding: 8px 10px 20px;
+}
+/* (Room to scroll the last row out from under a message) */
+.places:not(:has(.pl-foot, .pl-form-foot)) {
+  padding-bottom: 70px;
+}
+/* With little in it, a form's buttons are at the window's lower edge too: messages appear above them */
+.places:has(> .pl-form) {
+  display: flex;
+  flex-direction: column;
 }
 /* To the panel's edges, so what sticks to its top and bottom is at them */
 .panel-body:has(> .places) {
@@ -363,6 +374,7 @@
 
 /* --- Writing one --- */
 .pl-form {
+  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -410,7 +422,7 @@
   bottom: 0;
   display: flex;
   gap: 8px;
-  margin: 4px -10px -20px;
+  margin: auto -10px -20px;
   padding: 9px 10px 11px;
   background: var(--paper);
   border-top: 1px solid var(--line);
@@ -692,7 +704,7 @@ textarea.pl-yaml {
   flex-direction: column;
   align-items: stretch;
   gap: 5px;
-  margin: 4px -10px -20px;
+  margin: auto -10px -20px;
   padding: 9px 10px 11px;
   text-align: center;
   background: var(--paper);
