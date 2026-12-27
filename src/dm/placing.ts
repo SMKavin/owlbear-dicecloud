@@ -16,7 +16,7 @@ import { loadCharacters } from "../storage";
 import type { Made } from "./calls";
 import { type CombatState, type NewEffect, effectFrom } from "./combat";
 import { conditionsByToken, setTokenCondition } from "./conditions";
-import { endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
+import { bringBack, endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 
 export interface Put {
@@ -34,7 +34,8 @@ export interface Put {
 export async function takeBack(made: readonly Made[]): Promise<void> {
   for (const m of made) {
     if (m.on === "fight") await endFor(m.id, m.who);
-    else if (m.on === "focus") await tellCaster(m.source, m.player, { conc: { name: m.name } });
+    else if (m.on === "instead") await bringBack(m.of);
+    else if (m.on === "focus") await tellCaster(m.source, m.player, { conc: { name: m.name, again: true } });
     else if (m.on === "monster") await endMonsterEffects(m.token, [m.id]);
     else if (m.on === "condition") await setTokenCondition(m.token, m.key, false);
     else if (m.token) await tellSheet(m.token, { end: [m.id] });
@@ -143,8 +144,12 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
   }
 }
 
-/** Put an effect on creatures. `joins`: the same casting has it on somebody in the fight already, and these are added there. */
-export async function putEffect(cast: Cast, joins?: string): Promise<Put> {
+/**
+ * Put an effect on creatures. `joins`: the same casting has it on somebody in
+ * the fight already, and these are added there; `apart`: they get one of their
+ * own beside it, as something about theirs is different.
+ */
+export async function putEffect(cast: Cast, { joins, apart }: { joins?: string; apart?: boolean } = {}): Promise<Put> {
   const out: Put = { on: [], got: [], off: [], made: [] };
   if (!inOwlbear) throw new Error("This works in an Owlbear room.");
   await whenReady();
@@ -152,18 +157,21 @@ export async function putEffect(cast: Cast, joins?: string): Promise<Put> {
   const { fighting, alone, source } = inTheFight(state, cast);
   // (Another one that needs concentration would end the first)
   const there = joins ? state?.effects.find((e) => e.id === joins && e.concentration) : undefined;
-  if (fighting.length && there) {
+  if (fighting.length && there && !apart) {
     const more = fighting.filter((t) => !there.targets.includes(t));
     if (more.length) await setEffectTargets(there.id, [...there.targets, ...more]);
     out.made.push({ on: "fight", id: there.id, who: more });
     out.on.push(...state!.combatants.filter((c) => fighting.includes(c.id)).map((c) => c.name));
   } else if (fighting.length) {
-    const r = await startEffects(effectsOf(cast, { targets: fighting, source }), cast.since);
+    // (It's the same casting: unless somebody said so, it lasts as long as that)
+    const lasting = there && cast.rounds === undefined ? { rounds: there.turnsLeft ?? null, when: cast.when ?? there.when } : {};
+    const r = await startEffects(effectsOf({ ...cast, ...lasting }, { targets: fighting, source }), cast.since, !!there);
     const names = new Map(r?.state.combatants.map((c) => [c.id, c.name]));
     for (const e of r?.result ?? []) {
       out.made.push({ on: "fight", id: e.id });
       out.on.push(...e.targets.map((t) => names.get(t) ?? "someone"));
     }
+    if (r?.ended) out.made.push({ on: "instead", of: r.ended });
   }
   if (fighting.length) out.got.push(...cast.targets.filter((t) => !alone.includes(t)));
   if (alone.length) {

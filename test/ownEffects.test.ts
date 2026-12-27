@@ -461,6 +461,11 @@ describe("a player's browser and the turn order", () => {
     give(store, "Haste");
     expect(store.takeNotes([{ id: "n4", t: 4, conc: { name: null, was: "Bless" }, say: "The GM ended it." }])).toEqual([]);
     expect(store.state.concentration?.name).toBe("Haste");
+    // The DM took that back: it goes on with the old one only if there's nothing else by now
+    store.takeNotes([{ id: "n5", t: 5, conc: { name: "Bless", again: true } }]);
+    expect(store.state.concentration?.name).toBe("Haste");
+    store.takeNotes([{ id: "n6", t: 6, conc: { name: null } }, { id: "n7", t: 7, conc: { name: "Bless", again: true } }]);
+    expect(store.state.concentration?.name).toBe("Bless");
   });
 
   it("an effect that outlasts the fight goes on, with the hit points it gave", async () => {

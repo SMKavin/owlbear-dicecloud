@@ -14,9 +14,10 @@ import { hostAsks } from "../src/dm/askHost";
 import { loadCalls, settleAs, settleCall, undoCall } from "../src/dm/callStore";
 import { type Call, plainly, whoOf } from "../src/dm/calls";
 import { conditionsByToken } from "../src/dm/conditions";
-import { addTokens, beginCombat, endEffect, loadCombat, placeInOrder } from "../src/dm/fightStore";
+import { addTokens, advanceTurn, beginCombat, endEffect, loadCombat, placeInOrder, stopConcentrating } from "../src/dm/fightStore";
 import { MONSTER_KEY, readInstance } from "../src/dm/instances";
 import type { Monster } from "../src/dm/monster";
+import { putEffect, takeBack } from "../src/dm/placing";
 import { followRequests, madeInstead, refuse, settleChanged } from "../src/dm/requests";
 import { dmSet } from "../src/dm/store";
 import { type Answer, type AskWhat, type Cast, THE_GM } from "../src/obr/ask";
@@ -167,7 +168,7 @@ describe("in a fight", () => {
     // A slip of the finger: it waits again, and is concentrated on again
     await undoCall(call.id);
     await table.settle();
-    expect([(await asked()).map((c) => c.cast?.since), focus()[1]]).toEqual([[undefined], ["p1", { name: "Haste" }]]);
+    expect([(await asked()).map((c) => c.cast?.since), focus()[1]]).toEqual([[undefined], ["p1", { name: "Haste", again: true }]]);
     await yes(call.id);
     expect(await inFight()).toEqual([["Haste", "ben"]]);
   });
@@ -281,7 +282,77 @@ describe("in a fight", () => {
     expect([await inFight(), told(), focus()]).toEqual([[["Prone", "o1"]], [["p1", "The GM put Prone on o1 instead of Haste."]], [["p1", { name: null, was: "Haste" }]]]);
     await undoCall(call.id);
     await table.settle();
-    expect([await inFight(), (await asked()).map((c) => c.title), focus()[1]]).toEqual([[], ["Haste"], ["p1", { name: "Haste" }]]);
+    expect([await inFight(), (await asked()).map((c) => c.title), focus()[1]]).toEqual([[], ["Haste"], ["p1", { name: "Haste", again: true }]]);
+  });
+
+  it("...and it goes on waiting then, though its caster began to concentrate on it anew", async () => {
+    table.edit("ann", (i) => void (i.metadata = { ...i.metadata, [VITALS_KEY]: { hp: 20, maxHp: 24, conc: "Haste", concAt: 5, updatedAt: 5 } }));
+    await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
+    const [call] = await asked();
+    await settleChanged(call, from("Prone", ["o1"]));
+    await undoCall(call.id);
+    await table.settle();
+    table.edit("ann", (i) => void (i.metadata = { ...i.metadata, [VITALS_KEY]: { hp: 20, maxHp: 24, conc: "Haste", concAt: 200, updatedAt: 200 } }));
+    await followRequests(table.items, await getEveryone());
+    expect((await asked()).map((c) => [c.title, c.cast?.since])).toEqual([["Haste", undefined]]);
+  });
+
+  it("what the DM's yes ended is back with the Undo: the spell its caster held before, without what follows on it", async () => {
+    await asks(ANN, cast("Haste", ["ben"]));
+    await yes((await asked())[0].id);
+    await advanceTurn();
+    const { turnsLeft } = (await loadCombat())!.effects[0];
+    await asks(ANN, cast("Invisibility", ["o1"]));
+    const [call] = await asked();
+    await yes(call.id);
+    expect(await inFight()).toEqual([["Invisibility", "o1"], ["Lethargy", "ben"]]);
+    await undoCall(call.id);
+    expect([await inFight(), (await loadCombat())!.effects[0].turnsLeft]).toEqual([[["Haste", "ben"]], turnsLeft]);
+    // The same for what the DM puts on without being asked
+    const { made } = await putEffect(from("Invisibility", ["o1"]));
+    await takeBack(JSON.parse(JSON.stringify(made)));
+    expect(await inFight()).toEqual([["Haste", "ben"]]);
+  });
+
+  it("the DM changes one that its caster has already: it's another one of the same casting", async () => {
+    await asks(ANN, cast("Bless", ["ann", "ben"], { level: 1 }));
+    await advanceTurn();
+    const [call] = await asked();
+    await settleChanged(call, from("Bless", ["ben"], { level: 1, rounds: 3, note: "Only while it rains", secret: true }));
+    const [hers, his] = (await loadCombat())!.effects;
+    expect([hers, his]).toMatchObject([{ name: "Bless", concentration: true }, { name: "Bless", concentration: true, turnsLeft: 3, note: "Only while it rains", secret: true, source: hers.source }]);
+    expect(await inFight()).toEqual([["Bless", "ann"], ["Bless", "ben"]]);
+    // Only for somebody else: that's the one that's there
+    await undoCall(call.id);
+    await settleChanged((await asked())[0], from("Bless", ["o1"], { level: 1 }));
+    expect(await inFight()).toEqual([["Bless", "ann", "o1"]]);
+    // With a note, for as long as the others have it
+    await undoCall(call.id);
+    await settleChanged((await asked())[0], from("Bless", ["ben"], { level: 1, note: "Glows" }));
+    expect((await loadCombat())!.effects.map((e) => [e.note, e.turnsLeft])).toEqual([[undefined, hers.turnsLeft], ["Glows", hers.turnsLeft]]);
+    // All of it hangs on the one concentration
+    await stopConcentrating({ token: "ann" });
+    expect(await inFight()).toEqual([]);
+  });
+
+  it("the DM's page went away in the middle of it: after a while the card works again", async () => {
+    const stuck = async (ago: number) => dmSet("calls", (await loadCalls()).map((c) => ({ ...c, busy: Date.now() - ago })));
+    await asks(ANN, cast("Prone", ["o1"]));
+    const [call] = await asked();
+    await stuck(1000);
+    await refuse(call.id);
+    await expect(settleChanged(call, from("Prone", ["o2"]))).rejects.toThrow("isn't asked any more");
+    expect([await asks(ANN, { op: "unask", call: call.id }), (await asked()).length]).toMatchObject([{ ok: false }, 1]);
+    await stuck(60_000);
+    await settleChanged(call, from("Prone", ["o2"]));
+    expect(await inFight()).toEqual([["Prone", "o2"]]);
+    await undoCall(call.id);
+    await stuck(60_000);
+    await refuse(call.id);
+    expect(await asked()).toEqual([]);
+    await undoCall(call.id);
+    await stuck(60_000);
+    expect(await asks(ANN, { op: "unask", call: call.id })).toEqual({ ok: true });
   });
 
   it("something with rolls of its own goes its own way, and the player hears that", async () => {

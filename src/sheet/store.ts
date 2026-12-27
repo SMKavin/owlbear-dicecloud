@@ -1146,10 +1146,11 @@ export class CharacterStore {
       }
       let say = n.say;
       if (n.conc) {
-        const { name, was } = n.conc;
+        const { name, was, again } = n.conc;
         const conc = this.state.concentration;
-        if (name) this.concentrateOn(name);
-        else if (conc && (!was || sameEffect(conc.name, was))) this.dropConcentration();
+        const gone = !name && !!conc && (!was || sameEffect(conc.name, was));
+        if (name && (!again || !conc)) this.concentrateOn(name);
+        else if (gone) this.dropConcentration();
         // It had moved on to something else by then
         else say = undefined;
       }

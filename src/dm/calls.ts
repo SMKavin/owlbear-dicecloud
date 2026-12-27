@@ -13,6 +13,7 @@ import type { Cast, Dealt, Harm, Shot, Whose } from "../obr/ask";
 import type { OpenCall } from "../obr/openCalls";
 import { type Ability, type EffectDef, type Hit, type Params, diceAt, findDef, hitOf, isInstant, paramsOf, saveOf, titleOf } from "../rules";
 import type { Advantage } from "../engine/rollCard";
+import type { Ended } from "./fightStore";
 import { reachedBy } from "./reach";
 
 /** What they roll. */
@@ -71,6 +72,8 @@ export interface HpDone {
 export type Made =
   /** `who`: only these joined it, by their ids in the turn order. */
   | { on: "fight"; id: string; who?: string[] }
+  /** Not where it went, but what it took the place of in the turn order: the spell its caster held before. */
+  | { on: "instead"; of: Ended }
   | { on: "monster"; token: string; id: string }
   | { on: "sheet"; token?: string; character: string; player?: string; id: string }
   /** A condition on a token without a sheet or a stat block. */
@@ -146,8 +149,9 @@ export interface Call {
   maybe?: string;
   /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no (requests.ts). `maybe` is what the DM is told. */
   request?: boolean;
-  /** ...and on their own character it is already: that effect of the turn order, which the others join. */
+  /** ...and on their own character it is already: that effect of the turn order, which the others join. `apart`: beside it, as the DM changed something about it. */
   joins?: string;
+  apart?: boolean;
   /** ...and the DM made something else of it: what the player had asked for. */
   wanted?: Wanted;
   /** Not a roll: whose a character's tokens are. */
@@ -168,7 +172,7 @@ export interface Call {
 }
 
 /** What a request is about: the DM may change all of it. */
-export type Wanted = Pick<Call, "title" | "source" | "dc" | "who" | "cast" | "harm" | "secret" | "joins">;
+export type Wanted = Pick<Call, "title" | "source" | "dc" | "who" | "cast" | "harm" | "secret" | "joins" | "apart">;
 
 /** What has to be known before something is on somebody, or hurts them. */
 export interface Parts {

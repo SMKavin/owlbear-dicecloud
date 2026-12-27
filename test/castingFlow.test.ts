@@ -500,6 +500,30 @@ describe("an effect somebody has, changed from a page", () => {
     expect((await names()).sort()).toEqual(["Haste", "Hold Person"]);
   });
 
+  it("...also one that's taken off several one after the other, by the DM or by whoever it's from", async () => {
+    await fight(hero("ann", "p1"), ogre("o1"), ogre("o2"), ogre("o3"));
+    await putEffect({ name: "Bane", dc: 13, source: whose("ann"), targets: [whose("o1"), whose("o2"), whose("o3")] });
+    const { turnsLeft } = (await loadCombat())!.effects[0];
+    const all = [await idOf("o1"), await idOf("o2"), await idOf("o3")];
+    const back = async (who: (typeof gm | { role: "PLAYER" }), ...tokens: string[]) => {
+      const undo = [];
+      for (const t of tokens) undo.push(await endShown((await chip(t))[0], { combatant: await idOf(t), token: t, name: t, monster: true }, who, false));
+      const left = (await loadCombat())!.effects.flatMap((e) => e.targets).length;
+      for (const u of undo) await u!();
+      expect((await loadCombat())!.effects).toMatchObject([{ name: "Bane", turnsLeft, concentration: true, source: await idOf("ann") }]);
+      return [left, (await loadCombat())!.effects[0].targets.sort()];
+    };
+    expect(await back(gm, "o1", "o2", "o3")).toEqual([0, all.sort()]);
+    expect(await back(gm, "o3", "o1")).toEqual([1, all]);
+    stop = hostAsks();
+    const [{ id }] = (await loadCombat())!.effects;
+    for (const t of ["o1", "o2"]) await asks(ANN, { op: "end", effect: id, who: whose(t), all: false });
+    expect((await loadCombat())!.effects[0].targets).toEqual([await idOf("o3")]);
+    for (let i = 0; i < 2; i++) expect(await asks(ANN, { op: "back", effect: id })).toEqual({ ok: true });
+    expect((await loadCombat())!.effects[0].targets.sort()).toEqual(all);
+    expect(await asks(ANN, { op: "back", effect: id })).toMatchObject({ ok: false });
+  });
+
   it("...on a monster itself, and on a character's sheet", async () => {
     table.setItems([hero("ann", "p1", { fx: [{ id: "x1", name: "Bless", at: 1, left: 9 }] }), ogre("o1")]);
     await putEffect({ name: "Stoneskin", source: whose("ann"), targets: [whose("o1")] });

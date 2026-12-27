@@ -16,7 +16,7 @@ import { readLink, readVitals } from "../obr/ids";
 import { type PartyMember, hasCharacter } from "../obr/party";
 import { findDef, heldBy, parentOf, sameEffect } from "../rules";
 import { type Call, type CallDone, type Made, type Parts, avoided, callTitle, plainly, whoOf } from "./calls";
-import { alsoMade, changeCall, dropCall, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
+import { alsoMade, changeCall, dropCall, isBusy, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
 import { loadCombat, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 import { needsConcentration, tellCaster } from "./placing";
@@ -80,7 +80,7 @@ export async function askTheDm(cast: Cast, parts: Parts, player: { id: string; n
  */
 export async function withItsAttack(cast: Cast, player: string): Promise<{ on: Whose[] } | Answer | undefined> {
   const strike = cast.follows && parentOf(findDef(cast.name)?.def) ? (await loadCalls()).find((c) => c.id === cast.follows && c.player?.id === player && !!c.attack) : undefined;
-  if (!strike || strike.busy) return undefined;
+  if (!strike || isBusy(strike)) return undefined;
   const found = cast.targets.map((t) => strike.who.find((w) => keyOf(w.whose) === keyOf(t)));
   if (found.some((w) => !w)) return undefined;
   const title = callTitle(cast);
@@ -96,13 +96,16 @@ export async function withItsAttack(cast: Cast, player: string): Promise<{ on: W
 /** The player doesn't want it any more. */
 export async function takeBackRequest(id: string, by: string): Promise<boolean> {
   const call = (await loadCalls()).find((c) => c.id === id);
-  if (!call?.request || call.done || call.busy || call.player?.id !== by) return false;
+  if (!call?.request || call.done || isBusy(call) || call.player?.id !== by) return false;
   await dropCall(id);
   return true;
 }
 
 /** The DM says no. Whoever cast it has nothing to concentrate on then. */
 export const refuse = (id: string): Promise<void> => refuseCall(id, letConcentrationGo);
+
+/** Everything about it but whom it's on and from. */
+const settingsOf = (c: Omit<Cast, "targets">) => JSON.stringify(plainly([c.pick, c.level, c.num, c.dc, c.own, c.again, c.conds, c.note, c.rounds, c.conc, c.secret, c.remind, c.countOn, c.when]));
 
 /**
  * The DM changed it first: that's what goes on them now. Undone, it waits
@@ -119,6 +122,7 @@ export async function settleChanged(call: Call, cast: Cast): Promise<CallDone> {
     harm: same ? call.harm : undefined,
     secret: cast.secret,
     joins: same ? call.joins : undefined,
+    apart: (same && !!call.joins && settingsOf(call.cast!) !== settingsOf(cast)) || undefined,
   });
   if (!done) throw new Error("That isn't asked any more.");
   if (!same) await alsoMade(call.id, await letConcentrationGo(call));
@@ -170,7 +174,7 @@ async function sceneItems(): Promise<readonly Item[]> {
  */
 export async function followRequests(items: readonly Item[], everyone: readonly PartyMember[]): Promise<{ watched: boolean; again: boolean }> {
   // (Only those whose sheet said that it concentrates on it when it was cast)
-  const open = (await loadCalls()).filter((c) => c.request && !c.done && !c.busy && c.cast?.since !== undefined && !!c.source?.character && needsConcentration(c.cast));
+  const open = (await loadCalls()).filter((c) => c.request && !c.done && !isBusy(c) && c.cast?.since !== undefined && !!c.source?.character && needsConcentration(c.cast));
   const { over, again } = letGo(
     open.map((c) => ({ id: c.id, name: c.cast!.name, at: c.at, since: c.cast!.since, conc: true, by: { id: c.source!.character, name: "" } })),
     items,

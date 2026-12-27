@@ -34,6 +34,8 @@ const DONE_MS = 5 * 60_000;
 const MOST = 30;
 /** Something went wrong in the middle of it (the browser was closed): it can be done again. */
 const BUSY_MS = 20_000;
+/** It's being settled right now. */
+export const isBusy = (c: Pick<Call, "busy">): boolean => !!c.busy && Date.now() - c.busy < BUSY_MS;
 
 let chain: Promise<unknown> = Promise.resolve();
 function alone<T>(fn: () => Promise<T>): Promise<T> {
@@ -356,7 +358,7 @@ const each = (list: readonly string[]) => [...new Set(list)];
 export async function settleCall(id: string): Promise<CallDone | undefined> {
   const call = await change((list) => {
     const c = list.find((x) => x.id === id);
-    if (!c || c.done || (c.busy && Date.now() - c.busy < BUSY_MS)) return undefined;
+    if (!c || c.done || isBusy(c)) return undefined;
     c.busy = Date.now();
     return structuredClone(c);
   });
@@ -476,7 +478,7 @@ async function carryOut(call: Call, settings: DmSettings): Promise<CallDone> {
   if (call.cast) {
     const got = gotBy(call);
     if (got.length) {
-      const put = await putEffect({ ...call.cast, ...(call.numFromHarm && total ? { num: total } : {}), targets: got }, call.joins);
+      const put = await putEffect({ ...call.cast, ...(call.numFromHarm && total ? { num: total } : {}), targets: got }, call);
       // (It goes on waiting, and the DM is told why)
       if (call.request && !put.on.length && !harm) throw new Error(put.off.map((w) => `${w}.`).join(" "));
       if (put.on.length) done.lines.push(`${call.cast.title ?? call.title} on ${names(put.on)}.`);
@@ -546,7 +548,7 @@ async function tellPlayer(call: Call) {
 export async function refuseCall(id: string, ends: (call: Call) => Promise<Made[]>): Promise<void> {
   const call = await change((list) => {
     const c = list.find((x) => x.id === id);
-    if (!c?.request || c.done || c.busy) return undefined;
+    if (!c?.request || c.done || isBusy(c)) return undefined;
     c.done = { at: Date.now(), lines: [`You said no to ${c.title} on ${names(each(c.who.map(nameOf)))}.`], refused: true };
     return structuredClone(c);
   });
@@ -568,7 +570,7 @@ export async function alsoMade(id: string, made: readonly Made[]): Promise<void>
 export async function settleAs(id: string, as: Wanted): Promise<CallDone | undefined> {
   const found = await change((list) => {
     const c = list.find((x) => x.id === id);
-    if (!c?.request || c.done || c.busy) return false;
+    if (!c?.request || c.done || isBusy(c)) return false;
     c.wanted ??= wantedOf(c);
     Object.assign(c, wantedOf(as));
     return true;
@@ -583,7 +585,7 @@ export async function settleAs(id: string, as: Wanted): Promise<CallDone | undef
   }
 }
 
-const wantedOf = ({ title, source, dc, who, cast, harm, secret, joins }: Wanted): Wanted => structuredClone({ title, source, dc, who, cast, harm, secret, joins });
+const wantedOf = ({ title, source, dc, who, cast, harm, secret, joins, apart }: Wanted): Wanted => structuredClone({ title, source, dc, who, cast, harm, secret, joins, apart });
 function asAsked(c: Call | undefined) {
   if (!c?.wanted) return;
   Object.assign(c, c.wanted);
@@ -638,11 +640,12 @@ export async function undoCall(id: string): Promise<void> {
     // Something that only told what happened by itself is over with
     if (!c.who.length || c.then === "fortitude") list.splice(list.indexOf(c), 1);
     else {
-      // (Whoever cast it concentrates on it from now on again)
-      if (c.done?.refused && c.cast) delete c.cast.since;
+      const again = c.done?.made?.some((m) => m.on === "focus");
       delete c.done;
       c.held = true;
       asAsked(c);
+      // (Whoever cast it concentrates on it from now on again)
+      if (again && c.cast) delete c.cast.since;
     }
   });
 }

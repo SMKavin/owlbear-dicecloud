@@ -138,8 +138,8 @@ function waitingText(call: Call, who: string): string {
   return `${who}: ${call.title} on ${names}. ${what} on the turn order page.`;
 }
 
-/** Who ended which effect, so they can put it back. */
-const endedBy = new Map<string, string>();
+/** Who ended which effect (or took somebody off it), the last at the end, so they can put it back. */
+const endedBy = new Map<string, string[]>();
 
 async function handle(what: AskWhat, asker: Asker): Promise<Answer | undefined> {
   switch (what.op) {
@@ -156,14 +156,14 @@ async function handle(what: AskWhat, asker: Asker): Promise<Answer | undefined> 
       // Somebody else's spell on several: only the asker's own character is let off
       if (on && e.targets.length > 1 && !(cast && what.all !== false)) await freeFrom(e.id, c.id, "removed");
       else await endEffect(e.id, what.undone);
-      endedBy.set(e.id, asker.id);
+      endedBy.set(e.id, [...(endedBy.get(e.id) ?? []), asker.id].slice(-20));
       return { ok: true };
     }
     case "unask":
       return (await takeBackRequest(what.call, asker.id)) ? { ok: true } : { ok: false, text: "The GM has decided already." };
     case "back": {
-      if (endedBy.get(what.effect) !== asker.id) return { ok: false, text: "That's too long ago to put back." };
-      endedBy.delete(what.effect);
+      if (endedBy.get(what.effect)?.slice(-1)[0] !== asker.id) return { ok: false, text: "That's too long ago to put back." };
+      endedBy.get(what.effect)!.pop();
       await putBack(what.effect);
       return { ok: true };
     }

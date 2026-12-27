@@ -658,11 +658,14 @@ function takeOff(state: CombatState, e: Effect, target: string): ConditionChange
  * whether a combatant already has a condition, so the effect only takes away
  * what it gave. Whoever isn't in the fight (any more) is left out; an effect
  * that would be on nobody isn't started, and there's no `effect` in the answer.
+ * `beside`: it belongs to the casting that's there, for somebody the DM gave
+ * it another length or a note for.
  */
 export function addEffect(
   state: CombatState,
   effect: Effect,
   has: (combatantId: string, condition: string) => boolean = () => false,
+  beside = false,
 ): { effect?: Effect; ended: Effect[]; conditions: ConditionChange[] } {
   let ended: Effect[] = [];
   let conditions: ConditionChange[] = [];
@@ -681,7 +684,7 @@ export function addEffect(
     const same = (e: Effect) => sameEffect(heldBy(e.name), held);
     const now = concentrationEffects(state, source.id);
     // Caught in the web that's there already, or what follows from the same spell
-    const joins = !sameEffect(held, effect.name) || (!effect.place && now.some((e) => e.place && same(e)));
+    const joins = beside || !sameEffect(held, effect.name) || (!effect.place && now.some((e) => e.place && same(e)));
     ended = now.filter((e) => !joins || !same(e));
     conditions = endEffects(state, ended);
   }
