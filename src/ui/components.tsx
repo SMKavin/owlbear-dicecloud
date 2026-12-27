@@ -1,4 +1,4 @@
-import { Children, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Children, ReactNode, RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { signed } from "../engine/format";
@@ -270,15 +270,13 @@ export function Spinner() {
 }
 
 /**
- * The last roll, docked at the bottom of the sheet. Its height is kept in
- * --card-space so that messages (Added Rope., Undo...) show above it rather
- * than over what was rolled.
+ * For what stays at the bottom of a page. Its height is kept in --card-space
+ * so that messages (Added Rope., Undo...) show above it rather than over it.
  */
-export function DockedCard({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
+export function useCardSpace(ref: RefObject<HTMLElement>, on = true) {
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !on) return;
     const root = document.documentElement;
     const set = () => root.style.setProperty("--card-space", `${el.offsetHeight + 8}px`);
     set();
@@ -288,7 +286,13 @@ export function DockedCard({ children }: { children: ReactNode }) {
       observer?.disconnect();
       root.style.removeProperty("--card-space");
     };
-  }, []);
+  }, [ref, on]);
+}
+
+/** The last roll, docked at the bottom of the sheet. */
+export function DockedCard({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useCardSpace(ref);
   return (
     <div className="toast-card" ref={ref}>
       {children}

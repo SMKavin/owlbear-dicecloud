@@ -59,7 +59,7 @@ function CreatureRow({ c, there, of, onPut, busy }: { c: Creature; there: number
           {entry ? (
             <span className="muted small pl-crea-facts">
               {name !== entry.name ? `${entry.name} · ` : ""}CR {crLabel(entry.cr)} · {entry.hp} HP · AC {entry.ac} ·{" "}
-              <Menu label={<>{of.bookOf(entry)} ▾</>} title={c.found.length > 1 ? `${c.found.length} books have a ${c.name}: pick another one` : "Use another monster"}>
+              <Menu label={<>{of.bookOf(entry).replace(" (2014)", "")} ▾</>} title={c.found.length > 1 ? `${c.found.length} books have a ${c.name}: pick another one` : `From ${of.bookOf(entry)}. Use another monster`}>
                 {c.found.map((e) => (
                   <button type="button" key={e.id} onClick={() => pick(e.id)} aria-pressed={e.id === entry.id}>
                     {e.id === entry.id ? <Icon name="check" size={13} /> : <span className="pl-gap" />} {e.name === c.name ? "" : `${e.name}, `}

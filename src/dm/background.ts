@@ -35,6 +35,7 @@ import { publishCalls } from "./callStore";
 import { publishRules } from "./tableRules";
 import { followTurns, monstersHealed, monstersHurt, stealthRolled } from "./automation";
 import { loadLog, onLogChange } from "../obr/rollLog";
+import { askForPlace } from "./placesKept";
 import { onDm } from "./store";
 import { readHpNote } from "../obr/bubbles";
 import { getEveryone, onPartyChange } from "../obr/party";
@@ -127,7 +128,7 @@ export async function setupPlaceMenu() {
     async onClick(context) {
       const item = context.items[0];
       if (!item) return;
-      writeJSON("places.show", { id: item.id, at: Date.now() });
+      askForPlace(item.id);
       await showPage("places");
     },
   });

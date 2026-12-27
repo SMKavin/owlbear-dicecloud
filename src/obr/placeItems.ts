@@ -27,19 +27,19 @@ export function keyStyle(items: readonly Item[]): Partial<TextStyle> {
   return other?.text?.style ? { ...other.text.style } : STYLE;
 }
 
-/** About how much room a number takes: its place is the top left corner of its letters. */
-export function keySize(name: string, style: Partial<TextStyle>): { width: number; height: number } {
+/** Where a number has to stand for its middle to be at `at`: an item's place is the top left corner of its letters. */
+export function middleAt(name: string, at: Vector2, style: Partial<TextStyle>): Vector2 {
   const size = style.fontSize ?? 120;
-  return { width: Math.max(1, name.length) * size * 0.56 + (style.padding ?? 0) * 2, height: size * (style.lineHeight ?? 1.5) + (style.padding ?? 0) * 2 };
+  const padding = style.padding ?? 0;
+  return { x: at.x - (Math.max(1, name.length) * size * 0.56) / 2 - padding, y: at.y - (size * (style.lineHeight ?? 1.5)) / 2 - padding };
 }
 
-/** A key with its middle at `at`. Players don't see the number on the map while it's `hidden`. */
-export function buildKey(key: KeyContent, at: Vector2, opts: { hidden: boolean; style?: Partial<TextStyle>; id?: string }): Text {
+/** Players don't see the number on the map while it's `hidden`. */
+export function buildKey(key: KeyContent, position: Vector2, opts: { hidden: boolean; style?: Partial<TextStyle>; id?: string }): Text {
   const style = opts.style ?? STYLE;
-  const { width, height } = keySize(key.name, style);
   const b = buildText()
     .richText([{ type: "paragraph", children: [{ text: key.name }] }])
-    .position({ x: at.x - width / 2, y: at.y - height / 2 })
+    .position(position)
     .visible(!opts.hidden);
   if (opts.id) b.id(opts.id);
   const item = b.build();
@@ -53,6 +53,13 @@ function setNumber(item: Item, name: string) {
   if (!text) item.name = name;
   else if (text.type === "PLAIN") text.plainText = name;
   else text.richText = [{ type: "paragraph", children: [{ text: name }] }];
+}
+
+/** Put keys on the map whose place is known. Owlbear refuses very large changes, so ten at a time. */
+export async function addKeys(list: readonly { key: KeyContent; position: Vector2; hidden: boolean }[]): Promise<void> {
+  const style = keyStyle(await OBR.scene.items.getItems((i) => i.type === "TEXT"));
+  const items = list.map((k) => buildKey(k.key, k.position, { hidden: k.hidden, style }));
+  for (let i = 0; i < items.length; i += 10) await OBR.scene.items.addItems(items.slice(i, i + 10));
 }
 
 /** Write new texts into keys that are on the map. Where they are and how they look stays as it is. */

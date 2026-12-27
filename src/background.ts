@@ -46,6 +46,7 @@ import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
 import { startTargetMenu } from "./obr/targetMenu";
+import { forgetPlacing, placingStep, startPlacingKeys } from "./obr/placeKeys";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
 
@@ -409,6 +410,11 @@ function onMessage(message: FrameMessage) {
     const { link, image, cells } = message;
     void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
   }
+  if (message.type === "place-keys") {
+    const { keys, hidden, written } = message;
+    void startPlacingKeys({ keys, hidden, written }).catch((err) => void notify(`Couldn't start placing the keys: ${(err as Error)?.message || err}`, "ERROR"));
+  }
+  if (message.type === "placing") placingStep(message.step);
 }
 
 async function main() {
@@ -458,6 +464,7 @@ async function main() {
   await setupMonsterMenus();
   await setupCombatMenu();
   await setupPlaceMenu();
+  forgetPlacing();
   watchTurns();
   startTurnMarks(() => player?.role === "GM");
   startAnswering();

@@ -206,6 +206,12 @@ class Table {
           this.items = freeze(this.items.map((i) => changed.get(i.id) ?? i));
           this.tellItems();
         },
+        addItems: async (items: Item[]) => {
+          if (!this.sceneReady) throw new Error("No scene");
+          this.writes += 1;
+          this.items = freeze([...this.items, ...copy(items)]);
+          this.tellItems();
+        },
         deleteItems: async (ids: string[]) => {
           this.items = freeze(this.items.filter((i) => !ids.includes(i.id)));
           this.tellItems();

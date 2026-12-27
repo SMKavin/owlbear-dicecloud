@@ -7,6 +7,7 @@
  */
 import { FRAME_CHANNEL } from "./ids";
 import type { Vitals } from "../sheet/store";
+import type { PlacingRequest, PlacingStep } from "./placeKeys";
 import type { PlaceRequest } from "./placeToken";
 import { background } from "./tab";
 
@@ -15,6 +16,9 @@ export type FrameMessage =
   | { type: "initiative"; characterId: string; total: number }
   | { type: "linked"; itemId: string; characterId: string }
   | ({ type: "place-token" } & PlaceRequest)
+  /** Location keys to put on the map with a click each, and what's pressed on the bar meanwhile. */
+  | ({ type: "place-keys" } & PlacingRequest)
+  | { type: "placing"; step: PlacingStep }
   /** Show this page, in the tab of this room that's in sight. */
   | { type: "show-page"; page: string; room: string }
   /** The version a tab runs (see version.ts). */

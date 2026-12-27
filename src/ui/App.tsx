@@ -22,6 +22,7 @@ import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
 import { Places } from "./places/Places";
+import { PlacingBar } from "./places/PlacingBar";
 import { PanelFrame } from "./Panel";
 import { OutdatedNote } from "./OutdatedNote";
 import { Safe } from "./Safe";
@@ -65,6 +66,8 @@ function Shell() {
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
       ) : VIEW === "ask" ? (
         <AskView />
+      ) : VIEW === "placing" ? (
+        <PlacingBar />
       ) : (
         <PopoverApp />
       )}

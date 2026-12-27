@@ -9,7 +9,7 @@
 
 .app-page > .places,
 .panel-body > .places {
-  padding: 8px 10px calc(20px + var(--card-space, 0px));
+  padding: 8px 10px 20px;
 }
 .places h2 {
   font-size: 18px;
@@ -42,7 +42,7 @@
   color: var(--text-3);
   pointer-events: none;
 }
-.pl-search input {
+.pl-search input[type="search"] {
   padding-left: 31px;
 }
 .pl-rows,
@@ -369,7 +369,14 @@
   gap: 8px;
 }
 .pl-form-top > label:first-child {
-  width: 76px;
+  flex: none;
+  width: 80px;
+}
+.pl-form-top > label {
+  min-width: 0;
+}
+.pl-form-top input {
+  width: 100%;
 }
 .pl-form-label {
   display: block;
@@ -396,6 +403,182 @@
   bottom: 0;
   display: flex;
   gap: 8px;
-  padding: 8px 0;
+  margin: 4px -10px -20px;
+  padding: 9px 10px 11px;
   background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+.pl-warn {
+  color: #f6b26b;
+}
+:root[data-mode="light"] .pl-warn {
+  color: #a85f0f;
+}
+
+/* --- An empty map --- */
+.pl-none {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  padding: 14px 6px;
+}
+.places .pl-none p {
+  margin-bottom: 6px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.pl-none button {
+  justify-content: center;
+  padding: 10px;
+}
+
+/* --- Pasting a scene's keys --- */
+.pl-paste {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.pl-paste > .link-btn {
+  align-self: flex-start;
+}
+.places .link-btn.small {
+  padding: 0;
+}
+.pl-file {
+  position: relative;
+  cursor: pointer;
+}
+.pl-file input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.pl-help {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+}
+.pl-help pre {
+  margin: 0 0 6px;
+  overflow-x: auto;
+}
+.pl-help pre,
+textarea.pl-yaml {
+  font: 12px/1.45 ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+}
+.pl-problems {
+  margin: 2px 0;
+  padding: 7px 10px 7px 10px;
+  list-style: none;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+.pl-problems.bad {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+.pl-problems li + li {
+  margin-top: 5px;
+}
+.pl-problems code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--chip);
+  overflow-wrap: anywhere;
+}
+.pl-coming {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.pl-coming li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.pl-n.s {
+  min-width: 28px;
+  height: 24px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.pl-ct {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pl-is-new {
+  color: var(--good);
+}
+.pl-is-changed {
+  color: #f6b26b;
+}
+:root[data-mode="light"] .pl-is-changed {
+  color: #a85f0f;
+}
+.pl-is-same {
+  color: var(--text-3);
+}
+.pl-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  margin: 4px -10px -20px;
+  padding: 9px 10px 11px;
+  text-align: center;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+.pl-foot button {
+  justify-content: center;
+  padding: 9px;
+}
+
+/* --- The bar over the map while keys are placed --- */
+.pl-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 58px;
+  padding: 8px 8px 8px 10px;
+  color-scheme: dark;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  border-radius: 12px;
+}
+:root[data-mode="light"] .pl-bar {
+  color-scheme: light;
+}
+.pl-bar .pl-big {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-bar-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.pl-bar-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-bar button {
+  flex: none;
+  white-space: nowrap;
 }

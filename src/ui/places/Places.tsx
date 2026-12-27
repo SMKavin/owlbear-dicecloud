@@ -4,10 +4,12 @@
  * the top, so the next room is one click away. The keys themselves are Map
  * Location Keys' (see obr/locationKeys.ts), on the map and nowhere else.
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { inOwlbear } from "../../obr/env";
+import { tellBackground } from "../../obr/frames";
 import { changeKeys } from "../../obr/placeItems";
-import { placeName } from "../../dm/keyText";
+import { nextNumber, placeName } from "../../dm/keyText";
+import { PLACES_SHOW, PLACES_VIEW } from "../../dm/placesKept";
 import { plural } from "../../engine/format";
 import { onStorageKey, readJSON, writeJSON } from "../../storage";
 import { Empty } from "../components";
@@ -15,19 +17,17 @@ import { useApp } from "../context";
 import { useScene } from "../dm/hooks";
 import { Icon } from "../Icon";
 import { KeyForm, forgetDraft } from "./KeyForm";
+import { PasteKeys } from "./PasteKeys";
 import { PlaceCard } from "./PlaceCard";
+import { usePlacing } from "./PlacingBar";
 import { type Place, type Places as PlacesOf, matchPlace, usePlaces } from "./usePlaces";
 import "./places.css";
 
 /** Where the page is: it's there again when the window was closed in between. */
-type View = { at: "list" } | { at: "key"; id: string } | { at: "edit"; id: string; what?: "players" };
-
-const VIEW = "places.view";
-/** What a key's own menu on the map asks for: { id, at }. */
-export const SHOW_PLACE = "places.show";
+type View = { at: "list" | "paste" | "new" } | { at: "key"; id: string } | { at: "edit"; id: string; what?: "players" };
 
 function asked(): string | undefined {
-  const show = readJSON<{ id: string; at: number } | null>(SHOW_PLACE, null);
+  const show = readJSON<{ id: string; at: number } | null>(PLACES_SHOW, null);
   return show && Date.now() - show.at < 10_000 ? show.id : undefined;
 }
 
@@ -103,12 +103,19 @@ function Strip({ places, on, onOpen, onList }: { places: Place[]; on: string; on
   );
 }
 
-function NoPlaces() {
+/** A map without any: what the page is for, and the two ways to begin. */
+function NoPlaces({ onPaste, onNew }: { onPaste: () => void; onNew: () => void }) {
   return (
     <div className="pl-none">
       <p>
-        <b>Places</b> are the numbers on your map, with what you need when the players get there: what to read aloud, who's there, what can be found. Its creatures are one click away from the map and the fight.
+        Put numbers on your map, and have at hand what you need when the players get there: what to read aloud, who waits there, what they can find. The creatures of a place are one click away from the map, and from the fight.
       </p>
+      <button type="button" className="primary" onClick={onNew}>
+        <Icon name="plus" size={15} /> Write the first place
+      </button>
+      <button type="button" onClick={onPaste}>
+        <Icon name="copy" size={15} /> Paste all places of a scene
+      </button>
     </div>
   );
 }
@@ -120,24 +127,26 @@ export function Places() {
   const { places } = of;
   const [view, setView] = useState<View>(() => {
     const id = asked();
-    return id ? { at: "key", id } : readJSON<View>(VIEW, { at: "list" });
+    return id ? { at: "key", id } : readJSON<View>(PLACES_VIEW, { at: "list" });
   });
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const go = (next: View) => {
+  const go = useCallback((next: View) => {
     setView(next);
-    writeJSON(VIEW, next);
-  };
+    writeJSON(PLACES_VIEW, next);
+  }, []);
+  const toList = useCallback(() => go({ at: "list" }), [go]);
   useEffect(
     () =>
-      onStorageKey(SHOW_PLACE, () => {
+      onStorageKey(PLACES_SHOW, () => {
         const id = asked();
-        if (id) setView({ at: "key", id });
+        if (id) go({ at: "key", id });
       }),
-    [],
+    [go],
   );
+  const placing = usePlacing();
 
-  const open = view.at === "list" ? undefined : places.find((p) => p.key.id === view.id);
+  const open = "id" in view ? places.find((p) => p.key.id === view.id) : undefined;
   // A new place starts at its top
   const openId = open?.key.id;
   useEffect(() => {
@@ -147,6 +156,26 @@ export function Places() {
   if (!inOwlbear) return <Empty>Open this in Owlbear Rodeo to see the places of a map.</Empty>;
   if (!scene.loaded) return null;
   if (!of.ready) return <Empty>Open a scene to see its places.</Empty>;
+
+  if (view.at === "paste") return <PasteKeys of={of} onBack={toList} onDone={toList} />;
+
+  if (view.at === "new") {
+    return (
+      <div className="places">
+        <KeyForm
+          id="new"
+          start={{ name: nextNumber(places.map((p) => p.key.name)), description: "", playerInfo: "", shared: false }}
+          title="A new place"
+          save={placing ? "Click on the map where it goes" : "Click its place on the map"}
+          busy={!!placing}
+          hide
+          taken={places.map((p) => p.key.name)}
+          onBack={toList}
+          onSave={(key, hidden) => tellBackground({ type: "place-keys", keys: [key], hidden, written: true })}
+        />
+      </div>
+    );
+  }
 
   if (open && view.at === "edit") {
     const { key } = open;
@@ -160,6 +189,7 @@ export function Places() {
           save="Save"
           busy={busy}
           focus={view.what}
+          taken={places.filter((p) => p.key.id !== key.id).map((p) => p.key.name)}
           onBack={() => go({ at: "key", id: key.id })}
           onSave={(content) => {
             setBusy(true);
@@ -205,9 +235,15 @@ export function Places() {
               }}
             />
           </span>
+          <button type="button" title="All the keys of a scene as one text" onClick={() => go({ at: "paste" })}>
+            <Icon name="copy" size={14} /> Paste keys
+          </button>
+          <button type="button" title="Write one, then click where it goes" onClick={() => go({ at: "new" })}>
+            <Icon name="plus" size={14} /> New
+          </button>
         </div>
       ) : (
-        <NoPlaces />
+        <NoPlaces onPaste={() => go({ at: "paste" })} onNew={() => go({ at: "new" })} />
       )}
       {found.length ? (
         <ul className="pl-rows">
