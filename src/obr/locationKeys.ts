@@ -1,9 +1,9 @@
 /**
  * Map Location Keys (Alvaro Cavalcanti): the GM attaches a description to a
  * text item on the map ("1. Guard room") and can share a players' version.
- * Encounters can point at one, so its notes show next to the monsters.
- * This extension only reads them, except to share one with players when
- * the GM asks (the same switch Map Location Keys' own menu flips).
+ * The Places page shows them, and encounters can point at one. Here they're
+ * read; what the GM changes or adds on that page is written in
+ * placeItems.ts, the way Map Location Keys itself would.
  */
 import type { Item, Vector2 } from "@owlbear-rodeo/sdk";
 
@@ -18,6 +18,8 @@ export interface LocationKey {
   /** What players may read. */
   playerInfo: string;
   playerVisible: boolean;
+  /** Players don't see the number on the map. */
+  hidden: boolean;
   position: Vector2;
 }
 
@@ -46,8 +48,14 @@ export function readLocationKey(item: Item): LocationKey | undefined {
     description: typeof d.locationKey === "string" ? d.locationKey : "",
     playerInfo: typeof d.playerInfo === "string" ? d.playerInfo : "",
     playerVisible: d.isPlayerVisible === true,
+    hidden: item.visible === false,
     position: item.position,
   };
+}
+
+/** 2 before 7, 7 before 7b, 7b before 10. */
+export function byNumber(a: { name: string }, b: { name: string }): number {
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
 }
 
 /** Every location key on the scene, in the order Map Location Keys lists them. */
@@ -55,7 +63,7 @@ export function locationKeys(items: readonly Item[]): LocationKey[] {
   return items
     .map((i) => readLocationKey(i))
     .filter((k): k is LocationKey => !!k)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    .sort(byNumber);
 }
 
 /** The location key nearest to a group of tokens, within `maxDistance`. */

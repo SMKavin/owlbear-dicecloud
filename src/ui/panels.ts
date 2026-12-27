@@ -13,7 +13,7 @@ import { EDGE, ensureLayer } from "./dragLayer";
 
 export { EDGE };
 
-/** "fight", "log", "encounters", "monsters", "party", "sheet" (the open character), "monster:<token id>", or a character's sheet (see sheetPanel). */
+/** "fight", "log", "encounters", "places", "monsters", "party", "sheet" (the open character), "monster:<token id>", or a character's sheet (see sheetPanel). */
 export type PanelKey = string;
 
 /** A character's sheet: whose it is and from which token it was opened, if known. */
@@ -44,6 +44,7 @@ const SIZES: Record<string, { width: number; height: number }> = {
   fight: { width: 380, height: 560 },
   log: { width: 360, height: 520 },
   encounters: { width: 400, height: 600 },
+  places: { width: 440, height: 680 },
   monsters: { width: 420, height: 640 },
   party: { width: 380, height: 520 },
   sheet: { width: 440, height: 720 },
@@ -54,6 +55,7 @@ export const PANEL_TITLES: Record<string, string> = {
   fight: "Turn order",
   log: "Log",
   encounters: "Encounters",
+  places: "Places",
   monsters: "Monsters",
   party: "Party",
   sheet: "Sheet",

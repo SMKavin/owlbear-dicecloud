@@ -27,7 +27,7 @@ import { startSheetSharing, startStateSharing } from "./obr/sheetShare";
 import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
-import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
+import { runWhileGm, setupCombatMenu, setupMonsterMenus, setupPlaceMenu } from "./dm/background";
 import { MONSTER_KEY } from "./dm/instances";
 import { type CombatState, fightView } from "./dm/combat";
 import { answerAsks } from "./obr/ask";
@@ -457,6 +457,7 @@ async function main() {
   await setupContextMenu(player);
   await setupMonsterMenus();
   await setupCombatMenu();
+  await setupPlaceMenu();
   watchTurns();
   startTurnMarks(() => player?.role === "GM");
   startAnswering();

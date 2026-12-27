@@ -32,12 +32,15 @@ function cap(s: string) {
 export function MonsterSearch({
   onOpen,
   autoFocus,
+  initial,
 }: {
   onOpen: (id: string) => void;
   autoFocus?: boolean;
+  /** What's searched for to begin with. */
+  initial?: string;
 }) {
   const { index, entries, error, loading, custom } = useLibrary();
-  const [query, setQuery] = useState<MonsterQuery>({ sort: "name" });
+  const [query, setQuery] = useState<MonsterQuery>({ sort: "name", text: initial });
   const [showFilters, setShowFilters] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const results = useMemo(() => searchMonsters(entries, query), [entries, query]);

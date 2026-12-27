@@ -7,6 +7,7 @@ import OBR, { Item } from "@owlbear-rodeo/sdk";
 import { inOwlbear, whenReady } from "../obr/env";
 import { ENCOUNTERS_KEY, ENCOUNTER_KEY } from "../obr/ids";
 import { locationKeys, nearestLocation, setLocationShared } from "../obr/locationKeys";
+import { placeName } from "./keyText";
 import { newId, notifyDm } from "./store";
 import { Encounter, encounterOf, encountersRecord, nextEncounterName, readEncounters } from "./encounterModel";
 import { addTokens } from "./fightStore";
@@ -72,7 +73,7 @@ export async function createEncounter(tokenIds: string[], name?: string): Promis
   const enc = await changeList((list) => {
     const e: Encounter = {
       id: newId("enc"),
-      name: name?.trim() || loc?.name || nextEncounterName(list),
+      name: name?.trim() || (loc && placeName(loc)) || nextEncounterName(list),
       at: Date.now(),
     };
     if (loc) e.loc = loc.id;
@@ -85,6 +86,19 @@ export async function createEncounter(tokenIds: string[], name?: string): Promis
       enc.id,
     );
   return enc;
+}
+
+/** The encounter at a location key, made if there's none: creatures put on the map from the key go into it. */
+export async function encounterAt(key: { id: string; name: string; description: string }): Promise<{ id: string; made: boolean }> {
+  const there = (await listEncounters()).find((e) => e.loc === key.id);
+  if (there) return { id: there.id, made: false };
+  return changeList((list) => {
+    const other = list.find((e) => e.loc === key.id);
+    if (other) return { id: other.id, made: false };
+    const e: Encounter = { id: newId("enc"), name: placeName(key), at: Date.now(), loc: key.id };
+    list.push(e);
+    return { id: e.id, made: true };
+  });
 }
 
 export async function updateEncounter(id: string, patch: Partial<Pick<Encounter, "name" | "notes" | "loc">>) {

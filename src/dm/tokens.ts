@@ -259,19 +259,22 @@ export function pickSpots(start: { x: number; y: number }, count: number, step: 
   return spots;
 }
 
-/** Free spots near `start` on this scene, for new tokens. */
-export async function freeSpots(start: { x: number; y: number }, count: number, cells: number): Promise<{ x: number; y: number }[]> {
+/** Free spots near `start` on this scene, for new tokens. `clear`: what else they shouldn't cover. */
+export async function freeSpots(start: { x: number; y: number }, count: number, cells: number, clear: { x: number; y: number; half: number }[] = []): Promise<{ x: number; y: number }[]> {
   const gridDpi = await OBR.scene.grid.getDpi();
   const others = await OBR.scene.items.getItems((i) => i.layer === "CHARACTER" || i.layer === "MOUNT");
   return pickSpots(
     start,
     count,
     Math.max(1, cells) * gridDpi,
-    others.map((i) => ({
-      ...i.position,
-      // Half its width on the map: big tokens take more room
-      half: isImage(i) ? ((i.image.width / (i.grid.dpi || i.image.width)) * Math.abs(i.scale.x || 1) * gridDpi) / 2 : gridDpi / 2,
-    })),
+    [
+      ...clear,
+      ...others.map((i) => ({
+        ...i.position,
+        // Half its width on the map: big tokens take more room
+        half: isImage(i) ? ((i.image.width / (i.grid.dpi || i.image.width)) * Math.abs(i.scale.x || 1) * gridDpi) / 2 : gridDpi / 2,
+      })),
+    ],
   );
 }
 
@@ -301,13 +304,13 @@ export function buildMonsterToken(monster: Monster, inst: MonsterInstance, posit
 export async function addMonsterTokens(
   monster: Monster,
   count: number,
-  opts: { hidden?: boolean; at?: { x: number; y: number }; encounter?: string } = {},
+  opts: { hidden?: boolean; at?: { x: number; y: number }; encounter?: string; clear?: { x: number; y: number; half: number }[] } = {},
 ): Promise<MonsterInstance[]> {
   if (!(await sceneReady())) throw new Error("Open a scene in Owlbear first.");
   const hpMode = await hpModeNow();
   const start = opts.at ?? (await viewCenter());
   const cells = Math.max(1, sizeCells(monster.size));
-  const spots = await freeSpots(start, count, cells);
+  const spots = await freeSpots(start, count, cells, opts.clear);
   const made: MonsterInstance[] = [];
   const items: Image[] = [];
   let number = await numberFor(monster);
@@ -321,7 +324,8 @@ export async function addMonsterTokens(
     items.push(token);
     made.push(inst);
   }
-  await OBR.scene.items.addItems(items);
+  // Owlbear refuses very large changes
+  for (let i = 0; i < items.length; i += 10) await OBR.scene.items.addItems(items.slice(i, i + 10));
   return made;
 }
 

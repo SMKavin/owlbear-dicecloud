@@ -42,7 +42,7 @@ export async function dmEntries<T>(prefix: string): Promise<[string, T][]> {
 // Change notifications between this extension's frames
 // ---------------------------------------------------------------------------
 
-export type DmTopic = "custom" | "instances" | "combat" | "encounters" | "settings" | "rolls" | "calls" | "spoils";
+export type DmTopic = "custom" | "instances" | "combat" | "encounters" | "settings" | "rolls" | "calls" | "spoils" | "places" | "vault";
 
 const CHANNEL = "dicecloud-sheets-dm";
 let channel: BroadcastChannel | undefined;

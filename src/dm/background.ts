@@ -39,6 +39,7 @@ import { onDm } from "./store";
 import { readHpNote } from "../obr/bubbles";
 import { getEveryone, onPartyChange } from "../obr/party";
 import { SETTLE_MS, letGo } from "../obr/casters";
+import { MLK_KEY } from "../obr/locationKeys";
 import { openPanel } from "../ui/panels";
 import { showPage, showPageInSight } from "../ui/showPage";
 import { writeJSON } from "../storage";
@@ -108,6 +109,26 @@ export async function setupMonsterMenus() {
       if (!item) return;
       await deleteInstance(item.id);
       void notify("The token is no longer a monster");
+    },
+  });
+}
+
+/** On a location key: its card on the Places page. */
+export async function setupPlaceMenu() {
+  await OBR.contextMenu.create({
+    id: pluginId("menu/place"),
+    icons: [
+      {
+        icon: extensionPath("icons/place.svg"),
+        label: "Open in Places",
+        filter: { roles: ["GM"], every: [{ key: ["metadata", MLK_KEY], value: undefined, operator: "!=" }], max: 1 },
+      },
+    ],
+    async onClick(context) {
+      const item = context.items[0];
+      if (!item) return;
+      writeJSON("places.show", { id: item.id, at: Date.now() });
+      await showPage("places");
     },
   });
 }
