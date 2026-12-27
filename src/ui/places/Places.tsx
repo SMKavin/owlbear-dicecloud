@@ -11,6 +11,7 @@ import { onGmVault } from "../../obr/gmVault";
 import { changeKeys } from "../../obr/placeItems";
 import { nextNumber, placeName } from "../../dm/keyText";
 import { PLACES_SHOW, PLACES_VIEW, forgetDraft } from "../../dm/placesKept";
+import { sharePlayersPart } from "../../dm/places";
 import { searchPages } from "../../dm/vault";
 import { plural } from "../../engine/format";
 import { onStorageKey, readJSON, writeJSON } from "../../storage";
@@ -25,6 +26,7 @@ import { PasteKeys } from "./PasteKeys";
 import { PlaceCard } from "./PlaceCard";
 import { usePlacing } from "./PlacingBar";
 import { Safe } from "./Safe";
+import { ShownPicture } from "./ShownPicture";
 import { type Place, type Places as PlacesOf, matchPlace, usePlaces } from "./usePlaces";
 import { VaultPages } from "./Vault";
 import { useVault } from "./vaultStore";
@@ -219,6 +221,8 @@ export function Places() {
               .then(() => {
                 forgetDraft(key.id);
                 go({ at: "key", id: key.id });
+                if (key.playerVisible && content.playerInfo && content.playerInfo !== key.playerInfo)
+                  app.showToast("Saved. In the log, the players still read the text from before.", "info", { label: "Show the new one", run: () => sharePlayersPart({ ...key, playerInfo: content.playerInfo }, app.player), done: "The players read the new one in the log." });
               })
               .catch((err) => app.showToast(`Couldn't save it: ${(err as Error)?.message || err}`, "error"))
               .finally(() => setBusy(false));
@@ -234,6 +238,7 @@ export function Places() {
         <div className="pl-stick">
           <Strip places={places} on={open.key.id} onOpen={(id) => go({ at: "key", id })} onList={() => go({ at: "list" })} />
         </div>
+        <ShownPicture />
         <PlaceCard key={open.key.id} place={open} of={of} onEdit={(what) => go({ at: "edit", id: open.key.id, what })} onVault={() => go({ at: "vault" })} />
       </div>
     );
@@ -243,6 +248,7 @@ export function Places() {
   const found = places.map((place) => ({ place, match: matchPlace(place, query) })).filter((x) => x.match);
   return (
     <div className="places">
+      <ShownPicture />
       {places.length ? (
         <div className="pl-top">
           <span className="pl-search">
@@ -280,7 +286,7 @@ export function Places() {
       ) : null}
       {foundPages.length ? (
         <section className="pl-found-pages">
-          <h4 className="pl-h">Pages of your vault</h4>
+          <h4 className="pl-h">Pages from GM Vault</h4>
           {foundPages.map((p) => (
             <PageButton key={p.id} page={p} />
           ))}
@@ -292,8 +298,8 @@ export function Places() {
             <Icon name="sheet" size={17} />
           </span>
           <span className="pl-t">
-            <b>Your vault's pages</b>
-            <span className="muted small">{pages.length ? (pages.length === 1 ? "1 page" : `${pages.length} pages`) : "Notes in GM Vault? Load its file once, and its pages open from here"}</span>
+            <b>Pages from GM Vault</b>
+            <span className="muted small">{pages.length ? (pages.length === 1 ? "1 page" : `${pages.length} pages`) : "Your notes from that extension, one click away. Load its file here"}</span>
           </span>
         </button>
       )}

@@ -239,8 +239,24 @@
   text-decoration-color: currentColor;
   background: var(--page-tint);
 }
+.vp-tab {
+  margin-left: 2px;
+  padding: 0 3px;
+  font-size: 0.85em;
+  color: var(--page-muted);
+  text-decoration: none;
+}
+.vp-tab:hover {
+  color: inherit;
+}
 .vp-gone {
   color: var(--page-muted);
   text-decoration: underline dotted;
   text-underline-offset: 3px;
+}
+
+/* The button under a picture that the players are being shown */
+.vault-page button.on {
+  color: var(--primary);
+  border-color: var(--primary);
 }

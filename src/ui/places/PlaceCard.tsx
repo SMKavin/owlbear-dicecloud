@@ -57,6 +57,9 @@ function PlayersPart({ place, onEdit }: { place: Place; onEdit: () => void }) {
             <span className="small pl-there">
               <Icon name="check" size={13} /> shared
             </span>
+            <button type="button" className="small" disabled={busy} title="Shows this text to the players once more, in the log" onClick={() => run(() => sharePlayersPart(key, app.player), "The players read it in the log again.")}>
+              Show again
+            </button>
             <button type="button" className="small" disabled={busy} onClick={() => run(() => unsharePlayersPart(key), "Not shared any more. What's in the log stays there.")}>
               Stop sharing
             </button>

@@ -15,10 +15,10 @@ const HINT: Partial<Record<PartKind, string>> = {
   creatures: "2x Goblin, 1x Bugbear (asleep)",
   treasure: "What's here to take",
   notes: "For you: what's behind it, and what happens next",
-  play: "forest https://youtu.be/… or [forest](https://youtu.be/…)",
-  page: "The name of a page in your vault",
+  play: "A YouTube link, with a name in front for its button: forest https://youtu.be/…",
+  page: "The name of one of your pages there",
 };
-const CALLED: Partial<Record<PartKind, string>> = { read: "Description, to read aloud", play: "Play: music", page: "Page of your vault" };
+const CALLED: Partial<Record<PartKind, string>> = { read: "Description, to read aloud", play: "Music", page: "Page in GM Vault (another extension, for your notes)" };
 
 /** A box that's as high as what's in it. */
 function Box({ value, onChange, label, placeholder, focus }: { value: string; onChange: (v: string) => void; label: string; placeholder?: string; focus?: boolean }) {

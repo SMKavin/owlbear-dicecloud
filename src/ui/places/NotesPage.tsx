@@ -114,7 +114,7 @@ export function NotesPage({ onName }: { onName: (name: string) => void }) {
       <Empty>
         {id ? "This page isn't among those you've loaded." : "Open a page from a place, a token or the list of your pages."}{" "}
         <button type="button" className="link-btn" onClick={showVault}>
-          Your vault's pages
+          Pages from GM Vault
         </button>
       </Empty>
     );

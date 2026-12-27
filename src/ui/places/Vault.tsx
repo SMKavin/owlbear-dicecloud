@@ -123,11 +123,11 @@ export function VaultPages({ there, onBack }: { there: boolean; onBack: () => vo
       <button type="button" className="link-btn" onClick={onBack}>
         ← Places
       </button>
-      <h2>Your vault's pages</h2>
+      <h2>Pages from GM Vault</h2>
       {!vault ? (
         <>
           <p>
-            GM Vault is an extension for your notes: pages in folders, with colours, pictures and links between them. Load its file here once, and each page opens with a click: from a place, a token, the map, or this list.
+            GM Vault is an extension for your notes: pages in folders, with colours, pictures and links between them. Load its file here, once for each room, and each page opens with a click: from a place, a token, the map, or this list.
           </p>
           {choose("Choose GM Vault's file", "file-btn pv-choose")}
           <p className="muted small">

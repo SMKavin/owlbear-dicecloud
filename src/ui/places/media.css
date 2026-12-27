@@ -79,6 +79,32 @@
   font-weight: 600;
 }
 
+/* The players are being shown one: at the top of Places */
+.pic-shown {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 8px 0;
+  padding: 7px 10px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  border-radius: 8px;
+}
+.pic-shown > span {
+  flex: 1;
+}
+
+/* Pictures in a text: a click shows them large */
+.places .markdown img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+.places .markdown img[role="button"] {
+  cursor: zoom-in;
+}
+
 /* Where a link leads: over the map, or into a new tab */
 .to-link.to-tab::after {
   content: "\00a0↗";

@@ -283,6 +283,8 @@
   display: inline-block;
 }
 .pl-crea .menu > summary {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
   display: inline;
   padding: 0;
   border: 0;
@@ -737,4 +739,17 @@ textarea.pl-yaml {
 .pl-bar button {
   flex: none;
   white-space: nowrap;
+}
+
+/* A pasted text whose numbers are other places on this map */
+.pl-over {
+  margin: 10px 0;
+  padding: 8px 10px;
+  color: var(--text);
+  background: color-mix(in srgb, #f6b26b 13%, transparent);
+  border: 1px solid color-mix(in srgb, #f6b26b 50%, transparent);
+  border-radius: 8px;
+}
+.pl-over p {
+  margin: 0 0 6px;
 }
