@@ -107,6 +107,8 @@ export interface Cast {
   ask?: CastAsk;
   /** Only what it deals: a sword's blow, Fireball. Nothing of it stays on anyone. */
   strike?: boolean;
+  /** It comes with that attack (a smite's fire): the DM's record of it, which says whom it hit. */
+  follows?: string;
   /** One for each creature; for several rays, one for each ray. */
   targets: Whose[];
 }

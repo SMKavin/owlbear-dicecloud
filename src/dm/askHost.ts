@@ -19,7 +19,7 @@ import { characterConcentration, findCombatant } from "./combat";
 import { advanceTurn, did, endEffect, freeFrom, loadCombat, noteRoll, putBack, setReaction, settleTodo, tryToEnd, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 import { needsConcentration, putEffect, putText } from "./placing";
-import { type Side, askTheDm, effectOf, isAsked, sideFor, takeBackRequest } from "./requests";
+import { type Side, askTheDm, effectOf, isAsked, sideFor, takeBackRequest, withItsAttack } from "./requests";
 import { loadDmSettings } from "./tokens";
 
 /** Somebody's creature as the scene and the turn order here have it. What a message says of it counts only for somebody who's in neither. */
@@ -73,6 +73,8 @@ async function castFor(asker: Asker, cast: Cast): Promise<Answer> {
   const parts = partsOf(clean);
   // Nothing to roll: on the asker's own it's on at once, for the others the DM is asked
   if (!decidesAnything(parts) && !leavesNothing(clean)) {
+    const settled = await withItsAttack(clean, asker.id);
+    if (settled) return "on" in settled ? resolveCast({ ...clean, targets: settled.on }, player) : settled;
     const { playerEffects } = await loadDmSettings();
     const later = clean.targets.filter((_, i) => isAsked(playerEffects, sides[i]));
     if (later.length) {

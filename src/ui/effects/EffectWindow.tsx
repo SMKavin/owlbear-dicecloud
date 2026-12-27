@@ -96,6 +96,8 @@ export interface EffectStart {
   conc?: boolean;
   again?: Again;
   note?: string;
+  /** The attack it comes with, as the DM's browser keeps it (Cast.follows). */
+  follows?: string;
 }
 
 /** The window as it was for this cast. */
@@ -431,6 +433,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
         when,
         rolled,
         source: source?.whose,
+        follows: asStarted?.follows,
       };
       // What a stat block says goes with it: nobody else can look it up
       if (made && p) Object.assign(cast, saidInFull(def, p, { note, rounds, countOn, when }));

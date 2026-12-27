@@ -479,7 +479,7 @@ async function carryOut(call: Call, settings: DmSettings): Promise<CallDone> {
       const put = await putEffect({ ...call.cast, ...(call.numFromHarm && total ? { num: total } : {}), targets: got }, call.joins);
       // (It goes on waiting, and the DM is told why)
       if (call.request && !put.on.length && !harm) throw new Error(put.off.map((w) => `${w}.`).join(" "));
-      if (put.on.length) done.lines.push(`${call.title} on ${names(put.on)}.`);
+      if (put.on.length) done.lines.push(`${call.cast.title ?? call.title} on ${names(put.on)}.`);
       done.lines.push(...put.off.map((w) => `${w}.`));
       done.made = put.made;
       if (call.request) done.on = (await inSight(put.got)).map((w) => w.name ?? "someone");

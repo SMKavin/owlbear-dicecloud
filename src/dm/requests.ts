@@ -14,8 +14,8 @@ import { letGo } from "../obr/casters";
 import { inOwlbear, notify, whenReady } from "../obr/env";
 import { readLink, readVitals } from "../obr/ids";
 import { type PartyMember, hasCharacter } from "../obr/party";
-import { heldBy, sameEffect } from "../rules";
-import { type Call, type CallDone, type Made, type Parts, callTitle, plainly, whoOf } from "./calls";
+import { findDef, heldBy, parentOf, sameEffect } from "../rules";
+import { type Call, type CallDone, type Made, type Parts, avoided, callTitle, plainly, whoOf } from "./calls";
 import { alsoMade, changeCall, dropCall, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
 import { loadCombat, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
@@ -40,7 +40,7 @@ export function sideFor(player: string, { owner, character }: { owner?: string; 
 export const isAsked = (rule: DmSettings["playerEffects"], side: Side): boolean => side !== "own" && (rule === "ask" || (rule === "monsters" && side === "dm"));
 
 /** What stays of a cast on those it gets. */
-export const effectOf = (cast: Cast) => ({ ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined }) as NonNullable<Call["cast"]>;
+export const effectOf = (cast: Cast) => ({ ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined, follows: undefined }) as NonNullable<Call["cast"]>;
 
 const keyOf = (w: Whose | undefined) => w?.token ?? w?.character ?? w?.combatant ?? w?.name;
 /** The same effect from the same one on the same ones. */
@@ -71,6 +71,26 @@ export async function askTheDm(cast: Cast, parts: Parts, player: { id: string; n
   const call = await openCall({ ...parts, title, source: cast.source, player, dc: cast.dc, cast: effectOf(cast), targets: cast.targets, maybe, request: true, joins });
   void notify(`${maybe} Say yes or no on the turn order page.`, "INFO");
   return { ok: true, waits: true, about: call.id, text: `Asked the GM: ${title} for ${names}.` };
+}
+
+/**
+ * What comes with an attack (a smite's fire) is settled with that attack:
+ * it's on whoever was hit, and nobody is asked again. Undefined: it isn't
+ * one, or that attack is long gone.
+ */
+export async function withItsAttack(cast: Cast, player: string): Promise<{ on: Whose[] } | Answer | undefined> {
+  const strike = cast.follows && parentOf(findDef(cast.name)?.def) ? (await loadCalls()).find((c) => c.id === cast.follows && c.player?.id === player && !!c.attack) : undefined;
+  if (!strike || strike.busy) return undefined;
+  const found = cast.targets.map((t) => strike.who.find((w) => keyOf(w.whose) === keyOf(t)));
+  if (found.some((w) => !w)) return undefined;
+  const title = callTitle(cast);
+  if (!strike.done) {
+    if (strike.cast) return undefined;
+    await changeCall(strike.id, { cast: { ...effectOf(cast), title } });
+    return { ok: true, waits: true, about: strike.id, text: `${title}: if ${strike.title} hits.` };
+  }
+  const on = cast.targets.filter((_, i) => !avoided(strike, found[i]!));
+  return on.length ? { on } : { ok: false, text: `${strike.title} missed ${whoOf(strike)}.` };
 }
 
 /** The player doesn't want it any more. */

@@ -12,7 +12,7 @@ vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
 import { type FakePlayer, table } from "./fakeOwlbear";
 import { hostAsks } from "../src/dm/askHost";
 import { loadCalls, settleAs, settleCall, undoCall } from "../src/dm/callStore";
-import { type Call, plainly } from "../src/dm/calls";
+import { type Call, plainly, whoOf } from "../src/dm/calls";
 import { conditionsByToken } from "../src/dm/conditions";
 import { addTokens, beginCombat, endEffect, loadCombat, placeInOrder } from "../src/dm/fightStore";
 import { MONSTER_KEY, readInstance } from "../src/dm/instances";
@@ -189,6 +189,29 @@ describe("in a fight", () => {
     expect(await inFight()).toEqual([["Guiding Bolt", "o1"]]);
     // Healing is no effect
     expect(await asks(ANN, cast("Cure Wounds", ["ben"], { dealt: [{ full: [{ amount: 7, heal: true }] }] }))).not.toHaveProperty("waits");
+  });
+
+  it("a smite's fire comes with its attack: on whoever that hit, and nobody is asked again", async () => {
+    const strike = (toHit: number, target = "o1") => asks(ANN, cast("Greataxe", [target], { strike: true, ask: { attack: "weapon" }, dealt: [{ toHit, full: [{ amount: 5, type: "slashing" }] }] }));
+    const burn = (about: string | undefined, target = "o1", name = "Burning from a smite") => cast(name, [target], { dc: 13, follows: about });
+    const hit = (await strike(15)).about;
+    expect(await asks(ANN, burn(hit))).toEqual({ ok: true, text: "Burning from a smite on o1." });
+    expect([await inFight(), await asked()]).toEqual([[["Burning from a smite", "o1"]], []]);
+    expect(await asks(ANN, burn((await strike(3, "o2")).about, "o2"))).toMatchObject({ ok: false, text: "Greataxe missed o2." });
+    // Anything else, anybody else, or for somebody else: the DM is asked
+    await asks(ANN, burn(hit, "o1", "Prone"));
+    await asks(BEN, { op: "cast", cast: { name: "Burning from a smite", source: whose("ben"), targets: [whose("o1")], follows: hit } });
+    await asks(ANN, burn(hit, "o3"));
+    expect((await asked()).map((c) => [c.request, c.title, c.player?.name, whoOf(c)])).toEqual([[true, "Prone", "Ann", "o1"], [true, "Burning from a smite", "Ben", "o1"], [true, "Burning from a smite", "Ann", "o3"]]);
+  });
+
+  it("...and waits with it, while the DM hasn't settled that", async () => {
+    await set({ settleRolls: false });
+    const { about } = await asks(ANN, cast("Greataxe", ["o1"], { strike: true, ask: { attack: "weapon" }, dealt: [{ toHit: 15, full: [{ amount: 5, type: "slashing" }] }] }));
+    expect(await asks(ANN, cast("Burning from a smite", ["o1"], { dc: 13, follows: about }))).toMatchObject({ ok: true, waits: true, text: "Burning from a smite: if Greataxe hits." });
+    expect([(await asked()).length, await inFight()]).toEqual([1, []]);
+    expect((await yes(about!))?.lines).toEqual(["o1: 5 damage.", "Burning from a smite on o1."]);
+    expect(await inFight()).toEqual([["Burning from a smite", "o1"]]);
   });
 
   it("as the DM set it: only monsters wait, or nothing does", async () => {

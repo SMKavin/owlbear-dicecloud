@@ -21,7 +21,7 @@ import { noteReaction, takesReaction } from "./reaction";
 import { readShots } from "../../sheet/shots";
 import { getSceneSnapshot } from "../sceneStore";
 import { Against } from "./Against";
-import { type Creature, sheetCreature, useCreatures } from "./creatures";
+import { type Creature, creatureOf, sheetCreature, useCreatures } from "./creatures";
 import { type EffectStart, EffectWindow } from "./EffectWindow";
 import { aimNow, aimedAt } from "./aim";
 import { sendStrike } from "./sendStrike";
@@ -159,10 +159,14 @@ export function useAfterRoll(store: CharacterStore, on: OnCharacter): { extras?:
       setSpent((s) => s.filter((x) => x !== i));
       return;
     }
+    const { strike } = app;
     if (offer.once && offer.id) await endAfter([], [offer.id], on, { role: app.player.role, store }).catch(() => []);
     await addMore(part, card, offer.title).catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
     // What it leaves on whoever was hit: a smite's fire
-    if (offer.then && creatures.some((c) => c.whose.character !== store.id)) setAsking({ start: { name: offer.then, dc: spellDc(aftermath) } });
+    if (offer.then && creatures.some((c) => c.whose.character !== store.id)) {
+      const hit = strike?.sent?.targets.flatMap((w) => creatureOf(creatures, w)?.key ?? []);
+      setAsking({ start: { name: offer.then, dc: spellDc(aftermath), follows: strike?.sent?.about }, targets: hit && [...new Set(hit)] });
+    }
   };
 
   if (!aftermath) return {};
