@@ -216,15 +216,16 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
             const name = propTitle(b);
             const tone = toneOf({ name });
             const from = onCharacter(store.char!, b) ? undefined : ancestors(store.char!, b).find((a) => a.type === "feature" || a.type === "item");
+            const note = doubled(group);
             return (
               <EffectRow
                 key={b._id}
                 name={name}
-                about={[from ? `from ${propTitle(from)}` : "from DiceCloud"]}
+                about={[`from ${from ? propTitle(from) : "DiceCloud"}${group.length > 1 && !note ? `, ${group.length} times` : ""}`]}
                 // (A spell on an enemy is with its caster there, as a reminder: that's nothing bad)
                 tone={tone === "bad" && findDef(name)?.def.kind !== "condition" ? undefined : tone}
                 does={plainText(textOf(b)) || sentences(situationLines({ name }))}
-                note={doubled(group)}
+                note={note}
                 onOpen={() => setOpen({ buff: b._id })}
                 end={
                   store.canWrite && onCharacter(store.char!, b)
