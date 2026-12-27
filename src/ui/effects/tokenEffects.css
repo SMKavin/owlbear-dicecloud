@@ -130,6 +130,9 @@
   white-space: nowrap;
   color: var(--text-2);
 }
+.te-row-text.warn-text {
+  color: var(--warn);
+}
 /* (Levels that begin alike differ in how they end) */
 .te-ask .te-row-text {
   white-space: normal;
@@ -219,6 +222,18 @@
   min-height: 38px;
   padding-top: 6px;
   border-top: 1px solid var(--line);
+}
+/* (Five long names are more than there's room for: pointing at them says it all) */
+.te-said {
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.te-foot .link-btn {
+  flex: none;
 }
 .te-foot.error .te-said {
   color: var(--bad);

@@ -12,7 +12,7 @@ import { conditionLabel, setTokenCondition } from "../../dm/conditions";
 import { EFFECTS_WINDOW } from "../../obr/effectsMenu";
 import { inOwlbear } from "../../obr/env";
 import { readLink } from "../../obr/ids";
-import { type EffectDef, concOf, findDef, paramsOf, titleOf } from "../../rules";
+import { type EffectDef, concOf, condsOf, findDef, paramsOf, titleOf } from "../../rules";
 import { readJSON } from "../../storage";
 import { IconButton, TokenPicture } from "../components";
 import { type ToastAction, useApp } from "../context";
@@ -26,6 +26,7 @@ import { effectTitle } from "./Chip";
 import { type Creature, creatureOf, plainCreature, useCreatures, useHere } from "./creatures";
 import { RECENT_KEY, rememberEffect } from "./EffectPicker";
 import { EffectWindow, useCaster } from "./EffectWindow";
+import { useImmunities } from "./immunities";
 import { placeEffect } from "./place";
 import { type Want, asksOf, castOf, likelyFrom, oneClick, quickHits, shortList } from "./quick";
 import { askingWords, choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf } from "./words";
@@ -65,6 +66,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   /** Somebody else's, for a player: that's from their own character, and mostly the GM is asked. */
   const others = !gm && targets.some((t) => !t.mine);
   const asking = askingWords(targets, true);
+  const cant = useImmunities(targets);
   const waiting = useAsked().filter((c) => c.waits!.on.some((x) => targets.some((t) => (x.t ? x.t === t.token : !!x.c && x.c === t.whose.character))));
   /** Whom it's from then: the character whose turn it is, or the one whose sheet is open. */
   const mine = others ? (all.find((c) => c.mine && c.turn) ?? all.find((c) => c.mine && c.whose.character === readJSON("active", undefined)) ?? all.find((c) => c.mine)) : undefined;
@@ -244,13 +246,13 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
     );
   }
 
-  const row = (key: string, title: string, aside: ReactNode, text: string, onClick: () => void, look = "", hint?: string) => (
+  const row = (key: string, title: string, aside: ReactNode, text: string, onClick: () => void, look = "", { hint, warns }: { hint?: string; warns?: boolean } = {}) => (
     <button key={key} type="button" className={`te-row ${look}`} title={hint} onClick={onClick}>
       <span className="te-row-head">
         <b>{title}</b>
         <span className="te-row-aside">{aside}</span>
       </span>
-      {text ? <span className="te-row-text small">{text}</span> : null}
+      {text ? <span className={`te-row-text small ${warns ? "warn-text" : ""}`}>{text}</span> : null}
     </button>
   );
   const them = targets.length > 1 ? "them" : "it";
@@ -268,8 +270,9 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
         On {them} now {ends ? <Icon name="close" size={12} /> : null}
       </>
     );
-    const text = summaryOf(d, pick);
-    return row(key, title, aside, text, () => (ends ? takeOff(ends) : go({ def: d, pick })), `${look} ${has ? "on" : ""} ${busy.has(d.name) ? "busy" : ""}`, ends ? `Take ${ends.name} off` : text);
+    const no = cant(condsOf(d, paramsOf(d, { pick })));
+    const text = no || summaryOf(d, pick);
+    return row(key, title, aside, text, () => (ends ? takeOff(ends) : go({ def: d, pick })), `${look} ${has ? "on" : ""} ${busy.has(d.name) ? "busy" : ""}`, { hint: ends ? `Take ${ends.name} off` : text, warns: !!no });
   };
 
   const likelyNow = want && likely(want.def, want.pick);
@@ -365,7 +368,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
         {plain && !question && !nobody ? <p className="te-plain small muted">Without a sheet or a stat block, a token can only have conditions.{gm ? " For the rest, choose Add to turn order or Make a monster in its menu." : ""}</p> : null}
       </div>
       <div className="te-now">
-        {now.length || waiting.length ? <span className="te-label">On {them} now</span> : <span className="small muted">Nothing on {them} right now.</span>}
+        {now.length ? <span className="te-label">On {them} now</span> : waiting.length ? null : <span className="small muted">Nothing on {them} right now.</span>}
         {now.map((x) => (
           <span key={x.name} className={`chip effect ${x.bad ? "bad-one" : ""} ${x.secret ? "secret" : ""} ${x.end.length ? "" : "stays"}`} title={x.title}>
             <span className="te-now-name">{x.name}</span>
@@ -388,25 +391,25 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
         ))}
       </div>
       <div className={`te-foot ${said?.kind ?? ""}`}>
-        <span className="te-said small" role="status">
-          {said?.message ?? ""}{" "}
-          {said?.action ? (
-            <button
-              type="button"
-              className="link-btn small"
-              onClick={() => {
-                const { action } = said;
-                if (!action) return;
-                setSaid({ ...said, action: undefined });
-                void Promise.resolve(action.run())
-                  .then((text) => app.showToast(typeof text === "string" ? text : (action.done ?? "Undone.")))
-                  .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
-              }}
-            >
-              {said.action.label}
-            </button>
-          ) : null}
+        <span className="te-said small" role="status" title={said?.message}>
+          {said?.message ?? ""}
         </span>
+        {said?.action ? (
+          <button
+            type="button"
+            className="link-btn small"
+            onClick={() => {
+              const { action } = said;
+              if (!action) return;
+              setSaid({ ...said, action: undefined });
+              void Promise.resolve(action.run())
+                .then((text) => app.showToast(typeof text === "string" ? text : (action.done ?? "Undone.")))
+                .catch((err) => app.showToast((err as Error)?.message || String(err), "error"));
+            }}
+          >
+            {said.action.label}
+          </button>
+        ) : null}
         {plain || nobody ? null : (
           <button type="button" className="small te-more" title="The full window: how long, a save first, a note, or one you make up" onClick={() => setMore({})}>
             More options

@@ -13,7 +13,6 @@ import { type Call, type Parts, decidesAnything, decidesOf, scaledHit } from "..
 import { type NewCall, findCall, openCall, rollAttacksOf, undoCall } from "../../dm/callStore";
 import { saidInFull } from "../../dm/useCast";
 import { conditionLabel } from "../../dm/conditionNames";
-import { getMonster } from "../../dm/library";
 import { madeInstead, settleChanged } from "../../dm/requests";
 import { cardSharing } from "../../dm/tokens";
 import { cardOf } from "../../dm/rolls";
@@ -57,6 +56,7 @@ import { CallCard, useCalls } from "./CallCards";
 import { type Caster, casterOfMonster, casterOfSheet, dcFor, numFor, pickFor } from "./caster";
 import { type Creature, sheetCreature } from "./creatures";
 import { EffectPicker, rememberEffect } from "./EffectPicker";
+import { useImmunities } from "./immunities";
 import { EMPTY_OWN, OwnFields, draftOf, ownFx } from "./OwnFields";
 import { type Placed, placeEffect } from "./place";
 import { likelyFrom, reachesInto } from "./quick";
@@ -168,21 +168,6 @@ export function useCaster(source: Creature | undefined, store: CharacterStore | 
     if (sheet && source.whose.character === store!.id) return casterOfSheet(store, spellId);
     return source.monsterId ? casterOfMonster(monster) : (source.caster ?? NOBODY);
   }, [source, sheet, store, spellId, monster]);
-}
-
-/** GM: the conditions each of these can't have, by its stat block. */
-function useImmunities(targets: readonly Creature[]): ReadonlyMap<string, readonly string[]> {
-  const ids = [...new Set(targets.flatMap((t) => t.monsterId ?? []))].sort().join("\n");
-  const [known, setKnown] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
-  useEffect(() => {
-    if (!ids) return;
-    let alive = true;
-    void Promise.all(ids.split("\n").map(async (id) => [id, (await getMonster(id).catch(() => undefined))?.conditionImmunities ?? []] as const)).then((list) => alive && setKnown(new Map(list)));
-    return () => {
-      alive = false;
-    };
-  }, [ids]);
-  return known;
 }
 
 export interface EffectWindowProps {
@@ -325,11 +310,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   /** Who it's for: everyone, or one for each ray. */
   const aimedAt = shots > 1 && targets.length ? Array.from({ length: shots }, (_, i) => aimed(i)!) : targets;
   const conds = def && p ? condsOf(def, p) : draft.conds;
-  const immunities = useImmunities(gm && conds.length ? targets : []);
-  const immune = targets.flatMap((t) => {
-    const cant = conds.filter((c) => t.monsterId && immunities.get(t.monsterId)?.includes(c));
-    return cant.length ? [`${t.name} can't be ${listNames(cant)}`] : [];
-  });
+  const immune = useImmunities(gm && conds.length ? targets : [])(conds);
 
   const choose = (d: EffectDef, choice?: string) => {
     setDef(d);
@@ -734,7 +715,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
             {grows ? ` at level ${p?.level}` : ""}.
           </p>
         ) : null}
-        {immune.length ? <p className="small warn-text ew-wide">{immune.join(". ")}, says the stat block.</p> : null}
+        {immune ? <p className="small warn-text ew-wide">{immune}</p> : null}
 
         {wantsSource && !asked ? sourceField : null}
 

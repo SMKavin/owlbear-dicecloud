@@ -15,6 +15,7 @@ import { useScene } from "../sceneStore";
 import { type Creature, creatureOf, plainCreature, useHere } from "./creatures";
 import { harmWords } from "./CallCards";
 import { EffectWindow, startOf } from "./EffectWindow";
+import { useImmunities } from "./immunities";
 import { saysOf, sentences } from "./words";
 import "./request.css";
 
@@ -38,7 +39,8 @@ export function RequestCard({ call, creatures: known, onOpen }: { call: Call; cr
   const here = useHere();
   // (A token without a sheet or a stat block isn't among them, and can have a condition all the same)
   const creatures = [...known, ...call.who.flatMap(({ whose }) => (creatureOf(known, whose) ? [] : items.filter((i) => i.id === whose.token).map((i) => plainCreature(i, here))))];
-  const { lines, length } = saysOf(call.cast!);
+  const { lines, conds, length } = saysOf(call.cast!);
+  const cant = useImmunities(call.who.flatMap((w) => creatureOf(creatures, w.whose) ?? []))(conds);
   const harm = harmWords(call);
   const pictures = [...new Map(call.who.map((w) => [w.whose.token ?? w.whose.character ?? w.whose.name, w.whose])).values()];
   return (
@@ -60,6 +62,7 @@ export function RequestCard({ call, creatures: known, onOpen }: { call: Call; cr
         </div>
       </div>
       {lines.length || harm ? <p className="rq-does small">{sentences([harm, ...lines])}</p> : null}
+      {cant ? <p className="rq-does small warn-text">{cant}</p> : null}
       <div className="call-do">
         <button type="button" className="primary small rq-yes" disabled={busy} onClick={() => run(() => settleCall(call.id))}>
           Add

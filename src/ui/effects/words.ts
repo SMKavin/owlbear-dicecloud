@@ -51,8 +51,8 @@ export function choicesOf(def: EffectDef): { pick: string; text: string }[] {
   });
 }
 
-/** What one that somebody asks for does, a line for each, and how long it lasts. */
-export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; length: string } {
+/** What one that somebody asks for does, a line for each, the conditions it gives, and how long it lasts. */
+export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; conds: readonly string[]; length: string } {
   const found = cast.own ? undefined : findDef(cast.name);
   const p = found && paramsOf(found.def, { ...cast, pick: cast.pick ?? found.pick });
   const conds = cast.conds ?? (found && p ? condsOf(found.def, p) : []);
@@ -60,7 +60,7 @@ export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; length: 
   const does = found && p ? linesOf(found.def, p, cast.dc) : cast.own ? fxLines(cast.own) : [];
   const conc = cast.conc ?? (!!found && !!p && concOf(found.def, p));
   const time = cast.rounds !== undefined ? lasts(cast.rounds ?? undefined) : found && p ? lastsLine(found.def, p) : lasts(undefined);
-  return { lines: [listNames(gives), ...does, cast.note ?? ""].filter(Boolean), length: conc ? `while ${cast.source?.name ?? "its caster"} concentrates${time === "until it's removed" ? "" : `, up to ${time}`}` : time };
+  return { lines: [listNames(gives), ...does, cast.note ?? ""].filter(Boolean), conds, length: conc ? `while ${cast.source?.name ?? "its caster"} concentrates${time === "until it's removed" ? "" : `, up to ${time}`}` : time };
 }
 
 export const sentences = (list: readonly string[]) => list.filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`)).join(" ");
