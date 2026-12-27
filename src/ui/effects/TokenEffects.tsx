@@ -292,7 +292,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
           ‹ Back
         </button>
         <b>{titleOf(want.def.name, want.pick)}</b>
-        <span className="small muted">{question.of === "pick" ? `${want.def.pickName ?? "Which one"}?` : question.of === "from" ? "Who is it from?" : ""}</span>
+        <span className="small muted">{question.of === "pick" ? `${want.def.pickName ?? "Which one"}?` : question.of === "from" && !others ? "Who is it from?" : ""}</span>
       </div>
       {question.of === "pick" ? (
         choicesOf(want.def).map(({ pick, text }) => {
@@ -300,10 +300,15 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
           return row(pick, pick, has ? `On ${them} now` : "", text === pick ? "" : text, () => go({ ...want, pick }), `${has ? "on" : ""} ${pick.length < 3 ? "level" : ""}`);
         })
       ) : question.of === "from" ? (
-        <>
-          {row("up", question.who.name, "", `Stops concentrating on ${question.stops}`, () => go({ ...want, from: question.who }))}
-          {others ? null : row("nobody", "Nobody in particular", "", "It ends when its time is up, or when you take it off", () => go({ ...want, from: null }))}
-        </>
+        others ? (
+          // What a player puts on others is always from their own character
+          row("up", "Go on", "", `${question.who.name} stops concentrating on ${question.stops}`, () => go({ ...want, from: question.who }))
+        ) : (
+          <>
+            {row("up", question.who.name, "", `Stops concentrating on ${question.stops}`, () => go({ ...want, from: question.who }))}
+            {row("nobody", "Nobody in particular", "", "It ends when its time is up, or when you take it off", () => go({ ...want, from: null }))}
+          </>
+        )
       ) : (
         <form
           className="te-num"
