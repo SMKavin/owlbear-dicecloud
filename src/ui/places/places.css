@@ -11,6 +11,10 @@
 .panel-body > .places {
   padding: 8px 10px 20px;
 }
+/* To the panel's edges, so what sticks to its top and bottom is at them */
+.panel-body:has(> .places) {
+  padding: 0;
+}
 .places h2 {
   font-size: 18px;
 }
@@ -156,7 +160,8 @@
   font-weight: 600;
   border-radius: 8px;
 }
-.pl-num.on {
+.pl-num.on,
+.pl-num.on:hover:not(:disabled) {
   background: var(--primary);
   color: var(--primary-contrast);
   border-color: var(--primary);
@@ -413,6 +418,136 @@
 }
 :root[data-mode="light"] .pl-warn {
   color: #a85f0f;
+}
+
+/* --- Pages of the DM's vault --- */
+.pl-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.pl-map-notes {
+  margin: 0 0 6px;
+}
+.pl-page {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+.pl-page > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px 9px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pl-page > button .icon {
+  flex: none;
+}
+.pl-page-tab {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-3);
+}
+.pl-page-tab:hover {
+  color: var(--text);
+}
+.pl-found-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.pl-found-pages .pl-h {
+  width: 100%;
+  margin-bottom: 2px;
+}
+.pl-vault-row {
+  margin-top: 8px;
+  border-bottom: 0;
+}
+.pv h2 {
+  margin: 6px 0;
+}
+.pv p {
+  margin: 8px 0;
+}
+.pv-choose {
+  padding: 10px 14px;
+  margin: 4px 0;
+}
+.file-btn.quiet {
+  padding: 6px 12px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid var(--line);
+}
+.file-btn.quiet:hover {
+  background: var(--hover);
+}
+.pv .pl-search {
+  display: block;
+  margin: 8px 0;
+}
+.pv-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pv-tree li {
+  margin: 4px 0;
+}
+.pv-tree .pv-tree {
+  margin: 2px 0 6px 7px;
+  padding-left: 11px;
+  border-left: 1px solid var(--line);
+}
+.pv-tree summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-weight: 600;
+}
+.pv-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* "Notes" of a token, at the right of the name on its combat sheet */
+.cs-head:has(> .notes-btn) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.cs-head:has(> .notes-btn) > .cs-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* --- The two extensions this page works with --- */
+.pl-others {
+  margin-top: 12px;
+  color: var(--text-2);
+}
+.pl-other {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 6px;
+}
+.pl-other > p:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.pl-how {
+  width: 100%;
 }
 
 /* --- An empty map --- */

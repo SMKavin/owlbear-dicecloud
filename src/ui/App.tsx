@@ -21,6 +21,7 @@ import { PlayerFight } from "./TurnOrder";
 import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
+import { NotesPage } from "./places/NotesPage";
 import { Places } from "./places/Places";
 import { PlacingBar } from "./places/PlacingBar";
 import { PanelFrame } from "./Panel";
@@ -283,6 +284,10 @@ function PanelView({ panel }: { panel: string }) {
   } else if (kind === "log") body = <LogPage store={store} />;
   else if (kind === "encounters" && isGM) body = <Encounters />;
   else if (kind === "places" && isGM) body = <Places />;
+  else if (kind === "notes" && isGM) {
+    title = name ?? "Notes";
+    body = <NotesPage onName={setName} />;
+  }
   else if (kind === "monsters" && isGM) body = <MonsterLibrary />;
   else if (kind === "party" && isGM) body = <PartyView />;
   else if (kind === "monster" && isGM && arg) {

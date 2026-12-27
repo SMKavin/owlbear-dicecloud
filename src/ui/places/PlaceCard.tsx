@@ -12,6 +12,7 @@ import { useApp } from "../context";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { CreaturesOf } from "./Creatures";
+import { PagesOf } from "./PageButton";
 import type { Place, Places } from "./usePlaces";
 
 const TONE: Partial<Record<KeyPart["kind"], string>> = { treasure: "loot", notes: "secret" };
@@ -71,7 +72,7 @@ function PlayersPart({ place, onEdit }: { place: Place; onEdit: () => void }) {
   );
 }
 
-export function PlaceCard({ place, of, onEdit }: { place: Place; of: Places; onEdit: (what?: "players") => void }) {
+export function PlaceCard({ place, of, onEdit, onVault }: { place: Place; of: Places; onEdit: (what?: "players") => void; onVault: () => void }) {
   const app = useApp();
   const { number, title } = place.label;
   const parts = (...kinds: KeyPart["kind"][]) => place.text.parts.filter((p) => kinds.includes(p.kind) && p.text).map((p, i) => <Part key={`${p.kind}:${p.label}:${i}`} part={p} />);
@@ -88,7 +89,8 @@ export function PlaceCard({ place, of, onEdit }: { place: Place; of: Places; onE
           <IconButton icon="edit" size={17} label="Change the text" onClick={() => onEdit()} />
         </span>
       </header>
-      {parts("play", "page")}
+      {parts("play")}
+      {place.text.parts.map((p, i) => (p.kind === "page" && p.text ? <PagesOf key={i} part={p} onVault={onVault} /> : null))}
       {empty ? (
         <p className="muted">
           Nothing is written here yet.{" "}

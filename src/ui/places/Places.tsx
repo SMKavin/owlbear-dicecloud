@@ -7,9 +7,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { inOwlbear } from "../../obr/env";
 import { tellBackground } from "../../obr/frames";
+import { onGmVault } from "../../obr/gmVault";
 import { changeKeys } from "../../obr/placeItems";
 import { nextNumber, placeName } from "../../dm/keyText";
 import { PLACES_SHOW, PLACES_VIEW } from "../../dm/placesKept";
+import { searchPages } from "../../dm/vault";
 import { plural } from "../../engine/format";
 import { onStorageKey, readJSON, writeJSON } from "../../storage";
 import { Empty } from "../components";
@@ -17,14 +19,18 @@ import { useApp } from "../context";
 import { useScene } from "../dm/hooks";
 import { Icon } from "../Icon";
 import { KeyForm, forgetDraft } from "./KeyForm";
+import { OtherExtensions } from "./OtherExtensions";
+import { MapNotes, PageButton } from "./PageButton";
 import { PasteKeys } from "./PasteKeys";
 import { PlaceCard } from "./PlaceCard";
 import { usePlacing } from "./PlacingBar";
 import { type Place, type Places as PlacesOf, matchPlace, usePlaces } from "./usePlaces";
+import { VaultPages } from "./Vault";
+import { useVault } from "./vaultStore";
 import "./places.css";
 
 /** Where the page is: it's there again when the window was closed in between. */
-type View = { at: "list" | "paste" | "new" } | { at: "key"; id: string } | { at: "edit"; id: string; what?: "players" };
+type View = { at: "list" | "paste" | "new" | "vault" } | { at: "key"; id: string } | { at: "edit"; id: string; what?: "players" };
 
 function asked(): string | undefined {
   const show = readJSON<{ id: string; at: number } | null>(PLACES_SHOW, null);
@@ -144,7 +150,19 @@ export function Places() {
       }),
     [go],
   );
+  // The vault's list is asked for from a token's Notes button
+  useEffect(
+    () =>
+      onStorageKey(PLACES_VIEW, () => {
+        const next = readJSON<View | null>(PLACES_VIEW, null);
+        if (next?.at === "vault") setView(next);
+      }),
+    [],
+  );
   const placing = usePlacing();
+  const [gmVault, setGmVault] = useState(false);
+  useEffect(() => onGmVault(setGmVault), []);
+  const { pages } = useVault();
 
   const open = "id" in view ? places.find((p) => p.key.id === view.id) : undefined;
   // A new place starts at its top
@@ -157,6 +175,7 @@ export function Places() {
   if (!scene.loaded) return null;
   if (!of.ready) return <Empty>Open a scene to see its places.</Empty>;
 
+  if (view.at === "vault") return <VaultPages there={gmVault} onBack={toList} />;
   if (view.at === "paste") return <PasteKeys of={of} onBack={toList} onDone={toList} />;
 
   if (view.at === "new") {
@@ -212,11 +231,12 @@ export function Places() {
         <div className="pl-stick">
           <Strip places={places} on={open.key.id} onOpen={(id) => go({ at: "key", id })} onList={() => go({ at: "list" })} />
         </div>
-        <PlaceCard key={open.key.id} place={open} of={of} onEdit={(what) => go({ at: "edit", id: open.key.id, what })} />
+        <PlaceCard key={open.key.id} place={open} of={of} onEdit={(what) => go({ at: "edit", id: open.key.id, what })} onVault={() => go({ at: "vault" })} />
       </div>
     );
   }
 
+  const foundPages = searchPages(pages, query).slice(0, 8);
   const found = places.map((place) => ({ place, match: matchPlace(place, query) })).filter((x) => x.match);
   return (
     <div className="places">
@@ -245,6 +265,7 @@ export function Places() {
       ) : (
         <NoPlaces onPaste={() => go({ at: "paste" })} onNew={() => go({ at: "new" })} />
       )}
+      {query.trim() ? null : <MapNotes onVault={() => go({ at: "vault" })} />}
       {found.length ? (
         <ul className="pl-rows">
           {found.map(({ place, match }) => (
@@ -254,10 +275,30 @@ export function Places() {
       ) : places.length ? (
         <Empty>Nothing on this map has “{query}” in it.</Empty>
       ) : null}
+      {foundPages.length ? (
+        <section className="pl-found-pages">
+          <h4 className="pl-h">Pages of your vault</h4>
+          {foundPages.map((p) => (
+            <PageButton key={p.id} page={p} />
+          ))}
+        </section>
+      ) : null}
+      {query.trim() ? null : (
+        <button type="button" className="pl-row pl-vault-row" onClick={() => go({ at: "vault" })}>
+          <span className="pl-n">
+            <Icon name="sheet" size={17} />
+          </span>
+          <span className="pl-t">
+            <b>Your vault's pages</b>
+            <span className="muted small">{pages.length ? (pages.length === 1 ? "1 page" : `${pages.length} pages`) : "Notes in GM Vault? Load its file once, and its pages open from here"}</span>
+          </span>
+        </button>
+      )}
+      {query.trim() ? null : <OtherExtensions gmVault={gmVault} />}
       {places.length ? (
         <p className="pl-safe">
           <Icon name="lock" size={14} />
-          <span>What's written in a place reaches every player's browser, shared or not, because it's part of the map. Only what you share is shown to them.</span>
+          <span>What's written in a place reaches every player's browser with the map, though only what you share is shown to them. Real secrets belong on a page of your vault: those stay in this browser.</span>
         </p>
       ) : null}
     </div>
