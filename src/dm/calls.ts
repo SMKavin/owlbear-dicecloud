@@ -68,7 +68,13 @@ export interface HpDone {
 }
 
 /** Where an effect went, to take it back. */
-export type Made = { on: "fight"; id: string } | { on: "monster"; token: string; id: string } | { on: "sheet"; token?: string; character: string; player?: string; id: string };
+export type Made =
+  /** `who`: only these joined it, by their ids in the turn order. */
+  | { on: "fight"; id: string; who?: string[] }
+  | { on: "monster"; token: string; id: string }
+  | { on: "sheet"; token?: string; character: string; player?: string; id: string }
+  /** Not an effect: whoever cast it stopped concentrating on this, as the DM said no. */
+  | { on: "focus"; source: Whose; player: string; name: string };
 
 /** Whose a character is, when only the DM can say (handOver.ts). */
 export interface WhoseAsk {
@@ -87,6 +93,10 @@ export interface CallDone {
   lines: string[];
   made?: Made[];
   hp?: HpDone[];
+  /** What a player asked for: who it's on now, as far as players see them. */
+  on?: string[];
+  /** The DM said no. */
+  refused?: boolean;
   undone?: boolean;
 }
 
@@ -132,8 +142,12 @@ export interface Call {
   was?: number;
   /** It came by itself (an aura, a troll's regeneration), and only the DM can say whether it applies: "Only if they can see it." Nobody is asked before that. */
   maybe?: string;
-  /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no. (`maybe` is what the DM is told.) */
+  /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no (requests.ts). `maybe` is what the DM is told. */
   request?: boolean;
+  /** ...and on their own character it is already: that effect of the turn order, which the others join. */
+  joins?: string;
+  /** ...and the DM made something else of it: what the player had asked for. */
+  wanted?: Wanted;
   /** Not a roll: whose a character's tokens are. */
   whose?: WhoseAsk;
   /** An aura: how near they are to it. */
@@ -150,6 +164,9 @@ export interface Call {
   busy?: number;
   done?: CallDone;
 }
+
+/** What a request is about: the DM may change all of it. */
+export type Wanted = Pick<Call, "title" | "source" | "dc" | "who" | "cast" | "harm" | "secret" | "joins">;
 
 /** What has to be known before something is on somebody, or hurts them. */
 export interface Parts {
@@ -288,8 +305,13 @@ export function onSpared(harm: Pick<Harm, "half" | "by">, shot: Shot, missed: bo
 /** Whether a save halves its damage: that's what Evasion is about. */
 export const halves = (harm: Harm | undefined): boolean => harm?.by === "save" && (!!harm.half || !!harm.dealt?.some((s) => s.spared?.length));
 
-/** For players' browsers: what of it their characters still have to roll. Nothing of anybody else, and no DC if they aren't told. */
+/** For players' browsers: what of it their characters still have to roll, or that it waits for the DM's yes. Nothing of anybody else, and no DC if they aren't told. */
 export function openCallOf(call: Call, showDc: boolean): OpenCall | undefined {
+  // (As the player asked for it: what the DM makes of it isn't for them yet)
+  if (call.request && call.player && !call.done) {
+    const { title, source, who } = call.wanted ?? call;
+    return plainly({ id: call.id, at: call.at, title, from: source?.name, who: [], waits: { p: call.player.id, on: who.map((w) => ({ n: w.whose.name ?? "someone", t: w.whose.token, c: w.whose.character })) } });
+  }
   if (call.done || call.maybe || !(call.asked || call.rest)) return undefined;
   const who = toRoll(call).flatMap(({ w }) => (w.player && w.whose.character ? [{ p: w.player.id, c: w.whose.character, n: w.whose.name ?? "Your character" }] : []));
   // Two rays on the same one: one roll at a time
@@ -354,6 +376,16 @@ export function outcomeText(call: Call): string | undefined {
   if (!parts.length && call.harm) parts.push(`${call.harm.dealt?.[0]?.full[0]?.heal ? "heals" : "hits"} ${listed(names(() => true))}`);
   if (!parts.length) return undefined;
   return `${call.title}${call.attack || !(call.asked || call.pool) ? " " : ": "}${parts.join("; ")}.`;
+}
+
+/** What a player hears of what they asked the DM for. */
+export function answerText(call: Pick<Call, "title" | "who" | "wanted" | "secret" | "done">): string {
+  const { title, who } = call.wanted ?? call;
+  const asked = `${title} on ${whoOf({ who })}`;
+  if (call.done?.refused) return `The GM says no to ${asked}.`;
+  const on = call.done?.on ?? [];
+  if (call.secret || !on.length) return `The GM takes it from here: ${asked}.`;
+  return `The GM put ${call.title} on ${listed([...new Set(on)])}${call.title === title ? "" : ` instead of ${title}`}.`;
 }
 
 /** "Goblin 2 and Goblin 3": those it's about, each once. */

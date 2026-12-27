@@ -30,6 +30,8 @@ export interface Creature {
   concentration?: string;
   /** Down. */
   out?: boolean;
+  /** Players don't see it. */
+  hidden?: boolean;
   /** GM: its stat block, for its save DC and what it's immune to. */
   monsterId?: string;
   /** It's this one's turn. */
@@ -46,7 +48,7 @@ export interface Creature {
 }
 
 /** Any other token. */
-export const plainCreature = (i: Item): Creature => ({ key: i.id, whose: { token: i.id, name: i.name }, name: i.name, kind: "other", image: imageOf(i), fighting: false, mine: false, token: i.id, plain: true });
+export const plainCreature = (i: Item): Creature => ({ key: i.id, whose: { token: i.id, name: i.name }, name: i.name, kind: "other", image: imageOf(i), fighting: false, mine: false, hidden: !i.visible || undefined, token: i.id, plain: true });
 
 export function creaturesHere(o: { items: readonly Item[]; view?: FightView; members: readonly PartyMember[]; role: "GM" | "PLAYER"; me: string; sheet?: { id: string; name: string } }): Creature[] {
   const out: Creature[] = [];
@@ -63,6 +65,7 @@ export function creaturesHere(o: { items: readonly Item[]; view?: FightView; mem
       image: r.image,
       fighting: true,
       mine: !!link && link.ownerId === o.me,
+      hidden: token?.visible === false || undefined,
       token: r.tokenId,
       concentration: r.concentration,
       out: r.out || undefined,
@@ -90,6 +93,7 @@ export function creaturesHere(o: { items: readonly Item[]; view?: FightView; mem
       image: imageOf(i),
       fighting: false,
       mine: !!link && link.ownerId === o.me,
+      hidden: !i.visible || undefined,
       token: i.id,
       concentration: (o.role === "GM" ? inst?.concentration : undefined) ?? vitals?.conc,
       out: (!!inst && inst.hp <= 0) || undefined,

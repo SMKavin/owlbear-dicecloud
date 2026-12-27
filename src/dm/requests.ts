@@ -1,0 +1,148 @@
+/**
+ * What players want to put on somebody who isn't theirs. On their own
+ * character it's on at once. For a monster or somebody else's character the
+ * DM gets a card (ui/effects/RequestCard.tsx): they add it, change it first,
+ * or say no, and the player hears which. That's only about what nothing else
+ * decides: where there's a save or an attack, the rolls say who has it
+ * (callStore.ts).
+ *
+ * The DM's browser keeps this rule, whatever a player's page offers.
+ */
+import OBR, { type Item } from "@owlbear-rodeo/sdk";
+import { type Answer, type Cast, type Whose, ask } from "../obr/ask";
+import { letGo } from "../obr/casters";
+import { inOwlbear, notify, whenReady } from "../obr/env";
+import { readLink, readVitals } from "../obr/ids";
+import type { PartyMember } from "../obr/party";
+import { heldBy, sameEffect } from "../rules";
+import { type Call, type CallDone, type Made, type Parts, callTitle, plainly, whoOf } from "./calls";
+import { alsoMade, changeCall, dropCall, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
+import { loadCombat, whoIs } from "./fightStore";
+import { readInstance } from "./instances";
+import { needsConcentration, tellCaster } from "./placing";
+import type { DmSettings } from "./tokens";
+
+/** Whose a creature is, for the player who wants something on it: their own, another player's character, or the DM's. */
+export type Side = "own" | "player" | "dm";
+
+/** Whether the DM is asked before a player's effect goes on it. */
+export const isAsked = (rule: DmSettings["playerEffects"], side: Side): boolean => side !== "own" && (rule === "ask" || (rule === "monsters" && side === "dm"));
+
+/** What stays of a cast on those it gets. */
+export const effectOf = (cast: Cast) => ({ ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined }) as NonNullable<Call["cast"]>;
+
+const keyOf = (w: Whose | undefined) => w?.token ?? w?.character ?? w?.combatant ?? w?.name;
+/** The same effect from the same one on the same ones. */
+function same(call: Call, cast: Cast, player: string): boolean {
+  if (!call.request || call.done || call.player?.id !== player || !call.cast) return false;
+  const about = (c: Partial<Cast> | undefined, who: readonly Whose[]) => JSON.stringify(plainly([c?.name, c?.pick, c?.level, c?.num, c?.own, c?.conds, c?.note, keyOf(c?.source), who.map(keyOf).sort()]));
+  const { cast: was, who } = call.wanted ?? call;
+  return about(was, who.map((w) => w.whose)) === about(cast, cast.targets);
+}
+
+/**
+ * Ask the DM. `joined`: the same casting is on some of the player's own
+ * already, so these are to join them.
+ */
+export async function askTheDm(cast: Cast, parts: Parts, player: { id: string; name: string }, joined: boolean): Promise<Answer> {
+  const title = callTitle(cast);
+  const names = whoOf({ who: cast.targets.map((whose) => ({ whose })) });
+  const state = joined ? await loadCombat() : undefined;
+  const source = state && cast.source && whoIs(state, cast.source)?.id;
+  const joins = source ? state!.effects.filter((e) => e.source === source && e.concentration && !e.place && sameEffect(e.name, cast.name)).slice(-1)[0]?.id : undefined;
+  // Pressed twice, or cast again while it waits: that's one card
+  const open = (await loadCalls()).find((c) => same(c, cast, player.id));
+  if (open) {
+    await changeCall(open.id, { cast: effectOf(cast), joins });
+    return { ok: true, waits: true, about: open.id, text: `Still waiting for the GM: ${title} for ${names}.` };
+  }
+  const maybe = `${player.name} asks: ${title} on ${names}.`;
+  const call = await openCall({ ...parts, title, source: cast.source, player, dc: cast.dc, cast: effectOf(cast), targets: cast.targets, maybe, request: true, joins });
+  void notify(`${maybe} Say yes or no on the turn order page.`, "INFO");
+  return { ok: true, waits: true, about: call.id, text: `Asked the GM: ${title} for ${names}.` };
+}
+
+/** The player doesn't want it any more. */
+export async function takeBackRequest(id: string, by: string): Promise<boolean> {
+  const call = (await loadCalls()).find((c) => c.id === id);
+  if (!call?.request || call.done || call.busy || call.player?.id !== by) return false;
+  await dropCall(id);
+  return true;
+}
+
+/** The DM says no. Whoever cast it has nothing to concentrate on then. */
+export const refuse = (id: string): Promise<void> => refuseCall(id, letConcentrationGo);
+
+/**
+ * The DM changed it first: that's what goes on them now. Undone, it waits
+ * again as the player asked for it.
+ */
+export async function settleChanged(call: Call, cast: Cast): Promise<CallDone> {
+  const same = !!call.cast && sameEffect(call.cast.name, cast.name) && keyOf(call.source) === keyOf(cast.source);
+  const done = await settleAs(call.id, {
+    title: callTitle(cast),
+    source: cast.source,
+    dc: cast.dc,
+    who: cast.targets.map((whose) => ({ whose })),
+    cast: { ...effectOf(cast), since: same ? call.cast!.since : undefined },
+    harm: same ? call.harm : undefined,
+    secret: cast.secret,
+    joins: same ? call.joins : undefined,
+  });
+  if (!done) throw new Error("That isn't asked any more.");
+  if (!same) await alsoMade(call.id, await letConcentrationGo(call));
+  return done;
+}
+
+/** The DM made something of it that somebody has to roll for first: that's asked on its own, and its player hears of it. */
+export async function rollInstead(call: Call, title: string, secret: boolean): Promise<void> {
+  await dropCall(call.id);
+  const asked = `${call.title} on ${whoOf(call)}`;
+  if (call.player) void ask(call.player.id, { op: "told", text: secret ? `The GM takes it from here: ${asked}.` : `The GM makes it ${title} instead of ${asked}: the rolls decide.` }).catch(() => undefined);
+}
+
+/** A caster who concentrates on what the DM said no to stops, unless the same casting is on somebody else. */
+async function letConcentrationGo({ id, cast, player }: Call): Promise<Made[]> {
+  const source = cast?.source;
+  if (!cast || !source?.character || !player || !needsConcentration(cast)) return [];
+  const held = heldBy(cast.name);
+  const is = (e: { name: string }) => sameEffect(heldBy(e.name), held);
+  const others = (await loadCalls()).some((c) => c.id !== id && !c.done && !!c.cast && c.source?.character === source.character && needsConcentration(c.cast) && is(c.cast));
+  const state = await loadCombat();
+  const caster = state && whoIs(state, source)?.id;
+  if (others || (caster && state.effects.some((e) => e.concentration && e.source === caster && is(e)))) return [];
+  for (const item of await sceneItems()) {
+    const own = readLink(item.metadata)?.characterId === source.character;
+    const fx = readInstance(item)?.fx ?? readVitals(item.metadata)?.fx ?? [];
+    if (fx.some((e) => e.conc && is(e) && (e.by ? e.by.id === source.character : own))) return [];
+  }
+  await tellCaster(source, player.id, { conc: { name: null, was: held } });
+  return [{ on: "focus", source, player: player.id, name: held }];
+}
+
+async function sceneItems(): Promise<readonly Item[]> {
+  if (!inOwlbear) return [];
+  await whenReady();
+  return (await OBR.scene.isReady().catch(() => false)) ? OBR.scene.items.getItems() : [];
+}
+
+/**
+ * A spell somebody waits for the DM's yes with is over once they concentrate
+ * on something else: then there's nothing left to ask. `watched`: there are
+ * some to look after; `again`: look again in a while.
+ */
+export async function followRequests(items: readonly Item[], everyone: readonly PartyMember[]): Promise<{ watched: boolean; again: boolean }> {
+  // (Only those whose sheet said that it concentrates on it when it was cast)
+  const open = (await loadCalls()).filter((c) => c.request && !c.done && !c.busy && c.cast?.since !== undefined && !!c.source?.character && needsConcentration(c.cast));
+  const { over, again } = letGo(
+    open.map((c) => ({ id: c.id, name: c.cast!.name, at: c.at, since: c.cast!.since, conc: true, by: { id: c.source!.character, name: "" } })),
+    items,
+    everyone,
+  );
+  for (const o of over) {
+    const c = open.find((x) => x.id === o.id)!;
+    await dropCall(c.id);
+    if (c.player) void ask(c.player.id, { op: "told", text: `${c.source!.name ?? "Your character"} doesn't concentrate on ${heldBy(c.cast!.name)} any more, so the GM isn't asked about ${whoOf(c)}.` }).catch(() => undefined);
+  }
+  return { watched: open.length > over.length, again };
+}

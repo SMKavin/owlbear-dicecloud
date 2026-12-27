@@ -7,14 +7,16 @@
 import { useState } from "react";
 import type { Call } from "../../dm/calls";
 import { whoOf } from "../../dm/calls";
-import { dropCall, settleCall } from "../../dm/callStore";
+import { settleCall } from "../../dm/callStore";
 import { conditionLabel } from "../../dm/conditionNames";
+import { refuse } from "../../dm/requests";
 import type { Cast } from "../../obr/ask";
 import { concOf, condsOf, findDef, fxLines, lasts, lastsLine, linesOf, paramsOf } from "../../rules";
 import { TokenPicture } from "../components";
 import { useApp } from "../context";
 import { type Creature, creatureOf } from "./creatures";
 import { harmWords } from "./CallCards";
+import { EffectWindow, startOf } from "./EffectWindow";
 import { listNames } from "./words";
 import "./request.css";
 
@@ -32,9 +34,15 @@ export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; length: 
 
 const sentences = (list: readonly string[]) => list.filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`)).join(" ");
 
-export function RequestCard({ call, creatures }: { call: Call; creatures: readonly Creature[] }) {
+/** `onOpen`: the full window opens over the card, or closes, and needs its room. */
+export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures: readonly Creature[]; onOpen?: (open: boolean) => void }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const change = (open: boolean) => {
+    setChanging(open);
+    onOpen?.(open);
+  };
   const run = (fn: () => Promise<unknown>) => {
     setBusy(true);
     void fn()
@@ -67,13 +75,23 @@ export function RequestCard({ call, creatures }: { call: Call; creatures: readon
         <button type="button" className="primary small rq-yes" disabled={busy} onClick={() => run(() => settleCall(call.id))}>
           Add
         </button>
-        <button type="button" className="small" disabled={busy}>
+        <button type="button" className="small" disabled={busy} title="On somebody else, for another time, or something else" onClick={() => change(true)}>
           Change
         </button>
-        <button type="button" className="small" disabled={busy} onClick={() => run(() => dropCall(call.id))}>
+        <button type="button" className="small" disabled={busy} title={`It isn't put on, and ${call.player?.name} hears that`} onClick={() => run(() => refuse(call.id))}>
           No
         </button>
       </div>
+      {changing ? (
+        <EffectWindow
+          request={call}
+          creatures={creatures}
+          targets={call.who.flatMap((w) => creatureOf(creatures, w.whose)?.key ?? [])}
+          source={(call.source && creatureOf(creatures, call.source)?.key) ?? ""}
+          start={startOf(call.cast!)}
+          onClose={() => change(false)}
+        />
+      ) : null}
     </div>
   );
 }

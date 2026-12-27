@@ -164,8 +164,8 @@ function Words({ call }: { call: Call }) {
   );
 }
 
-/** One of them. `bare`: in a window of its own, which has the title already. */
-export function CallCard({ call, bare }: { call: Call; bare?: boolean }) {
+/** One of them. `bare`: in a window of its own, which has the title already. `onOpen`: something bigger opens over it, or closes. */
+export function CallCard({ call, bare, onOpen }: { call: Call; bare?: boolean; onOpen?: (open: boolean) => void }) {
   const app = useApp();
   const creatures = useCreatures();
   const [busy, setBusy] = useState(false);
@@ -199,8 +199,8 @@ export function CallCard({ call, bare }: { call: Call; bare?: boolean }) {
             <Words call={call} />
           </div>
           <span className="call-end">
-            {done.hp?.length || done.made?.length ? (
-              <button type="button" className="link-btn small" disabled={busy} title="Give the hit points back and take the effect off. You can then change how it went" onClick={() => run(() => undoCall(call.id))}>
+            {done.hp?.length || done.made?.length || done.refused ? (
+              <button type="button" className="link-btn small" disabled={busy} title={call.request ? "It waits for your answer again" : "Give the hit points back and take the effect off. You can then change how it went"} onClick={() => run(() => undoCall(call.id))}>
                 Undo
               </button>
             ) : null}
@@ -213,7 +213,7 @@ export function CallCard({ call, bare }: { call: Call; bare?: boolean }) {
     );
   }
 
-  if (call.request && call.cast) return <RequestCard call={call} creatures={creatures} />;
+  if (call.request && call.cast) return <RequestCard call={call} creatures={creatures} onOpen={onOpen} />;
   if (call.whose) return <WhoseCard call={call} />;
 
   if (call.maybe) {

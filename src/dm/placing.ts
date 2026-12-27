@@ -8,18 +8,21 @@ import OBR, { type Item } from "@owlbear-rodeo/sdk";
 import { type Cast, NoAnswer, type Whose, ask } from "../obr/ask";
 import { inOwlbear, whenReady } from "../obr/env";
 import { readLink } from "../obr/ids";
+import type { SheetNote } from "../obr/inbox";
 import { type PartyMember, getPartyMembers, hasCharacter } from "../obr/party";
 import { concOf, findDef, heldBy, paramsOf, titleOf } from "../rules";
 import { type OwnEffect, newEffectId, ownFrom } from "../sheet/ownEffects";
 import { loadCharacters } from "../storage";
 import type { Made } from "./calls";
 import { type CombatState, type NewEffect, effectFrom } from "./combat";
-import { endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, startEffects, tellSheet, whoIs } from "./fightStore";
+import { endEffect, endMonsterEffects, giveMonster, loadCombat, setConcentrationOn, setEffectTargets, startEffects, tellSheet, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 
 export interface Put {
   /** Names of those it's on now. */
   on: string[];
+  /** The same, as they were told. */
+  got: Whose[];
   /** Who it isn't on, and why. */
   off: string[];
   /** Where it went, to take it back. */
@@ -29,11 +32,25 @@ export interface Put {
 /** Take an effect back from where it was put: it was a mistake, so nothing follows on it. */
 export async function takeBack(made: readonly Made[]): Promise<void> {
   for (const m of made) {
-    if (m.on === "fight") await endEffect(m.id, true);
+    if (m.on === "fight") await endFor(m.id, m.who);
+    else if (m.on === "focus") await tellCaster(m.source, m.player, { conc: { name: m.name } });
     else if (m.on === "monster") await endMonsterEffects(m.token, [m.id]);
     else if (m.token) await tellSheet(m.token, { end: [m.id] });
     else if (m.player) await ask(m.player, { op: "sheet", character: m.character, note: { end: [m.id] } }).catch(() => undefined);
   }
+}
+
+/** An effect of the fight, for these of those it's on, or for everyone. */
+async function endFor(id: string, who?: readonly string[]) {
+  const left = who && (await loadCombat())?.effects.find((e) => e.id === id)?.targets.filter((t) => !who.includes(t));
+  await (left?.length ? setEffectTargets(id, left) : endEffect(id, true));
+}
+
+/** Something for the sheet of whoever cast it: straight to its player, or by its token for when they're back. */
+export async function tellCaster(source: Whose, player: string, note: Omit<SheetNote, "id" | "t">): Promise<void> {
+  if (!source.character) return;
+  const answer = await ask(player, { op: "sheet", character: source.character, note }).catch(() => undefined);
+  if (!answer?.ok && source.token) await tellSheet(source.token, note);
 }
 
 /** An effect for combatants, as somebody told it. */
@@ -116,14 +133,21 @@ async function putAlone(cast: Cast, target: Whose, items: readonly Item[]): Prom
   }
 }
 
-/** Put an effect on creatures. */
-export async function putEffect(cast: Cast): Promise<Put> {
-  const out: Put = { on: [], off: [], made: [] };
+/** Put an effect on creatures. `joins`: the same casting has it on somebody in the fight already, and these are added there. */
+export async function putEffect(cast: Cast, joins?: string): Promise<Put> {
+  const out: Put = { on: [], got: [], off: [], made: [] };
   if (!inOwlbear) throw new Error("This works in an Owlbear room.");
   await whenReady();
   const state = await loadCombat();
   const { fighting, alone, source } = inTheFight(state, cast);
-  if (fighting.length) {
+  // (Another one that needs concentration would end the first)
+  const there = joins ? state?.effects.find((e) => e.id === joins && e.concentration) : undefined;
+  if (fighting.length && there) {
+    const more = fighting.filter((t) => !there.targets.includes(t));
+    if (more.length) await setEffectTargets(there.id, [...there.targets, ...more]);
+    out.made.push({ on: "fight", id: there.id, who: more });
+    out.on.push(...state!.combatants.filter((c) => fighting.includes(c.id)).map((c) => c.name));
+  } else if (fighting.length) {
     const r = await startEffects(effectsOf(cast, { targets: fighting, source }), cast.since);
     const names = new Map(r?.state.combatants.map((c) => [c.id, c.name]));
     for (const e of r?.result ?? []) {
@@ -131,6 +155,7 @@ export async function putEffect(cast: Cast): Promise<Put> {
       out.on.push(...e.targets.map((t) => names.get(t) ?? "someone"));
     }
   }
+  if (fighting.length) out.got.push(...cast.targets.filter((t) => !alone.includes(t)));
   if (alone.length) {
     const items = (await OBR.scene.isReady()) ? await OBR.scene.items.getItems() : [];
     for (const t of alone) {
@@ -139,6 +164,7 @@ export async function putEffect(cast: Cast): Promise<Put> {
       else {
         out.made.push(done);
         out.on.push(t.name ?? "someone");
+        out.got.push(t);
       }
     }
   }

@@ -117,6 +117,10 @@ async function asks(who: FakePlayer, what: AskWhat, claims = who.id): Promise<An
   }
   return undefined;
 }
+/** The DM says yes to what players asked for. */
+const yes = async () => {
+  for (const c of await loadCalls()) if (c.request && !c.done) await settleCall(c.id);
+};
 const cast = (name: string, targets: string[], more: Partial<Cast> = {}): AskWhat => ({ op: "cast", cast: { name, source: whose("ann"), targets: targets.map((t) => whose(t)), ...more } });
 
 describe("what players ask of the GM's browser", () => {
@@ -125,9 +129,10 @@ describe("what players ask of the GM's browser", () => {
     stop = hostAsks();
   });
 
-  it("puts a spell for friends on them right away, with its caster's concentration", async () => {
+  it("puts a spell for friends on them once the DM says yes, with its caster's concentration", async () => {
     const answer = await asks(ANN, cast("Bless", ["ann", "ben"], { level: 1 }));
-    expect(answer).toEqual({ ok: true, text: "Bless on ann and ben." });
+    expect(answer).toMatchObject({ ok: true, waits: true, text: "Bless on ann. Asked the GM: Bless for ben." });
+    await yes();
     const [e] = (await loadCombat())!.effects;
     expect(e).toMatchObject({ name: "Bless", concentration: true, source: await idOf("ann"), targets: [await idOf("ann"), await idOf("ben")], turnsLeft: 10 });
     // Her sheet hears of it
@@ -210,6 +215,7 @@ describe("what players ask of the GM's browser", () => {
     await asks(ANN, cast("Greater Invisibility", ["ann"]));
     await asks(BEN, { op: "cast", cast: { name: "Invisibility", source: whose("ben"), targets: [whose("ben"), whose("ann")] } });
     await asks(BEN, { op: "cast", cast: { name: "Bardic Inspiration", pick: "d6", source: whose("ben"), targets: [whose("ann")] } });
+    await yes();
     const inspiration = (await loadCombat())!.effects.find((e) => e.name === "Bardic Inspiration")!.id;
     // Greater Invisibility stays through attacks; the other one ends for her alone
     const answer = await asks(ANN, { op: "did", who: whose("ann"), what: ["attack"], used: [inspiration] });
@@ -236,6 +242,7 @@ describe("what players ask of the GM's browser", () => {
 
   it("lets a player end what's on their character or from it, and nobody else's", async () => {
     await asks(ANN, cast("Bless", ["ann", "ben"]));
+    await yes();
     const [e] = (await loadCombat())!.effects;
     expect(await asks(BEN, { op: "end", effect: e.id, who: whose("ann") })).toMatchObject({ ok: false });
     expect(await asks(BEN, { op: "end", effect: e.id, who: whose("ben") })).toEqual({ ok: true });
@@ -512,6 +519,7 @@ describe("an effect somebody has, changed from a page", () => {
     stop = hostAsks();
     await fight(hero("ann", "p1"), hero("ben", "p2"), ogre("o1"));
     await asks(ANN, cast("Bless", ["ann", "ben"]));
+    await yes();
     const [{ id }] = (await loadCombat())!.effects;
     await asks(BEN, { op: "end", effect: id, who: whose("ben") });
     expect(await asks(ANN, { op: "back", effect: id })).toMatchObject({ ok: false });
