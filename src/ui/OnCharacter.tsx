@@ -37,7 +37,7 @@ import "./onCharacter.css";
 export const OnCharacterContext = createContext<OnCharacter & { scores?: Partial<Record<Ability, number>> }>(NOTHING_ON);
 
 /** One thing that's on the character: what it is, how long it lasts, what it does, and a button to be rid of it. */
-function EffectRow({ name, about, does, tone, concentrating, note, onOpen, end }: { name: string; about?: readonly string[]; does?: string; tone?: "good" | "bad"; concentrating?: boolean; /** Why it doesn't count here. */ note?: string; onOpen?: () => void; end?: { label: string; title: string; run: () => Promise<void> } }) {
+function EffectRow({ name, about, does, tone, concentrating, note, aside, onOpen, end }: { name: string; about?: readonly string[]; does?: string; tone?: "good" | "bad"; concentrating?: boolean; /** Why it doesn't count here. */ note?: string; /** Worth knowing, but nothing's wrong. */ aside?: string; onOpen?: () => void; end?: { label: string; title: string; run: () => Promise<void> } }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
   const main = (
@@ -53,6 +53,7 @@ function EffectRow({ name, about, does, tone, concentrating, note, onOpen, end }
         </span>
         {does ? <span className="er-does">{does}</span> : null}
         {note ? <span className="er-note">{note}</span> : null}
+        {aside ? <span className="er-aside">{aside}</span> : null}
     </>
   );
   return (
@@ -133,10 +134,10 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
   const canEnd = store.editable || isGM;
   /** Why something isn't in the numbers here, if it could be. */
   const notCounted = (x: Parameters<typeof situationKey>[0]) => {
-    if (keys.has(situationKey(x)) || !changesNumbers(x)) return undefined;
-    if (on.onSheet.includes(situationKey(x))) return "DiceCloud has it too: the sheet's numbers include it.";
+    if (keys.has(situationKey(x)) || !changesNumbers(x) || on.onSheet.includes(situationKey(x))) return undefined;
     return app.settings.fightEffects ? "Not counted here: you switched that off." : "Not counted: that's off in Settings.";
   };
+  const inTheNumbers = (x: Parameters<typeof situationKey>[0]) => (on.onSheet.includes(situationKey(x)) && !keys.has(situationKey(x)) && changesNumbers(x) ? "DiceCloud has it too: the sheet's numbers include it." : undefined);
   const gone = (text: string, undo: Undo | undefined, back: string) => app.showToast(text, "info", undo && { label: "Undo", run: async () => void (await undo()), done: back });
   return (
     <section className="effects-box on-character" aria-label={`Effects on ${who}`}>
@@ -196,6 +197,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
                 tone={elsewhere ? undefined : toneOf(e.on)}
                 does={sentences(lines) || e.note || plainText(textOf(buffFor(e)?.[0]))}
                 note={there && there.length > 1 ? timesOver(there) : elsewhere ? undefined : notCounted(e.on)}
+                aside={elsewhere || (there && there.length > 1) ? undefined : inTheNumbers(e.on)}
                 onOpen={() => setOpen({ effect: e.id })}
                 end={
                   canEnd
@@ -255,6 +257,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
               tone="bad"
               does={sentences(situationLines(c))}
               note={notCounted(c)}
+              aside={inTheNumbers(c)}
               onOpen={() => setOpen({ condition: c })}
               end={
                 canEnd
