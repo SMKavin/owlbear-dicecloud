@@ -21,7 +21,9 @@ import { PlayerFight } from "./TurnOrder";
 import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
+import { MusicPage } from "./places/MusicPage";
 import { NotesPage } from "./places/NotesPage";
+import { PictureView } from "./places/PictureView";
 import { Places } from "./places/Places";
 import { PlacingBar } from "./places/PlacingBar";
 import { PanelFrame } from "./Panel";
@@ -69,6 +71,8 @@ function Shell() {
         <AskView />
       ) : VIEW === "placing" ? (
         <PlacingBar />
+      ) : VIEW === "picture" ? (
+        <PictureView />
       ) : (
         <PopoverApp />
       )}
@@ -287,6 +291,9 @@ function PanelView({ panel }: { panel: string }) {
   else if (kind === "notes" && isGM) {
     title = name ?? "Notes";
     body = <NotesPage onName={setName} />;
+  } else if (kind === "music" && isGM) {
+    title = name ?? "Music";
+    body = <MusicPage onName={setName} />;
   }
   else if (kind === "monsters" && isGM) body = <MonsterLibrary />;
   else if (kind === "party" && isGM) body = <PartyView />;

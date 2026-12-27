@@ -13,7 +13,7 @@ import { EDGE, ensureLayer } from "./dragLayer";
 
 export { EDGE };
 
-/** "fight", "log", "encounters", "places", "notes" (a page of the DM's vault), "monsters", "party", "sheet" (the open character), "monster:<token id>", or a character's sheet (see sheetPanel). */
+/** "fight", "log", "encounters", "places", "notes" (a page of the DM's vault), "music", "monsters", "party", "sheet" (the open character), "monster:<token id>", or a character's sheet (see sheetPanel). */
 export type PanelKey = string;
 
 /** A character's sheet: whose it is and from which token it was opened, if known. */
@@ -46,6 +46,8 @@ const SIZES: Record<string, { width: number; height: number }> = {
   encounters: { width: 400, height: 600 },
   places: { width: 440, height: 680 },
   notes: { width: 580, height: 720 },
+  // YouTube wants its player to be 200 pixels high at least
+  music: { width: 380, height: 296 },
   monsters: { width: 420, height: 640 },
   party: { width: 380, height: 520 },
   sheet: { width: 440, height: 720 },
@@ -58,6 +60,7 @@ export const PANEL_TITLES: Record<string, string> = {
   encounters: "Encounters",
   places: "Places",
   notes: "Notes",
+  music: "Music",
   monsters: "Monsters",
   party: "Party",
   sheet: "Sheet",

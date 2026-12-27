@@ -28,6 +28,8 @@ const manifest = {
     width: 440,
     height: 780,
   },
+  // Without it the DM has to press play a second time, inside the video
+  permissions: [{ name: "autoplay", reason: "Play a place's music when the DM presses its button" }],
 };
 
 if (manifest.description.length > 128) {

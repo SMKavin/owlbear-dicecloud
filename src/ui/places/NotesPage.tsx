@@ -6,12 +6,15 @@
 import { type KeyboardEvent, type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type VaultPage, pageText } from "../../dm/vault";
 import { type CleanPage, cleanPage } from "../../dm/vaultHtml";
+import { openPicture, sharePicture, takePictureAway } from "../../obr/pictures";
 import { onStorageKey } from "../../storage";
 import { Empty, Spinner } from "../components";
 import { useApp } from "../context";
 import { Icon } from "../Icon";
+import { onLinkClick } from "./openLink";
 import { showVault } from "./PageButton";
 import { type Step, TRAIL, openPage, readTrail, useVault, writeTrail } from "./vaultStore";
+import "./media.css";
 import "./notes.css";
 
 export function NotesPage({ onName }: { onName: (name: string) => void }) {
@@ -88,7 +91,15 @@ export function NotesPage({ onName }: { onName: (name: string) => void }) {
     const at = e.target as HTMLElement;
     const link = at.closest<HTMLElement>("[data-page]");
     const to = link && pages.find((p) => p.id === link.dataset.page);
-    if (to) go(to);
+    if (to) return go(to);
+    const share = at.closest<HTMLElement>("button[data-image-url]")?.dataset.imageUrl;
+    if (share) {
+      void sharePicture(share).then(
+        () => app.showToast("The players see it now.", "info", { label: "Take it away", run: takePictureAway }),
+        (err) => app.showToast((err as Error)?.message || String(err), "error"),
+      );
+    } else if (at instanceof HTMLImageElement && !at.closest("a")) void openPicture(at.src, at.alt);
+    else onLinkClick(e);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     const at = e.target as HTMLElement;

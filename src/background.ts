@@ -41,9 +41,11 @@ import { findDef } from "./rules";
 import { situationOf } from "./sheet/onCharacter";
 import { endAfter, endingsOf, followOf, putSelf, stoppedBy } from "./ui/effects/after";
 import { openSheet, restorePanels } from "./ui/panels";
+import { MUSIC } from "./ui/places/music";
 import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
+import { startPictures } from "./obr/pictures";
 import { startRollPrompts } from "./obr/rollPrompt";
 import { startTargetMenu } from "./obr/targetMenu";
 import { forgetPlacing, placingStep, startPlacingKeys } from "./obr/placeKeys";
@@ -441,7 +443,8 @@ async function main() {
     writer: (url) => getLive(url).hangUpWhenIdle(120_000),
   });
   // Panels that were popped out before a reload come back (first: nothing else needs to be set up for them)
-  void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
+  // (Not the music: that starts when the DM presses its button, and not because the page was loaded again)
+  void restorePanels((key) => key !== MUSIC && (player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0])));
   watchLayer();
   // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
   const dm = runWhileGm();
@@ -470,6 +473,7 @@ async function main() {
   startAnswering();
   startRollPrompts(() => player);
   startTargetMenu(() => player);
+  startPictures();
   followMyCharacters({ me: () => player, storeFor, publish: (id, store) => keeper.publishNow(id, store) });
 
   // Share this player's characters with the GM, and keep it current

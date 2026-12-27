@@ -10,9 +10,9 @@ import { showItem } from "../../dm/encounters";
 import { IconButton } from "../components";
 import { useApp } from "../context";
 import { Icon } from "../Icon";
-import { Markdown } from "../Markdown";
 import { CreaturesOf } from "./Creatures";
 import { PagesOf } from "./PageButton";
+import { PlayOf, Text } from "./Text";
 import type { Place, Places } from "./usePlaces";
 
 const TONE: Partial<Record<KeyPart["kind"], string>> = { treasure: "loot", notes: "secret" };
@@ -21,13 +21,13 @@ function Part({ part }: { part: KeyPart }) {
   if (part.kind === "read")
     return part.text ? (
       <div className="pl-read" title="To be read aloud">
-        <Markdown text={part.text} />
+        <Text text={part.text} />
       </div>
     ) : null;
   return (
     <section>
       {part.label ? <h4 className={`pl-h ${TONE[part.kind] ?? ""}`}>{part.label}</h4> : null}
-      <Markdown text={part.text} />
+      <Text text={part.text} />
     </section>
   );
 }
@@ -67,7 +67,7 @@ function PlayersPart({ place, onEdit }: { place: Place; onEdit: () => void }) {
           </button>
         )}
       </div>
-      {key.playerInfo.trim() ? <Markdown text={key.playerInfo} /> : <p className="muted small">What they may know about this place. You share it with one click when they get there.</p>}
+      {key.playerInfo.trim() ? <Text text={key.playerInfo} /> : <p className="muted small">What they may know about this place. You share it with one click when they get there.</p>}
     </section>
   );
 }
@@ -89,7 +89,7 @@ export function PlaceCard({ place, of, onEdit, onVault }: { place: Place; of: Pl
           <IconButton icon="edit" size={17} label="Change the text" onClick={() => onEdit()} />
         </span>
       </header>
-      {parts("play")}
+      {place.text.parts.map((p, i) => (p.kind === "play" ? <PlayOf key={i} part={p} /> : null))}
       {place.text.parts.map((p, i) => (p.kind === "page" && p.text ? <PagesOf key={i} part={p} onVault={onVault} /> : null))}
       {empty ? (
         <p className="muted">

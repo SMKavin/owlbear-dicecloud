@@ -10,6 +10,7 @@ import { inOwlbear } from "../../obr/env";
 import { openInGmVault } from "../../obr/gmVault";
 import { readJSON, writeJSON } from "../../storage";
 import { openPanel, openPanels } from "../panels";
+import { openOver } from "./openLink";
 
 export interface VaultSnapshot {
   pages: readonly VaultPage[];
@@ -58,6 +59,7 @@ export const writeTrail = (steps: Step[]) => void writeJSON(TRAIL, steps.slice(-
 
 export async function openPage(page: VaultPage): Promise<void> {
   if (page.url) {
+    if (openOver(page.url, page.name)) return;
     if (inOwlbear) await openInGmVault(page);
     else window.open(page.url, "_blank", "noopener");
     return;

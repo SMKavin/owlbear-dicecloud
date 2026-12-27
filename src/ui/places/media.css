@@ -1,0 +1,142 @@
+/* The small player (MusicPage.tsx) and a picture over the map (PictureView.tsx) */
+
+.panel-body:has(> .music) {
+  padding: 0;
+  overflow: hidden;
+}
+.music {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.music iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #000;
+}
+.music-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 18px 7px 10px;
+  font-size: 12px;
+}
+.music-foot a {
+  white-space: nowrap;
+}
+
+.pic-window {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  color-scheme: dark;
+  color: #fff;
+  background: rgba(10, 11, 18, 0.86);
+}
+.pic-window img {
+  min-height: 0;
+  max-width: 100%;
+  /* As large as the window lets it, also when it's small itself */
+  flex: 1 1 auto;
+  object-fit: contain;
+}
+.pic-failed {
+  font-size: 16px;
+}
+.pic-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 7px 10px 7px 14px;
+  border-radius: 12px;
+  background: #222639;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.pic-bar button:not(.primary) {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.pic-bar a {
+  color: #cdb6ff;
+  font-size: 13px;
+}
+.pic-name {
+  font-weight: 600;
+}
+
+/* Where a link leads: over the map, or into a new tab */
+.to-link.to-tab::after {
+  content: "\00a0↗";
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+.to-link.to-video::before {
+  content: "▶\00a0";
+  font-size: 0.72em;
+  opacity: 0.8;
+}
+
+/* The music of a place */
+.pl-play {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+  color: #f6b26b;
+}
+:root[data-mode="light"] .pl-play {
+  color: #a85f0f;
+}
+.pl-play > .icon {
+  flex: none;
+}
+.pl-play-one {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.pl-play-group {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-left: 4px;
+}
+.pl-play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  font-size: 13.5px;
+  color: inherit;
+  text-decoration: none;
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-radius: 999px;
+  overflow-wrap: anywhere;
+}
+.pl-play-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  border-color: currentColor;
+}
+.pl-play-btn.on,
+.pl-play-btn.on:hover:not(:disabled) {
+  color: #2b1a05;
+  background: #f6b26b;
+  border-color: #f6b26b;
+}
