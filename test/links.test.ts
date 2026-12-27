@@ -1,6 +1,6 @@
 /** What a web address leads to. */
 import { describe, expect, it } from "vitest";
-import { linkKind, playerUrl, videoOf } from "../src/dm/links";
+import { linkKind, pictureUrl, playerUrl, videoOf } from "../src/dm/links";
 
 describe("links", () => {
   const ID = "xNN7iTA57jM";
@@ -28,8 +28,14 @@ describe("links", () => {
   it("tells pictures from the rest", () => {
     expect(linkKind(`https://youtu.be/${ID}`)).toBe("video");
     expect(linkKind("https://cdn.example.org/a/map%20of%20the%20mill.webp?ex=1&width=900")).toBe("picture");
+    // A browser doesn't show it in a page of ours
+    expect(linkKind("http://example.org/mill.png")).toBe("tab");
     expect(linkKind("https://example.org/gallery")).toBe("tab");
     expect(linkKind("https://example.org/%E0%A4%A")).toBe("tab");
     expect(linkKind("not an address")).toBe("tab");
+  });
+  it("a picture sent to the players' browsers is one on the web, and nothing else", () => {
+    expect(pictureUrl("https://cdn.example.org/mill.png?ex=1")).toBe("https://cdn.example.org/mill.png?ex=1");
+    for (const x of ["javascript:alert(1)", "data:text/html,<b>x</b>", "http://example.org/a.png", "file:///c:/a.png", "mill.png", "", null, { show: "x" }, `https://example.org/${"a".repeat(3000)}`]) expect(pictureUrl(x)).toBeUndefined();
   });
 });

@@ -4,23 +4,13 @@
  * it has in the DM's notes. A browser takes it from a GM alone.
  */
 import OBR from "@owlbear-rodeo/sdk";
+import { pictureUrl } from "../dm/links";
 import { inOwlbear } from "./env";
 import { extensionPath, pluginId } from "./ids";
 import { senderIsGM } from "./rollLog";
 
 export const PICTURE_WINDOW = pluginId("picture");
 const CHANNEL = pluginId("picture");
-
-/** An address that may be shown in a page of ours: a picture on the web. */
-export function pictureUrl(x: unknown): string | undefined {
-  if (typeof x !== "string" || x.length > 2000) return undefined;
-  try {
-    const u = new URL(x);
-    return u.protocol === "https:" ? u.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** Show a picture in this browser. `shown`: the DM shows it, and it has no more than a way to close it. */
 export async function openPicture(url: string, name = "", shown = false): Promise<void> {
@@ -53,6 +43,8 @@ export function startPictures(): () => void {
       if (!isGM) return;
       const url = pictureUrl(m.show);
       if (url) {
+        // (One they haven't closed yet makes room for the next)
+        if (open) await OBR.modal.close(PICTURE_WINDOW).catch(() => undefined);
         open = true;
         await openPicture(url, "", true);
       } else if (m.show === null && open) {

@@ -67,9 +67,16 @@ export function playerUrl(v: Video, music: boolean): string {
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp)$/i;
 
+/** (Only one with https: a browser doesn't show others in a page of ours.) */
 export function isPicture(url: string): boolean {
   const u = parse(url);
-  return !!u && (PICTURE.test(u.pathname) || u.hostname === "images.unsplash.com");
+  return u?.protocol === "https:" && (PICTURE.test(u.pathname) || u.hostname === "images.unsplash.com");
+}
+
+/** An address as one that a picture may be shown from, wherever it came from. */
+export function pictureUrl(x: unknown): string | undefined {
+  const u = typeof x === "string" && x.length <= 2000 ? parse(x) : undefined;
+  return u?.protocol === "https:" ? u.href : undefined;
 }
 
 export type LinkKind = "video" | "picture" | "tab";

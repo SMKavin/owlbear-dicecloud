@@ -1,8 +1,9 @@
 /** A picture large, over the whole map. The DM can show it to the players from here, and take it away again. */
 import { type MouseEvent, useEffect, useState } from "react";
 import OBR from "@owlbear-rodeo/sdk";
+import { pictureUrl } from "../../dm/links";
 import { inOwlbear } from "../../obr/env";
-import { PICTURE_WINDOW, pictureUrl, sharePicture, takePictureAway } from "../../obr/pictures";
+import { PICTURE_WINDOW, sharePicture, takePictureAway } from "../../obr/pictures";
 import { IconButton } from "../components";
 import { useApp } from "../context";
 import { Icon } from "../Icon";

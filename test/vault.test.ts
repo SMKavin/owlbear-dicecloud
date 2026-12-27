@@ -41,6 +41,11 @@ describe("a file of GM Vault", () => {
     expect(texts.get("x/2")).toBe("<p>Two</p>");
   });
 
+  it("gives nothing but its pages: settings, or a token that somebody left in it, aren't kept", () => {
+    const read = readVault(file({ version: 3, settings: { notionToken: "made-up" }, token: "made-up", categories: [folder("A", page("x", "One", { token: "made-up" }))] }));
+    expect(JSON.stringify([read.pages, [...read.texts]])).toBe('[[{"id":"x","name":"One","path":["A"]}],[["x","<p>One</p>"]]]');
+  });
+
   it("says what's wrong with another file", () => {
     expect(() => readVault('- name: "1"\n  description: The Yard')).toThrow(/keys of a scene/);
     expect(() => readVault("PK\u0003\u0004")).toThrow(/isn't a file of GM Vault/);
