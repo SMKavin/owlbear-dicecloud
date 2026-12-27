@@ -21,8 +21,9 @@ export function renderMarkdown(text: string): string {
   ensureHook();
   const html = marked.parse(text ?? "", { async: false }) as string;
   return DOMPurify.sanitize(html, {
-    FORBID_TAGS: ["style", "iframe", "form", "input", "script", "object", "embed"],
-    FORBID_ATTR: ["style", "onerror", "onclick"],
+    // (A class or an id of ours could lay it over the whole window, and sound would start by itself)
+    FORBID_TAGS: ["style", "iframe", "form", "input", "script", "object", "embed", "audio", "video", "source", "dialog"],
+    FORBID_ATTR: ["style", "onerror", "onclick", "class", "id"],
   });
 }
 

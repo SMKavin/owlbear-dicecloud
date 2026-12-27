@@ -1,0 +1,262 @@
+/* A page of the DM's vault (NotesPage.tsx). Its own colours come with its text; the rest looks like GM Vault. */
+
+/* To the panel's edges, so the way back sticks to its top */
+.panel-body:has(> .vault) {
+  padding: 0;
+}
+.vault {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.vp-back {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 12px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--primary-light);
+  background: var(--paper);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.vp-back:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 14%, var(--paper));
+}
+:root[data-mode="light"] .vp-back {
+  color: var(--primary-dark);
+}
+.vp-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-page {
+  /* Whatever a page's text does, it stays inside */
+  contain: paint;
+  --page-line: rgba(255, 255, 255, 0.13);
+  --page-tint: rgba(255, 255, 255, 0.05);
+  --page-muted: rgba(255, 255, 255, 0.62);
+  flex: 1;
+  width: 100%;
+  max-width: 800px;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: 4px 20px 60px;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+:root[data-mode="light"] .vault-page {
+  --page-line: rgba(0, 0, 0, 0.16);
+  --page-tint: rgba(0, 0, 0, 0.04);
+  --page-muted: rgba(0, 0, 0, 0.62);
+}
+/* Colours made for a dark page can't be read on white */
+:root[data-mode="light"] .vault:has(.made-dark) {
+  background: #222639;
+}
+:root[data-mode="light"] .vault-page.made-dark {
+  --page-line: rgba(255, 255, 255, 0.13);
+  --page-tint: rgba(255, 255, 255, 0.05);
+  --page-muted: rgba(255, 255, 255, 0.62);
+  --primary-dark: #bb99ff;
+  color: #fff;
+  color-scheme: dark;
+}
+
+.vault-page h1,
+.vault-page h2,
+.vault-page h3,
+.vault-page h4,
+.vault-page h5,
+.vault-page h6 {
+  line-height: 1.25;
+  font-weight: 700;
+}
+.vault-page h1 {
+  font-size: 30px;
+  margin: 18px 0 12px;
+}
+.vault-page h2 {
+  font-size: 22px;
+  margin: 26px 0 10px;
+}
+.vault-page h3 {
+  font-size: 19px;
+  margin: 20px 0 8px;
+}
+.vault-page :is(h4, h5, h6) {
+  font-size: 17px;
+  margin: 16px 0 6px;
+}
+.vault-page p {
+  margin: 8px 0;
+}
+.vault-page :is(ul, ol) {
+  margin: 6px 0;
+  padding-left: 24px;
+}
+.vault-page li {
+  margin: 3px 0;
+}
+.vault-page img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.vault-page a img {
+  cursor: pointer;
+}
+.vault-page hr,
+.vault-page .notion-divider {
+  border: 0;
+  border-top: 1px solid var(--page-line);
+  margin: 14px 0;
+}
+.vault-page blockquote,
+.vault-page .notion-quote {
+  margin: 10px 0;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--page-line);
+  color: var(--page-muted);
+}
+.vault-page .notion-callout {
+  display: flex;
+  gap: 12px;
+  margin: 14px 0;
+  padding: 14px;
+  border-radius: 6px;
+  border-left: 3px solid var(--page-line);
+  background: var(--page-tint);
+}
+.vault-page .notion-callout-icon {
+  font-size: 22px;
+  line-height: 1.1;
+}
+.vault-page .notion-callout-content {
+  flex: 1;
+  min-width: 0;
+}
+.vault-page :is(pre, .notion-code) {
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  background: var(--page-tint);
+}
+.vault-page :is(code, kbd, .notion-text-code) {
+  font-family: ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+.vault-page :not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--page-tint);
+}
+.vault-page table {
+  width: 100%;
+  margin: 12px 0;
+  border-collapse: collapse;
+  font-size: 15px;
+}
+.vault-page :is(th, td) {
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+  border: 1px solid var(--page-line);
+}
+.vault-page th {
+  font-weight: 600;
+  background: var(--page-tint);
+}
+.vault-page details {
+  margin: 6px 0;
+}
+.vault-page summary {
+  cursor: pointer;
+  padding: 3px 0;
+}
+.vault-page summary :is(h1, h2, h3, h4) {
+  display: inline;
+  margin: 0;
+}
+.vault-page details > :not(summary) {
+  margin-left: 18px;
+}
+.vault-page .notion-column-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+.vault-page .notion-column {
+  flex: 1;
+  min-width: 180px;
+}
+.vault-page .notion-image-container {
+  position: relative;
+}
+.vault-page .notion-image-caption {
+  margin-top: 4px;
+  text-align: center;
+  font-size: 14px;
+  color: var(--page-muted);
+}
+/* Hidden from everybody by a tag in Notion */
+.vault-page :is(.notion-hidden, .notion-tag-hidden) {
+  display: none !important;
+}
+.vault-page .vp-video {
+  aspect-ratio: 16 / 9;
+  margin: 12px 0;
+}
+.vault-page .vp-video iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 8px;
+}
+
+/* Links between pages, and out of them */
+.vp-page-link {
+  cursor: pointer;
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 3px;
+}
+.vp-page-link:hover {
+  text-decoration-color: currentColor;
+  background: var(--page-tint);
+}
+.vp-tab {
+  margin-left: 2px;
+  padding: 0 3px;
+  font-size: 0.85em;
+  color: var(--page-muted);
+  text-decoration: none;
+}
+.vp-tab:hover {
+  color: inherit;
+}
+.vp-gone {
+  color: var(--page-muted);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* The button under a picture that the players are being shown */
+.vault-page button.on {
+  color: var(--primary);
+  border-color: var(--primary);
+}

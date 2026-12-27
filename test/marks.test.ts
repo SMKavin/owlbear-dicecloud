@@ -168,7 +168,7 @@ describe("a monster changed twice at once", () => {
 
 describe("plurals", () => {
   it("are right for monsters' names", () => {
-    const words = { Goblin: "Goblins", Wolf: "Wolves", Dwarf: "Dwarves", Thief: "Thieves", Mummy: "Mummies", Human: "Humans", Shaman: "Shamans", "Fish Man": "Fish Men", Lich: "Liches", Ape: "Apes", Donkey: "Donkeys", Octopus: "Octopuses" };
+    const words = { Goblin: "Goblins", Wolf: "Wolves", Dwarf: "Dwarves", Thief: "Thieves", Mummy: "Mummies", Human: "Humans", Shaman: "Shamans", "Fish Man": "Fish Men", Lich: "Liches", Ape: "Apes", Donkey: "Donkeys", Octopus: "Octopuses", "Swarm of Rats": "Swarms of Rats" };
     for (const [one, many] of Object.entries(words)) expect(plural(one)).toBe(many);
   });
 });

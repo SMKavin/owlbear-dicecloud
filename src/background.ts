@@ -24,10 +24,10 @@ import { alone } from "./obr/alone";
 import { VitalsKeeper } from "./obr/vitals";
 import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
 import { startSheetSharing, startStateSharing } from "./obr/sheetShare";
-import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
+import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON, writeTab } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
 import type { LocalState } from "./sheet/state";
-import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background";
+import { runWhileGm, setupCombatMenu, setupMonsterMenus, setupPlaceMenu } from "./dm/background";
 import { MONSTER_KEY } from "./dm/instances";
 import { type CombatState, fightView } from "./dm/combat";
 import { answerAsks } from "./obr/ask";
@@ -40,12 +40,14 @@ import { getSceneSnapshot, subscribeScene } from "./ui/sceneStore";
 import { findDef } from "./rules";
 import { situationOf } from "./sheet/onCharacter";
 import { endAfter, endingsOf, followOf, putSelf, stoppedBy } from "./ui/effects/after";
-import { openSheet, restorePanels } from "./ui/panels";
+import { MUSIC, MUSIC_NOW, openSheet, restorePanels } from "./ui/panels";
 import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
+import { startPictures } from "./obr/pictures";
 import { startRollPrompts } from "./obr/rollPrompt";
 import { startTargetMenu } from "./obr/targetMenu";
+import { forgetPlacing, placingStep, startPlacingKeys } from "./obr/placeKeys";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
 
@@ -409,6 +411,11 @@ function onMessage(message: FrameMessage) {
     const { link, image, cells } = message;
     void startPlacing({ link, image, cells }).catch((err) => void notify(`Couldn't start placing the token: ${(err as Error)?.message || err}`, "ERROR"));
   }
+  if (message.type === "place-keys") {
+    const { keys, hidden, written } = message;
+    void startPlacingKeys({ keys, hidden, written }).catch((err) => void notify(`Couldn't put the places on the map: ${(err as Error)?.message || err}`, "ERROR"));
+  }
+  if (message.type === "placing") placingStep(message.step);
 }
 
 async function main() {
@@ -435,7 +442,8 @@ async function main() {
     writer: (url) => getLive(url).hangUpWhenIdle(120_000),
   });
   // Panels that were popped out before a reload come back (first: nothing else needs to be set up for them)
-  void restorePanels((key) => player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0]));
+  // (Not the music: that starts when the DM presses its button, and not because the page was loaded again)
+  void restorePanels((key) => key !== MUSIC && (player?.role === "GM" || ["fight", "log", "sheet"].includes(key.split(":")[0])));
   watchLayer();
   // The DM's tools (monster HP under tokens, copied monsters) run only for the GM
   const dm = runWhileGm();
@@ -457,11 +465,15 @@ async function main() {
   await setupContextMenu(player);
   await setupMonsterMenus();
   await setupCombatMenu();
+  await setupPlaceMenu();
+  forgetPlacing();
+  writeTab(MUSIC_NOW, null);
   watchTurns();
   startTurnMarks(() => player?.role === "GM");
   startAnswering();
   startRollPrompts(() => player);
   startTargetMenu(() => player);
+  startPictures();
   followMyCharacters({ me: () => player, storeFor, publish: (id, store) => keeper.publishNow(id, store) });
 
   // Share this player's characters with the GM, and keep it current

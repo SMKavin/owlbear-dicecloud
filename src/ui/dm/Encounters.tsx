@@ -36,6 +36,7 @@ import { conditionLabel } from "../../dm/conditionNames";
 import { conditionsByToken } from "../../dm/conditions";
 import { openPanel } from "../panels";
 import type { LocationKey } from "../../obr/locationKeys";
+import { placeName } from "../../dm/keyText";
 import { extensionPath, pluginId } from "../../obr/ids";
 
 
@@ -111,10 +112,10 @@ function Difficulty({ monsters, levels }: { monsters: Monster[]; levels: number[
 }
 
 /** "3 Goblins, Bugbear" */
-function crowd(members: Item[], instances: Map<string, MonsterInstance>): string {
+export function crowd(members: Item[]): string {
   const counts = new Map<string, number>();
   for (const m of members) {
-    const inst = instances.get(m.id);
+    const inst = readInstance(m);
     const name = inst ? inst.monsterName || inst.name.replace(/\s+\d+$/, "") : m.name || "Token";
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
@@ -258,7 +259,7 @@ function EncounterCard({
           ))}
           {s.members.length > 6 ? <span className="muted small">+{s.members.length - 6}</span> : null}
         </span>
-        <span className="enc-crowd small">{s.members.length ? crowd(s.members, instances) : "No tokens yet: select some and choose “Add the selected tokens”."}</span>
+        <span className="enc-crowd small">{s.members.length ? crowd(s.members) : "No tokens yet: select some and choose “Add the selected tokens”."}</span>
         <Difficulty monsters={statBlocks} levels={levels} />
       </button>
 
@@ -266,7 +267,7 @@ function EncounterCard({
         <div className="enc-loc small">
           <Icon name="place" size={14} />
           <button type="button" className="link-btn" onClick={() => run(() => showItem(s.location!.id))} title="Show this location on the map">
-            {s.location.name}
+            {placeName(s.location)}
           </button>
           {s.location.playerVisible ? <span className="tag">players see its notes</span> : null}
         </div>
@@ -315,7 +316,7 @@ function EncounterCard({
               <option value="">{locations.length ? "None" : "No Map Location Keys on this map"}</option>
               {locations.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.name}
+                  {placeName(l)}
                 </option>
               ))}
             </select>

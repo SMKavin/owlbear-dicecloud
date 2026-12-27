@@ -562,7 +562,7 @@ async function receiveSealed(message: SealedMessage, me: PlayerInfo, connectionI
   }
 }
 
-async function senderIsGM(connectionId: string | undefined): Promise<boolean> {
+export async function senderIsGM(connectionId: string | undefined): Promise<boolean> {
   if (!connectionId) return false;
   try {
     const players = await OBR.party.getPlayers();

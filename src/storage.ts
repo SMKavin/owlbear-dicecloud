@@ -44,6 +44,24 @@ export function removeKey(key: string) {
   }
 }
 
+/** The same for this tab alone: two tabs of the same room each play their own music. (onStorageKey hears of these too.) */
+export function readTab<T>(key: string, fallback: T): T {
+  try {
+    const raw = sessionStorage.getItem(PREFIX + key);
+    return raw === null ? fallback : (JSON.parse(raw) as T);
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeTab(key: string, value: unknown) {
+  try {
+    sessionStorage.setItem(PREFIX + key, JSON.stringify(value ?? null));
+  } catch (err) {
+    console.warn("Couldn't save to session storage", err);
+  }
+}
+
 /** Listen for changes made by other frames of this extension (popover, modal, background). */
 export function onStorageKey(key: string, listener: () => void): () => void {
   const handler = (e: StorageEvent) => {

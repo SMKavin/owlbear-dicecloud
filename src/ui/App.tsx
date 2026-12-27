@@ -21,6 +21,11 @@ import { PlayerFight } from "./TurnOrder";
 import { EncounterPicker, Encounters } from "./dm/Encounters";
 import { MonsterLibrary } from "./dm/MonsterLibrary";
 import { InstanceSheet } from "./dm/CombatSheet";
+import { MusicPage } from "./places/MusicPage";
+import { NotesPage } from "./places/NotesPage";
+import { PictureView } from "./places/PictureView";
+import { Places } from "./places/Places";
+import { PlacingBar } from "./places/PlacingBar";
 import { PanelFrame } from "./Panel";
 import { OutdatedNote } from "./OutdatedNote";
 import { Safe } from "./Safe";
@@ -64,6 +69,10 @@ function Shell() {
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
       ) : VIEW === "ask" ? (
         <AskView />
+      ) : VIEW === "placing" ? (
+        <PlacingBar />
+      ) : VIEW === "picture" ? (
+        <PictureView />
       ) : (
         <PopoverApp />
       )}
@@ -105,18 +114,18 @@ function Shell() {
 }
 
 /** The top-level pages: one bar across the top of the extension. */
-type Page = "sheet" | "fight" | "encounters" | "monsters" | "party" | "log";
+type Page = "sheet" | "fight" | "encounters" | "places" | "monsters" | "party" | "log";
 type Screen = Page | "import" | "settings";
 
-const PAGE_ICON: Record<Page, string> = { sheet: "sheet", fight: "swords", encounters: "map", monsters: "monster", party: "public", log: "log" };
-const PAGE_LABEL: Record<Page, string> = { sheet: "Sheet", fight: "Turn order", encounters: "Encounters", monsters: "Monsters", party: "Party", log: "Log" };
-const THE_PAGE: Record<Page, string> = { sheet: "The sheet", fight: "The turn order", encounters: "The encounters page", monsters: "The monsters page", party: "The party page", log: "The log" };
-const GM_PAGES: Page[] = ["sheet", "fight", "encounters", "monsters", "party", "log"];
+const PAGE_ICON: Record<Page, string> = { sheet: "sheet", fight: "swords", encounters: "map", places: "place", monsters: "monster", party: "public", log: "log" };
+const PAGE_LABEL: Record<Page, string> = { sheet: "Sheet", fight: "Turn order", encounters: "Encounters", places: "Places", monsters: "Monsters", party: "Party", log: "Log" };
+const THE_PAGE: Record<Page, string> = { sheet: "The sheet", fight: "The turn order", encounters: "The encounters page", places: "The places page", monsters: "The monsters page", party: "The party page", log: "The log" };
+const GM_PAGES: Page[] = ["sheet", "fight", "encounters", "places", "monsters", "party", "log"];
 const PLAYER_PAGES: Page[] = ["sheet", "fight", "log"];
 
 function AppNav({ page, pages, onPage, badge }: { page: Page | undefined; pages: Page[]; onPage: (p: Page) => void; badge: Partial<Record<Page, ReactNode>> }) {
   return (
-    <nav className="app-nav" aria-label="Pages">
+    <nav className={`app-nav ${pages.length > 6 ? "seven" : ""}`} aria-label="Pages">
       <div className="app-nav-pages" role="tablist">
         {pages.map((p) => (
           <button
@@ -208,6 +217,7 @@ function PopoverApp() {
   let body: ReactNode;
   if (current === "fight") body = isGM ? <DmFight /> : <PlayerFight />;
   else if (current === "encounters") body = <Encounters />;
+  else if (current === "places") body = <Places />;
   else if (current === "monsters") body = <MonsterLibrary />;
   else if (current === "party") body = <PartyView />;
   else if (current === "log") body = <LogPage store={store} />;
@@ -277,6 +287,14 @@ function PanelView({ panel }: { panel: string }) {
     body = isGM ? <DmFight compact /> : <PlayerFight />;
   } else if (kind === "log") body = <LogPage store={store} />;
   else if (kind === "encounters" && isGM) body = <Encounters />;
+  else if (kind === "places" && isGM) body = <Places />;
+  else if (kind === "notes" && isGM) {
+    title = name ?? "Notes";
+    body = <NotesPage onName={setName} />;
+  } else if (kind === "music" && isGM) {
+    title = name ?? "Music";
+    body = <MusicPage onName={setName} />;
+  }
   else if (kind === "monsters" && isGM) body = <MonsterLibrary />;
   else if (kind === "party" && isGM) body = <PartyView />;
   else if (kind === "monster" && isGM && arg) {

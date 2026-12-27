@@ -25,6 +25,9 @@ export function tidyNumber(n: number | undefined, digits = 2): string {
 /** "Goblin" → "Goblins", "Harpy" → "Harpies", "Wolf" → "Wolves": enough for creature names. */
 export function plural(name: string): string {
   const n = name.trim();
+  // "Swarm of Rats" → "Swarms of Rats"
+  const of = /^(\S+)( of .+)$/i.exec(n);
+  if (of) return plural(of[1]) + of[2];
   if (/man$/i.test(n) && !/(?:hu|sha|cai|talis|ger|ro)man$/i.test(n)) return n.replace(/man$/i, (m) => (m[0] === "M" ? "Men" : "men"));
   if (/(?:wolf|elf|dwarf|thief|calf|half)$/i.test(n)) return n.replace(/i?ef$|f$/i, (m) => (m.length > 1 ? "ieves" : "ves"));
   if (/[^aeiou\s]y$/i.test(n)) return n.replace(/y$/i, "ies");

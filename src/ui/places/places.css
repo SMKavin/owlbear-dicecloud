@@ -1,0 +1,767 @@
+/* The Places page (Places.tsx and what's in it). */
+
+/* Seven pages for the DM: each as wide as its name, so all fit at 440 pixels */
+.app-nav.seven .app-nav-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 5px 4px;
+}
+
+.app-page > .places,
+.panel-body > .places {
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 8px 10px 20px;
+}
+/* (Room to scroll the last row out from under a message) */
+.places:not(:has(.pl-foot, .pl-form-foot)) {
+  padding-bottom: 70px;
+}
+/* With little in it, a form's buttons are at the window's lower edge too: messages appear above them */
+.places:has(> .pl-form) {
+  display: flex;
+  flex-direction: column;
+}
+/* To the panel's edges, so what sticks to its top and bottom is at them */
+.panel-body:has(> .places) {
+  padding: 0;
+}
+.places h2 {
+  font-size: 18px;
+}
+.places p {
+  margin: 0 0 4px;
+  line-height: 1.45;
+}
+
+/* --- The list --- */
+.pl-top {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.pl-top button {
+  white-space: nowrap;
+  padding: 6px 9px;
+}
+.pl-search {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+.pl-search .icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-3);
+  pointer-events: none;
+}
+.pl-search input[type="search"] {
+  padding-left: 31px;
+}
+.pl-rows,
+.pl-creatures {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pl-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 4px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  min-height: 47px;
+}
+.pl-row:hover:not(:disabled) {
+  background: var(--hover);
+}
+.pl-n {
+  flex: none;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 5px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  font-weight: 700;
+  font-size: 15px;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary-light);
+}
+:root[data-mode="light"] .pl-n {
+  color: var(--primary-dark);
+}
+.pl-t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-wrap: anywhere;
+}
+.pl-t b {
+  font-weight: 600;
+}
+.pl-marks {
+  flex: none;
+  display: inline-flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.pl-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.pl-mark.fight {
+  color: #ea9999;
+}
+.pl-mark.shared {
+  color: var(--good);
+}
+.pl-safe {
+  display: flex;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-3);
+  margin-top: 12px !important;
+}
+.pl-safe .icon {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* --- An open place, with the numbers of the others over it --- */
+.pl-stick {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--paper);
+  margin: -8px -10px 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.pl-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  /* Three rows, and half of the next to show that there's more */
+  max-height: 120px;
+  overflow-y: auto;
+}
+.pl-num {
+  display: block;
+  min-width: 34px;
+  max-width: 110px;
+  height: 30px;
+  padding: 0 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-weight: 600;
+  border-radius: 8px;
+}
+.pl-num.on,
+.pl-num.on:hover:not(:disabled) {
+  background: var(--primary);
+  color: var(--primary-contrast);
+  border-color: var(--primary);
+}
+.pl-num.fight {
+  box-shadow: inset 0 -3px 0 #ea9999;
+}
+.pl-num.all {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-2);
+  font-weight: 500;
+  font-size: 13px;
+}
+.pl-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+.places .pl-head h2 {
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+.pl-big {
+  flex: none;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 7px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  font-weight: 800;
+  font-size: 19px;
+  background: var(--primary);
+  color: var(--primary-contrast);
+}
+.pl-tools {
+  display: inline-flex;
+  gap: 2px;
+}
+.pl-read {
+  border-left: 4px solid #c3cbdc;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  border-radius: 6px;
+  padding: 9px 13px;
+  margin-bottom: 8px;
+  font-size: 16px;
+}
+.pl-read p {
+  line-height: 1.48;
+}
+.pl-read p:last-child {
+  margin-bottom: 0;
+}
+.pl-h {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 11px;
+  margin: 13px 0 4px;
+  color: var(--text-2);
+}
+.pl-h .link-btn {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.pl-h.fight {
+  color: #ea9999;
+}
+.pl-h.loot {
+  color: #6fabe0;
+}
+.pl-h.secret {
+  color: #b9acec;
+}
+.pl-h.shared {
+  color: var(--good);
+}
+:root[data-mode="light"] :is(.pl-h.fight, .pl-mark.fight) {
+  color: #b43c3c;
+}
+:root[data-mode="light"] .pl-h.loot {
+  color: #1f6aa8;
+}
+:root[data-mode="light"] .pl-h.secret {
+  color: #6a55c2;
+}
+
+/* Its creatures */
+.pl-crea {
+  border-bottom: 1px solid var(--line);
+}
+.pl-crea-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 7px;
+  padding: 5px 0;
+}
+.pl-who {
+  flex: 1 1 150px;
+  min-width: 0;
+  line-height: 1.3;
+}
+.pl-crea-facts {
+  display: block;
+}
+.pl-crea button {
+  white-space: nowrap;
+}
+.pl-crea .menu {
+  display: inline-block;
+}
+.pl-crea .menu > summary {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+}
+.pl-crea .menu > summary:hover {
+  color: var(--text);
+}
+.pl-crea .menu-list {
+  color: var(--text);
+  max-height: 260px;
+  overflow-y: auto;
+}
+.pl-gap {
+  display: inline-block;
+  width: 13px;
+}
+.pl-unknown {
+  display: block;
+  color: var(--warn);
+}
+.pl-there {
+  color: var(--good);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.pl-stats {
+  margin: 2px 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+}
+.pl-enc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 6px 6px 6px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #ea9999 10%, transparent);
+}
+.pl-enc-who {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+.pl-enc-who .link-btn {
+  color: var(--text);
+  font-weight: 600;
+}
+.pl-enc > button {
+  white-space: nowrap;
+}
+
+/* What the players may read */
+.pl-share {
+  margin-top: 13px;
+  padding: 8px 10px;
+  border: 1px dashed color-mix(in srgb, var(--good) 50%, transparent);
+  border-radius: 8px;
+}
+.pl-share-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.pl-share-head .pl-h {
+  flex: 1;
+  margin: 0;
+}
+
+/* --- Writing one --- */
+.pl-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.pl-form > .link-btn {
+  align-self: flex-start;
+}
+.pl-form-top {
+  display: flex;
+  gap: 8px;
+}
+.pl-form-top > label:first-child {
+  flex: none;
+  width: 80px;
+}
+.pl-form-top > label {
+  min-width: 0;
+}
+.pl-form-top input {
+  width: 100%;
+}
+.pl-form-label {
+  display: block;
+  margin-bottom: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.pl-form-label.shared {
+  color: var(--good);
+}
+.pl-form textarea {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  line-height: 1.45;
+}
+.pl-form .pl-share {
+  margin-top: 0;
+}
+.pl-form-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  gap: 8px;
+  margin: auto -10px -20px;
+  padding: 9px 10px 11px;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+.pl-warn {
+  color: #f6b26b;
+}
+:root[data-mode="light"] .pl-warn {
+  color: #a85f0f;
+}
+
+/* --- Pages of the DM's vault --- */
+.pl-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.pl-map-notes {
+  margin: 0 0 6px;
+}
+.pl-page {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+.pl-page > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 5px 9px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pl-page > button .icon {
+  flex: none;
+}
+.pl-page-tab {
+  flex: none;
+  padding: 6px 4px 6px 7px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+.pl-page-tab:hover {
+  color: var(--text);
+}
+.pl-found-pages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.pl-found-pages .pl-h {
+  width: 100%;
+  margin-bottom: 2px;
+}
+.pl-vault-row {
+  margin-top: 8px;
+  border-bottom: 0;
+}
+.pv h2 {
+  margin: 6px 0;
+}
+.pv p {
+  margin: 8px 0;
+}
+.pv-choose {
+  padding: 10px 14px;
+  margin: 4px 0;
+}
+.file-btn.quiet {
+  padding: 6px 12px;
+  font-weight: 500;
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid var(--line);
+}
+.file-btn.quiet:hover {
+  background: var(--hover);
+}
+.pv .pl-search {
+  display: block;
+  margin: 8px 0;
+}
+.pv-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.pv-tree li {
+  margin: 4px 0;
+}
+.pv-tree .pv-tree {
+  margin: 2px 0 6px 7px;
+  padding-left: 11px;
+  border-left: 1px solid var(--line);
+}
+.pv-tree summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-weight: 600;
+}
+.pv-do {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* "Notes" of a token, and the way to its page in a new tab */
+.notes-btn {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+.notes-tab {
+  display: inline-grid;
+  place-items: center;
+  text-decoration: none;
+}
+.notes-tab.small {
+  padding: 0 9px;
+  color: var(--text);
+  background: var(--chip);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.notes-tab.small:hover {
+  background: var(--hover);
+}
+/* On the combat sheet they're at the right of the name */
+.cs-head:has(> .notes-btn) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.cs-head:has(> .notes-btn) > .cs-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* --- The two extensions this page works with --- */
+.pl-others {
+  margin-top: 12px;
+  color: var(--text-2);
+}
+.pl-other {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0 6px;
+}
+.pl-other > p:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.pl-how {
+  width: 100%;
+}
+
+/* --- An empty map --- */
+.pl-none {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  padding: 14px 6px;
+}
+.places .pl-none p {
+  margin-bottom: 6px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.pl-none button {
+  justify-content: center;
+  padding: 10px;
+}
+
+/* --- Pasting a scene's keys --- */
+.pl-paste {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.pl-paste > .link-btn {
+  align-self: flex-start;
+}
+.places .link-btn.small {
+  padding: 0;
+}
+.pl-file {
+  position: relative;
+  cursor: pointer;
+}
+.pl-file input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.pl-help {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card);
+}
+.pl-help pre {
+  margin: 0 0 6px;
+  overflow-x: auto;
+}
+.pl-help pre,
+textarea.pl-yaml {
+  font: 12px/1.45 ui-monospace, "Roboto Mono", Menlo, Consolas, monospace;
+}
+.pl-problems {
+  margin: 2px 0;
+  padding: 7px 10px 7px 10px;
+  list-style: none;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
+.pl-problems.bad {
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+.pl-problems li + li {
+  margin-top: 5px;
+}
+.pl-problems code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--chip);
+  overflow-wrap: anywhere;
+}
+.pl-coming {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0;
+}
+.pl-coming li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.pl-n.s {
+  min-width: 28px;
+  height: 24px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+.pl-ct {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pl-is-new {
+  color: var(--good);
+}
+.pl-is-changed {
+  color: #f6b26b;
+}
+:root[data-mode="light"] .pl-is-changed {
+  color: #a85f0f;
+}
+.pl-is-same {
+  color: var(--text-3);
+}
+.pl-foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  margin: auto -10px -20px;
+  padding: 9px 10px 11px;
+  text-align: center;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+}
+.pl-foot button {
+  justify-content: center;
+  padding: 9px;
+}
+
+/* --- The bar over the map while keys are placed --- */
+.pl-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 58px;
+  padding: 8px 8px 8px 10px;
+  color-scheme: dark;
+  background: var(--paper);
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  border-radius: 12px;
+}
+:root[data-mode="light"] .pl-bar {
+  color-scheme: light;
+}
+.pl-bar .pl-big {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-bar-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.pl-bar-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pl-bar button {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* A pasted text whose numbers are other places on this map */
+.pl-over {
+  margin: 10px 0;
+  padding: 8px 10px;
+  color: var(--text);
+  background: color-mix(in srgb, #f6b26b 13%, transparent);
+  border: 1px solid color-mix(in srgb, #f6b26b 50%, transparent);
+  border-radius: 8px;
+}
+.pl-over p {
+  margin: 0 0 6px;
+}

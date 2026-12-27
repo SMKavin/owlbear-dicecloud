@@ -34,6 +34,7 @@ import { type ActionUse, usesOf } from "../../dm/actionEffects";
 import { conditionLabel } from "../../dm/conditionNames";
 import { setTokenCondition } from "../../dm/conditions";
 import { ConditionPicker } from "./ConditionPicker";
+import { NotesButton } from "../places/PageButton";
 
 const NOBODY = { id: "", name: "" } as MonsterInstance;
 /** How often something can be used before it's spent: "3/Day", "Recharge 5–6". */
@@ -282,6 +283,7 @@ export function CombatSheet({ inst, monster, compact }: { inst: MonsterInstance;
             {inst.name !== inst.monsterName && monster ? ` · ${monster.name}` : ""}
           </div>
         </div>
+        <NotesButton tokenId={inst.id} className="small" />
       </div>
 
       <div className="cs-vitals">

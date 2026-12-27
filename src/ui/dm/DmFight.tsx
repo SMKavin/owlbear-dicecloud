@@ -61,6 +61,7 @@ import { publishCard } from "../../obr/rollLog";
 import { lookAt } from "../../obr/lookAt";
 import { openPanel, openSheet } from "../panels";
 import { showPage } from "../showPage";
+import { NotesButton } from "../places/PageButton";
 import { readLink } from "../../obr/ids";
 import { readJSON } from "../../storage";
 
@@ -343,6 +344,7 @@ function DmRow({ row, started, expanded, onExpand, act, first, last, fresh }: { 
             <button type="button" className="fr-add" onClick={() => act.openEffect({ targets: [row.id] })} title={`Put an effect on ${row.name}: Bless, Haste, Hold Person…`}>
               + Effect
             </button>
+            <NotesButton tokenId={row.tokenId} className="fr-add" />
             <Reaction row={row} started={started} change={(used) => void act.run(() => setReaction({ combatant: row.id }, used))} />
           </div>
         </div>
