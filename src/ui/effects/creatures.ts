@@ -176,5 +176,14 @@ export function useCreatures(store?: CharacterStore): Creature[] {
 export const creatureOf = (creatures: readonly Creature[], who: Whose) =>
   creatures.find((c) => (who.combatant && c.whose.combatant === who.combatant) || (who.token && c.token === who.token) || (who.character && c.whose.character === who.character));
 
+/** Whose these tokens are, each creature once: a character may have two. A token nobody knows more about is a plain one. */
+export function creaturesOf(creatures: readonly Creature[], tokens: readonly Item[], here: Omit<Here, "items">): Creature[] {
+  const found = tokens.map((t) => {
+    const character = readLink(t.metadata)?.characterId;
+    return creatureOf(creatures, { token: t.id }) ?? (character ? creatureOf(creatures, { character }) : undefined) ?? plainCreature(t, here);
+  });
+  return [...new Map(found.map((c) => [c.key, c])).values()];
+}
+
 /** The one a sheet is of. */
 export const sheetCreature = (creatures: readonly Creature[], characterId: string | undefined) => (characterId ? creatures.find((c) => c.whose.character === characterId) : undefined);

@@ -30,18 +30,18 @@ const lately = <T extends { at: number }>(key: string): T[] => readJSON<T[]>(key
 export const readPlayerAsks = (): PlayerAsk[] => lately<PlayerAsk>(ASKS);
 
 const listeners = new Set<() => void>();
-function keep(list: readonly PlayerAsk[]) {
-  writeJSON(ASKS, list.slice(-KEEP));
+function keep(key: typeof ASKS | typeof SENT, list: readonly (PlayerAsk | Sent)[]) {
+  writeJSON(key, list.slice(-KEEP));
   listeners.forEach((l) => l());
 }
 
-/** Whenever one comes or goes, on whichever page. */
+/** Whenever one comes or goes, asked of this player or by them, on whichever page. */
 export function onPlayerAsks(listener: () => void): () => void {
   listeners.add(listener);
-  const stop = onStorageKey(ASKS, listener);
+  const stops = [onStorageKey(ASKS, listener), onStorageKey(SENT, listener)];
   return () => {
     listeners.delete(listener);
-    stop();
+    stops.forEach((s) => s());
   };
 }
 
@@ -56,29 +56,45 @@ export async function hearAsk(cast: Cast, asker: Asker, nameOf: (character: stri
   const same = (a: PlayerAsk) => a.from.id === asker.id && a.character === character && a.cast.name === what.name && a.cast.pick === what.pick;
   const had = readPlayerAsks();
   const id = had.find(same)?.id ?? `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-  keep([...had.filter((a) => !same(a)), { id, at: Date.now(), from: { id: asker.id, name: asker.name }, character, name, cast: what }]);
+  keep(ASKS, [...had.filter((a) => !same(a)), { id, at: Date.now(), from: { id: asker.id, name: asker.name }, character, name, cast: what }]);
   return { ok: true, waits: true, about: id };
 }
 
 /** It's answered, one way or the other. */
-export const dropPlayerAsk = (id: string) => keep(readPlayerAsks().filter((a) => a.id !== id));
+export const dropPlayerAsk = (id: string) => keep(ASKS, readPlayerAsks().filter((a) => a.id !== id));
 
-interface Sent {
+/** Whoever asked doesn't want it any more. Whether there was still something to forget. */
+export function forgetAsk(id: string, by: string): boolean {
+  const there = readPlayerAsks().some((a) => a.id === id && a.from.id === by);
+  if (there) dropPlayerAsk(id);
+  return there;
+}
+
+export interface Sent {
   id: string;
   at: number;
-  /** The player who was asked. */
+  /** The player who was asked, and their name. */
   to: string;
+  who: string;
+  /** What for, and on which character of theirs. */
+  title: string;
+  character: string;
+  name: string;
   /** What this player's character concentrates on for that alone: nothing any more, if the answer is no. */
   held?: { character: string; name: string };
 }
 
+/** What this player still waits for an answer to. */
+export const readSent = (): Sent[] => lately<Sent>(SENT);
+
+export const dropSent = (id: string) => keep(SENT, readSent().filter((s) => s.id !== id));
+
 /** This player asked that one: the answer comes back from there. */
-export const noteSent = (sent: Omit<Sent, "at">) => void writeJSON(SENT, [...lately<Sent>(SENT), { ...sent, at: Date.now() }].slice(-KEEP));
+export const noteSent = (sent: Omit<Sent, "at">) => keep(SENT, [...readSent().filter((s) => s.id !== sent.id), { ...sent, at: Date.now() }]);
 
 /** What this player asked of that one, once it's answered. Only once. */
 export function sentTo(id: string | undefined, from: string): Sent | undefined {
-  const list = lately<Sent>(SENT);
-  const found = id ? list.find((s) => s.id === id && s.to === from) : undefined;
-  if (found) writeJSON(SENT, list.filter((s) => s !== found));
+  const found = id ? readSent().find((s) => s.id === id && s.to === from) : undefined;
+  if (found) dropSent(found.id);
   return found;
 }

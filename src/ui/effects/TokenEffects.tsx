@@ -23,7 +23,7 @@ import { useScene } from "../sceneStore";
 import { takeBackAsked, useAsked } from "./Asked";
 import { endShown } from "./change";
 import { effectTitle } from "./Chip";
-import { type Creature, creatureOf, plainCreature, useCreatures, useHere } from "./creatures";
+import { type Creature, creaturesOf, useCreatures, useHere } from "./creatures";
 import { RECENT_KEY, rememberEffect } from "./EffectPicker";
 import { EffectWindow, useCaster } from "./EffectWindow";
 import { useImmunities } from "./immunities";
@@ -54,20 +54,21 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
   const gm = app.player.role === "GM";
   const tokens = itemIds.flatMap((id) => scene.items.find((i) => i.id === id) ?? []);
   // A player's own character: straight on its sheet
-  const link = tokens.length === 1 ? readLink(tokens[0].metadata) : undefined;
+  const links = tokens.map((t) => readLink(t.metadata));
+  const link = links.every((l) => l?.characterId === links[0]?.characterId) ? links[0] : undefined;
   const store = useCharacterStore(link && !gm && link.ownerId === app.player.id ? link.characterId : undefined, true);
   useVitalsSync(store);
   const from = { role: app.player.role, store };
   const here = useHere();
   const all = useCreatures(store);
-  const targets = tokens.map((t) => creatureOf(all, { token: t.id }) ?? plainCreature(t, here));
+  const targets = creaturesOf(all, tokens, here);
   const plain = targets.length > 0 && targets.every((t) => t.plain);
   const hidden = gm && tokens.length > 0 && tokens.every((t) => !t.visible);
   /** Somebody else's, for a player: that's from their own character, and mostly the GM is asked. */
   const others = !gm && targets.some((t) => !t.mine);
   const asking = askingWords(targets, true);
   const cant = useImmunities(targets);
-  const waiting = useAsked().filter((c) => c.waits!.on.some((x) => targets.some((t) => (x.t ? x.t === t.token : !!x.c && x.c === t.whose.character))));
+  const waiting = useAsked().filter((c) => c.on.some((x) => targets.some((t) => (x.t ? x.t === t.token : !!x.c && x.c === t.whose.character))));
   /** Whom it's from then: the character whose turn it is, or the one whose sheet is open. */
   const mine = others ? (all.find((c) => c.mine && c.turn) ?? all.find((c) => c.mine && c.whose.character === readJSON("active", undefined)) ?? all.find((c) => c.mine)) : undefined;
   /** They have none it could be from. */
@@ -259,7 +260,8 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
       {text ? <span className={`te-row-text small ${warns ? "warn-text" : ""}`}>{text}</span> : null}
     </button>
   );
-  const them = targets.length > 1 ? "them" : "it";
+  // (A person is no "it")
+  const them = targets.length > 1 || targets[0]?.whose.character ? "them" : "it";
   /** One of the library: what it is and does, or that they have it. */
   const entry = (key: string, d: EffectDef, { title = d.name, pick, kind = true, look = "" }: { title?: string; pick?: string; kind?: boolean; look?: string } = {}) => {
     const has = new Set((pick ? now.filter((x) => x.name === title) : having(d)).flatMap((x) => x.on)).size;
@@ -387,8 +389,8 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
           </span>
         ))}
         {waiting.map((c) => (
-          <span key={c.id} className="chip effect te-waits" title={`You asked the GM: ${c.title} on ${listNames(c.waits!.on.map((x) => x.n))}`}>
-            <span className="te-now-name">{c.title}</span> <span className="muted">waits for the GM</span>
+          <span key={c.id} className="chip effect te-waits" title={`You asked ${c.who}: ${c.title} on ${listNames(c.on.map((x) => x.n))}`}>
+            <span className="te-now-name">{c.title}</span> <span className="muted">waits for {c.who}</span>
             <button type="button" className="chip-x" aria-label={`Don't ask for ${c.title} any more`} title="Don't ask any more" onClick={() => run(c.id, async () => app.showToast(await takeBackAsked(c)))}>
               <Icon name="close" size={12} />
             </button>

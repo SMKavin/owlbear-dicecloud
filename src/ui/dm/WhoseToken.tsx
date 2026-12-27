@@ -38,8 +38,8 @@ export function WhoseCard({ call }: { call: Call }) {
   const have = `${listNames(to.map((p) => p.name))} ${["has", "both have"][to.length - 1] ?? "all have"} this character`;
   const why = {
     dm: `${have}.`,
-    away: `Its token is ${who}'s, who isn't here. ${have}${to.length > 1 ? "" : " too"}.`,
-    without: `Its token is ${who}'s, who doesn't have this character any more. ${have}.`,
+    away: `The token is ${who}'s, who isn't here. ${have}${to.length > 1 ? "" : " too"}.`,
+    without: `The token is ${who}'s, who doesn't have this character any more. ${have}.`,
   }[from.is];
   const run = (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -106,7 +106,7 @@ export function WhoseToken({ character, name, members }: { character: string; na
   const options = now && !could.some((p) => p.id === now.id) ? [now, ...could] : could;
   return (
     <label className="saved-sub whose-token">
-      Its token belongs to
+      The token belongs to
       <select
         value={now?.id ?? ""}
         aria-label={`Whose ${name}'s token is`}

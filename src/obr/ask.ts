@@ -120,7 +120,7 @@ export type AskWhat =
   | { op: "end"; effect: string; who?: Whose; all?: boolean; undone?: boolean }
   /** That was a slip of the finger: put it back. Only for whoever ended it. */
   | { op: "back"; effect: string }
-  /** What the player asked for and the DM hasn't decided yet: they don't want it any more. */
+  /** What the player asked for and the DM (or the other player, see "may") hasn't decided yet: they don't want it any more. */
   | { op: "unask"; call: string }
   /** The player's character attacked or cast a spell, or used something up. */
   | { op: "did"; who: Whose; what: Ending[]; used: string[] }

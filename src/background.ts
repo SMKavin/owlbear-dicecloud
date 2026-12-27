@@ -45,7 +45,7 @@ import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
-import { hearAsk, sentTo } from "./obr/playerAsks";
+import { forgetAsk, hearAsk, sentTo } from "./obr/playerAsks";
 import { theirsToSay } from "./obr/theirs";
 import { startTargetMenu } from "./obr/targetMenu";
 import { setupEffectsMenu } from "./obr/effectsMenu";
@@ -332,6 +332,7 @@ function startAnswering() {
         if (sent?.held && !what.good) await noted(sent.held.character, { conc: { name: null, was: sent.held.name } });
         return { ok: true };
       }
+      if (what.op === "unask") return forgetAsk(what.call, asker.id) ? { ok: true } : { ok: false, text: "That's decided already." };
       if (what.op === "may") return hearAsk(what.cast, asker, async (id) => (await storeFor(id))?.sheet?.name);
       if (what.op !== "sheet") return undefined;
       const store = await storeFor(what.character);

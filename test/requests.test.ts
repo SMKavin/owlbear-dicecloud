@@ -25,6 +25,7 @@ import { readInbox } from "../src/obr/inbox";
 import { ASK_CHANNEL, BUBBLES_KEY, LINK_KEY, PARTY_KEY, VITALS_KEY } from "../src/obr/ids";
 import { CALLS_KEY, readOpenCalls } from "../src/obr/openCalls";
 import { getEveryone } from "../src/obr/party";
+import { loadSettings, saveSettings } from "../src/storage";
 
 const OGRE = { id: "custom:ogre", name: "Ogre", size: "Large", type: "giant", cr: 2, ac: 11, hp: 59, speed: { walk: 40 }, abilities: { str: 10, dex: 8, con: 16, int: 10, wis: 7, cha: 10 }, actions: [] } as unknown as Monster;
 const image = (id: string, metadata: Record<string, unknown>) => ({ id, type: "IMAGE", name: id, visible: true, metadata, layer: "CHARACTER", position: { x: 0, y: 0 }, image: { url: `https://x/${id}.png`, width: 10, height: 10, mime: "image/png" } }) as unknown as Item;
@@ -109,12 +110,19 @@ describe("in a fight", () => {
     expect([await inFight(), await asked(), told()]).toEqual([[["Prone", "ann"], ["Shield of Faith", "ann"]], [], []]);
   });
 
+  it("the notice says where it waits only if no card comes up on the map", async () => {
+    await asks(ANN, cast("Prone", ["o1"]));
+    saveSettings({ ...loadSettings(), rollPrompts: false });
+    await asks(ANN, cast("Blinded", ["o1"]));
+    expect(table.notices).toEqual(["Ann asks: Prone on o1.", "Ann asks: Blinded on o1. It waits for you on the turn order page."]);
+  });
+
   it("on a monster the DM is asked, once for three of them", async () => {
     expect(await asks(ANN, cast("Prone", ["o1", "o2", "o3"]))).toMatchObject({ ok: true, waits: true, text: "Asked the GM: Prone for o1, o2 and o3." });
     expect([await inFight(), conditions("o1")]).toEqual([[], []]);
     const [call, ...more] = await asked();
     expect([more, call]).toMatchObject([[], { request: true, title: "Prone", player: { id: "p1", name: "Ann" }, source: { name: "ann" }, maybe: "Ann asks: Prone on o1, o2 and o3." }]);
-    expect(table.notices).toEqual(["Ann asks: Prone on o1, o2 and o3. Say yes or no on the turn order page."]);
+    expect(table.notices).toEqual(["Ann asks: Prone on o1, o2 and o3."]);
     // Everybody may see that it waits: it's nothing a player doesn't know
     expect(seen()).toEqual([["Prone", "p1", ["o1", "o2", "o3"]]]);
     await yes(call.id);

@@ -18,11 +18,11 @@ import { type Answer, type AskWhat, type Cast, THE_GM } from "../src/obr/ask";
 import { ASK_CHANNEL, LINK_KEY, PARTY_KEY } from "../src/obr/ids";
 import type { TableRules } from "../src/obr/openCalls";
 import type { PartyMember } from "../src/obr/party";
-import { dropPlayerAsk, hearAsk, noteSent, readPlayerAsks, sentTo } from "../src/obr/playerAsks";
+import { dropPlayerAsk, dropSent, forgetAsk, hearAsk, noteSent, readPlayerAsks, readSent, sentTo } from "../src/obr/playerAsks";
 import { theirsToSay } from "../src/obr/theirs";
 import { findDef } from "../src/rules";
 import type { OwnEffect } from "../src/sheet/ownEffects";
-import { type Creature, creaturesHere, plainCreature } from "../src/ui/effects/creatures";
+import { type Creature, creaturesHere, creaturesOf, plainCreature } from "../src/ui/effects/creatures";
 import { placeEffect } from "../src/ui/effects/place";
 import { asksOf, castOf, likelyFrom, quickHits, shortList } from "../src/ui/effects/quick";
 import { askingWords } from "../src/ui/effects/words";
@@ -104,6 +104,16 @@ describe("what it has to ask", () => {
   it("puts on what the rules say, and says no more than that", () => {
     expect(castOf({ def: def("Prone") }, undefined, {})).toMatchObject({ name: "Prone", source: undefined, dc: undefined });
     expect(castOf({ def: def("Hold Person") }, cleric, { dc: 14 })).toMatchObject({ name: "Hold Person", dc: 14, source: { name: "Mira" } });
+  });
+});
+
+describe("the tokens a menu is opened for", () => {
+  it("are their creatures, each once, also with two tokens of one character", () => {
+    const items = [hero("ann", "p1"), { ...hero("ann", "p1"), id: "ann-2" }, ogre("o1"), image("chair")] as Item[];
+    const here = { members: [], role: "GM" as const, me: "gm" };
+    const of = (...ids: string[]) => creaturesOf(creaturesHere({ items, ...here }), items.filter((i) => ids.includes(i.id)), here).map((c) => [c.key, !!c.plain]);
+    expect(of("ann-2")).toEqual([["ann", false]]);
+    expect(of("ann", "ann-2", "o1", "chair")).toEqual([["ann", false], ["o1", false], ["chair", true]]);
   });
 });
 
@@ -213,7 +223,7 @@ describe("without a GM in the room", () => {
   });
 
   it("an answer counts once, and only from whoever was asked", () => {
-    noteSent({ id: "a1", to: "p2" });
+    noteSent({ id: "a1", to: "p2", who: "Ben", title: "Bless", character: "ch-ben", name: "ben" });
     expect([sentTo("a1", "p3"), sentTo("a2", "p2"), sentTo(undefined, "p2")]).toEqual([undefined, undefined, undefined]);
     expect([sentTo("a1", "p2"), sentTo("a1", "p2")]).toMatchObject([{ id: "a1" }, undefined]);
   });
@@ -242,8 +252,26 @@ describe("without a GM in the room", () => {
       ["p1", "sheet"],
       ["p2", "may"],
     ]);
-    // (The spell is on Ann too: a no from Ben ends nobody's concentration)
-    expect(sentTo("a7", "p2")!.held).toBeUndefined();
+    // It waits, until it's answered. (The spell is on Ann too: a no from Ben ends nobody's concentration)
+    expect(readSent()).toEqual([{ id: "a7", at: expect.any(Number), to: "p2", who: "Ben", title: "Bless", character: "ch-ben", name: "ben" }]);
+    expect([sentTo("a7", "p2")!.held, readSent()]).toEqual([undefined, []]);
+  });
+
+  it("asked twice it waits once, and whoever asked can take it back, as long as it isn't answered", async () => {
+    // In Ben's browser
+    table.me = BEN;
+    table.others = [ANN];
+    const { about } = await hearAsk(haste, asker, nameOf);
+    expect((await hearAsk(haste, asker, nameOf)).about).toBe(about);
+    expect([forgetAsk(about!, "p3"), readPlayerAsks().length]).toEqual([false, 1]);
+    expect([forgetAsk(about!, asker.id), readPlayerAsks().length, forgetAsk(about!, asker.id)]).toEqual([true, 0, false]);
+    // In Ann's
+    const sent = { id: about!, to: "p2", who: "Ben", title: "Haste", character: "ch-ben", name: "ben" };
+    noteSent(sent);
+    noteSent(sent);
+    expect(readSent()).toHaveLength(1);
+    dropSent(about!);
+    expect(readSent()).toEqual([]);
   });
 
   it("a spell just cast on one other alone: after a no there's nothing to concentrate on", async () => {

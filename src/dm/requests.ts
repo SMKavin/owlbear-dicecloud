@@ -15,6 +15,7 @@ import { inOwlbear, notify, whenReady } from "../obr/env";
 import { readLink } from "../obr/ids";
 import { type PartyMember, hasCharacter } from "../obr/party";
 import { findDef, heldBy, parentOf, sameEffect } from "../rules";
+import { loadSettings } from "../storage";
 import { type Call, type CallDone, type Made, type Parts, avoided, callTitle, plainly, whoOf } from "./calls";
 import { alsoMade, changeCall, dropCall, inSight, isBusy, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
 import { ownOn } from "./combat";
@@ -69,7 +70,7 @@ export async function askTheDm(cast: Cast, parts: Parts, player: { id: string; n
   }
   const maybe = `${player.name} asks: ${title} on ${names}.`;
   const call = await openCall({ ...parts, title, source: cast.source, player, dc: cast.dc, cast: effectOf(cast), targets: cast.targets, maybe, request: true, joins });
-  void notify(`${maybe} Say yes or no on the turn order page.`, "INFO");
+  void notify(loadSettings().rollPrompts ? maybe : `${maybe} It waits for you on the turn order page.`, "INFO");
   return { ok: true, waits: true, about: call.id, text: `Asked the GM: ${title} for ${names}.` };
 }
 

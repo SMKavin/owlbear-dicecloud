@@ -128,7 +128,7 @@ export async function placeEffect(cast: Cast, from: From): Promise<Placed> {
       const answer = player && (await ask(player.id, { op: "may", cast: { ...full, targets: [t] } }).catch(() => undefined));
       if (answer?.about) {
         const alone = full.fresh && full.targets.length === 1 && !!full.source?.character && needsConcentration(full);
-        noteSent({ id: answer.about, to: player!.id, held: alone ? { character: full.source!.character!, name: heldBy(full.name) } : undefined });
+        noteSent({ id: answer.about, to: player!.id, who: player!.name, title, character: t.character!, name, held: alone ? { character: full.source!.character!, name: heldBy(full.name) } : undefined });
         asked.push({ who: player!.name, name });
       } else not.push(name);
     }
