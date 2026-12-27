@@ -288,6 +288,13 @@ describe("who it's on", () => {
     await dc.answers(sheet);
     const shown = situationOf(sheet, { items: [] }, "PLAYER", true);
     expect([dc.on(), sheet.vitals().fx, shown.effects, restGives(sheet, "longRest").ends]).toEqual([["Toll the Dead"], undefined, [], []]);
+    // Remove, on DiceCloud's own line in the Effects box, and Undo
+    const undo = sheet.endEffect(sheet.sheet!.buffs);
+    await dc.answers(sheet);
+    expect([dc.on(), sheet.effects]).toEqual([[], []]);
+    undo!();
+    await dc.answers(sheet);
+    expect(dc.on()).toEqual(["Toll the Dead"]);
     expect(sheet.takeTurn("start", "f:1:x").ended).toEqual([]);
     await dc.answers(sheet);
     expect([dc.on(), sheet.effects]).toEqual([[], []]);
