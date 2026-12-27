@@ -63,13 +63,22 @@ export async function hearAsk(cast: Cast, asker: Asker, nameOf: (character: stri
 /** It's answered, one way or the other. */
 export const dropPlayerAsk = (id: string) => keep(readPlayerAsks().filter((a) => a.id !== id));
 
-/** This player asked that one: the answer comes back from there. */
-export const noteSent = (id: string, to: string) => void writeJSON(SENT, [...lately<{ id: string; to: string; at: number }>(SENT), { id, to, at: Date.now() }].slice(-KEEP));
+interface Sent {
+  id: string;
+  at: number;
+  /** The player who was asked. */
+  to: string;
+  /** What this player's character concentrates on for that alone: nothing any more, if the answer is no. */
+  held?: { character: string; name: string };
+}
 
-/** Whether it's the answer to something this player asked of that one. Only once. */
-export function isAnswerTo(id: string | undefined, from: string): boolean {
-  const sent = lately<{ id: string; to: string; at: number }>(SENT);
-  const found = !!id && sent.some((s) => s.id === id && s.to === from);
-  if (found) writeJSON(SENT, sent.filter((s) => s.id !== id));
+/** This player asked that one: the answer comes back from there. */
+export const noteSent = (sent: Omit<Sent, "at">) => void writeJSON(SENT, [...lately<Sent>(SENT), { ...sent, at: Date.now() }].slice(-KEEP));
+
+/** What this player asked of that one, once it's answered. Only once. */
+export function sentTo(id: string | undefined, from: string): Sent | undefined {
+  const list = lately<Sent>(SENT);
+  const found = id ? list.find((s) => s.id === id && s.to === from) : undefined;
+  if (found) writeJSON(SENT, list.filter((s) => s !== found));
   return found;
 }

@@ -5,7 +5,7 @@
  * player is asked (obr/playerAsks.ts), and nothing goes on a monster.
  */
 import { decidesAnything, leavesNothing, partsOf } from "../../dm/calls";
-import { putEffect, putText, takeBack } from "../../dm/placing";
+import { needsConcentration, putEffect, putText, takeBack } from "../../dm/placing";
 import { cannot } from "../../engine/situation";
 import { type Cast, NoAnswer, THE_GM, type Whose, ask } from "../../obr/ask";
 import { concentrationSeen } from "../../obr/casters";
@@ -88,16 +88,18 @@ export async function placeEffect(cast: Cast, from: From): Promise<Placed> {
     const put = await putEffect(full);
     return { text: putText(full, put), failed: !put.on.length, undo: put.made.length ? () => takeBack(put.made) : undefined };
   }
-  try {
-    const answer = await ask(THE_GM, { op: "cast", cast: full });
-    return { text: answer.text ?? (answer.ok ? `${titleOf(cast.name, cast.pick)}.` : "That didn't work."), waits: answer.waits, call: answer.call, about: answer.about, failed: !answer.ok };
-  } catch (err) {
-    if (!(err instanceof NoAnswer)) throw err;
-  }
-  const [everyone, { id: me }] = await Promise.all([getEveryone(), getPlayer()]);
-  if (everyone.some((m) => m.role === "GM")) return { text: "The GM's browser didn't answer. Try again in a moment.", failed: true };
-  // Nobody runs the game right now: each player says what goes on their own character
   const title = titleOf(cast.name, cast.pick);
+  const [everyone, { id: me }] = await Promise.all([getEveryone(), getPlayer()]);
+  if (everyone.some((m) => m.role === "GM")) {
+    try {
+      const answer = await ask(THE_GM, { op: "cast", cast: full });
+      return { text: answer.text ?? (answer.ok ? `${title}.` : "That didn't work."), waits: answer.waits, call: answer.call, about: answer.about, failed: !answer.ok };
+    } catch (err) {
+      if (!(err instanceof NoAnswer)) throw err;
+      return { text: "The GM's browser didn't answer. Try again in a moment.", failed: true };
+    }
+  }
+  // Nobody runs the game right now: each player says what goes on their own character
   const by = full.source ? { id: full.source.character, name: full.source.name ?? "someone" } : undefined;
   const playerOf = (t: Whose, mine: boolean) => everyone.find((m) => (m.id === me) === mine && !!t.character && hasCharacter(m, t.character));
   const on: string[] = [];
@@ -119,7 +121,8 @@ export async function placeEffect(cast: Cast, from: From): Promise<Placed> {
       const player = playerOf(t, false);
       const answer = player && (await ask(player.id, { op: "may", cast: { ...full, targets: [t] } }).catch(() => undefined));
       if (answer?.about) {
-        noteSent(answer.about, player!.id);
+        const alone = full.fresh && full.targets.length === 1 && !!full.source?.character && needsConcentration(full);
+        noteSent({ id: answer.about, to: player!.id, held: alone ? { character: full.source!.character!, name: heldBy(full.name) } : undefined });
         asked.push({ who: player!.name, name });
       } else not.push(name);
     }
