@@ -134,6 +134,12 @@ describe("who is asked first", () => {
     expect(words(all, "free")).toBeUndefined();
   });
 
+  it("right under a name it isn't said again, and a person is no \"it\"", () => {
+    const all = creaturesHere({ items, members: [ANN, BEN, GM].map(member), role: "PLAYER", me: "p1" });
+    const under = (...who: string[]) => askingWords(all.filter((c) => who.includes(c.token!)), true)!.hint;
+    expect([under("ben"), under("o1"), under("ben", "o1")]).toEqual(["The GM decides what goes on them.", "The GM decides what goes on it.", "The GM decides what goes on them."]);
+  });
+
   it("without a GM, whoever's character it is; nothing goes on a monster", () => {
     const all = [ANN, BEN].map(member);
     expect(words(all)).toEqual({ button: "Put it on ann and ask Ben", hint: "Ben decides what goes on ben. The GM isn't here, so nothing goes on o1 and chair now." });

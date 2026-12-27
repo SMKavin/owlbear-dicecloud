@@ -29,7 +29,7 @@ import { EffectWindow, useCaster } from "./EffectWindow";
 import { useImmunities } from "./immunities";
 import { placeEffect } from "./place";
 import { type Want, asksOf, castOf, likelyFrom, oneClick, quickHits, shortList } from "./quick";
-import { askingWords, choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf } from "./words";
+import { askingWords, choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf, themOrIt } from "./words";
 import "./filled.css";
 import "./tokenEffects.css";
 
@@ -260,8 +260,7 @@ export function TokenEffects({ itemIds }: { itemIds: readonly string[] }) {
       {text ? <span className={`te-row-text small ${warns ? "warn-text" : ""}`}>{text}</span> : null}
     </button>
   );
-  // (A person is no "it")
-  const them = targets.length > 1 || targets[0]?.whose.character ? "them" : "it";
+  const them = themOrIt(targets);
   /** One of the library: what it is and does, or that they have it. */
   const entry = (key: string, d: EffectDef, { title = d.name, pick, kind = true, look = "" }: { title?: string; pick?: string; kind?: boolean; look?: string } = {}) => {
     const has = new Set((pick ? now.filter((x) => x.name === title) : having(d)).flatMap((x) => x.on)).size;

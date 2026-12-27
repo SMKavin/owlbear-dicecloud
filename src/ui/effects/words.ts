@@ -75,6 +75,9 @@ export const listNames = (names: readonly string[]) => (names.length < 2 ? (name
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+/** These creatures, without their names. A person is no "it". */
+export const themOrIt = (list: readonly Creature[]) => (list.length > 1 || list[0]?.whose.character ? "them" : "it");
+
 /**
  * What a player's click does where somebody is asked first: what its button
  * says, and whose say it is. `one`: said right under the creature's name.
@@ -85,7 +88,7 @@ export function askingWords(targets: readonly Creature[], one = false): { button
   const own = targets.filter((t) => !t.asks);
   const asked = [...new Set(waits.flatMap((t) => (t.asks!.away ? [] : [t.asks!.who])))];
   const away = waits.filter((t) => t.asks!.away);
-  const about = (list: readonly Creature[]) => (one && list.length === targets.length ? (list.length > 1 ? "them" : "it") : listNames(list.map((t) => t.name)));
+  const about = (list: readonly Creature[]) => (one && list.length === targets.length ? themOrIt(list) : listNames(list.map((t) => t.name)));
   const asks = asked.length ? `sk ${listNames(asked)}` : "";
   return {
     button: own.length ? `Put it on ${own.length > 1 ? `${own.length} creatures` : own[0].name}${asks && ` and a${asks}`}` : asks && `A${asks}`,
