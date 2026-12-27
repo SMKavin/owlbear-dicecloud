@@ -6,6 +6,7 @@
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { inOwlbear } from "../obr/env";
+import { webUrl } from "./links";
 import { dmDelMany, dmGet, dmSet, dmSetMany, notifyDm } from "./store";
 
 export interface VaultPage {
@@ -65,7 +66,7 @@ export function readVault(source: string): VaultFile {
 
   const page = (x: Dict, path: string[]) => {
     const name = words(x.name);
-    const url = typeof x.url === "string" ? x.url.trim() : "";
+    const url = webUrl(x.url);
     const html = typeof x.htmlContent === "string" && x.htmlContent.trim() ? x.htmlContent : "";
     if (!name || (!url && !html)) return;
     // Without an id of its own, one that's the same the next time the file is loaded

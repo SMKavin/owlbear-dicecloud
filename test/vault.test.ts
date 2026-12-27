@@ -42,6 +42,14 @@ describe("a file of GM Vault", () => {
     expect(texts.get("x/2")).toBe("<p>Two</p>");
   });
 
+  it("takes no address that isn't one of the web", () => {
+    const { pages } = readVault(file({ categories: [folder("A", { type: "page", id: "x", name: "Runs", url: "javascript:alert(1)" }, { type: "page", id: "y", name: "Inn", url: " https://www.notion.so/Inn " }, page("z", "Text", { url: "data:text/html,hi" }))] }));
+    expect(pages.map((p) => [p.id, p.url])).toEqual([
+      ["y", "https://www.notion.so/Inn"],
+      ["z", undefined],
+    ]);
+  });
+
   it("gives nothing but its pages: settings, or a token that somebody left in it, aren't kept", () => {
     const read = readVault(file({ version: 3, settings: { notionToken: "made-up" }, token: "made-up", categories: [folder("A", page("x", "One", { token: "made-up" }))] }));
     expect(JSON.stringify([read.pages, [...read.texts]])).toBe('[[{"id":"x","name":"One","path":["A"]}],[["x","<p>One</p>"]]]');
@@ -96,6 +104,9 @@ describe("GM Vault's links on tokens and maps", () => {
     expect(linkedPage(link({ "com.dmscreen/pageId": "berta" })!, vault.pages)?.name).toBe("Berta");
     expect(linkedPage(link({ "com.dmscreen/pageId": "gone" })!, vault.pages)).toBeUndefined();
     expect(linkedPage(link({ "com.dmscreen/pageUrl": "https://www.notion.so/x", "com.dmscreen/pageName": "The Inn" })!, [])).toEqual({ id: "https://www.notion.so/x", name: "The Inn", path: [], url: "https://www.notion.so/x" });
+  });
+  it("aren't followed to an address that isn't one of the web", () => {
+    expect(link({ "com.dmscreen/pageUrl": "javascript:alert(1)", "com.dmscreen/pageName": "The Inn" })).toBeUndefined();
   });
   it("open in its own window, with the address encoded twice", () => {
     const url = new URL(gmVaultUrl({ name: "Berta & Co", url: "https://www.notion.so/Berta-1?pvs=4&x=ä" }));

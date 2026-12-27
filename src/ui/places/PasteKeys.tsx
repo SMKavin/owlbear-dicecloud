@@ -281,7 +281,7 @@ export function PasteKeys({ of, onBack, onDone }: { of: Places; onBack: () => vo
           ) : (
             <>
               <button type="button" className="primary" disabled={busy || waiting || !(changed.length + fresh.length)} onClick={() => void go()}>
-                {[changed.length || !fresh.length ? `Change ${many(changed.length, "text")}` : "", fresh.length ? `put ${many(fresh.length, "new place")} on the map` : ""].filter(Boolean).join(", ").replace(/^p/, "P")}
+                {[changed.length ? `Change ${many(changed.length, "text")}` : "", fresh.length ? `put ${many(fresh.length, "new place")} on the map` : ""].filter(Boolean).join(", ").replace(/^p/, "P") || "Nothing to change"}
               </button>
               <span className="muted small">{toClick.length > 1 ? "You click where each number goes, one after the other." : toClick.length ? "You click where its number goes." : ""}</span>
             </>

@@ -4,6 +4,7 @@
  * that shows a page of Notion. Read from its code (2.2.0, MIT licence).
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
+import { webUrl } from "../dm/links";
 import type { VaultPage } from "../dm/vault";
 import { inOwlbear } from "./env";
 import { pluginId } from "./ids";
@@ -30,7 +31,7 @@ export function pageLink(item: Pick<Item, "metadata">): PageLink | undefined {
     const v = item.metadata[`${LINK}/${key}`];
     return typeof v === "string" && v.trim() ? v.trim() : undefined;
   };
-  const link = { id: of("pageId"), url: of("pageUrl"), name: of("pageName") };
+  const link = { id: of("pageId"), url: webUrl(of("pageUrl")), name: of("pageName") };
   return link.id || link.url ? link : undefined;
 }
 

@@ -22,6 +22,11 @@ function parse(url: string): URL | undefined {
   }
 }
 
+/** An address of the web, wherever it came from. Nothing for one that would run something. */
+export function webUrl(x: unknown): string | undefined {
+  return typeof x === "string" && parse(x) ? x.trim() : undefined;
+}
+
 /** "90", "90s", "1m30s", "1h2m3s" as seconds. */
 function seconds(t: string | null): number {
   const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec((t ?? "").trim());

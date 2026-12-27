@@ -3,7 +3,7 @@
  * one. What's typed is kept while the window is closed.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type KeyDraft, type PartKind, draftOf, rankOf, textOf } from "../../dm/keyText";
+import { type KeyDraft, PART_LABELS, type PartKind, draftOf, rankOf, textOf } from "../../dm/keyText";
 import { draftFor, forgetDraft, keepDraft } from "../../dm/placesKept";
 import type { KeyContent } from "../../obr/placeItems";
 import { useCardSpace } from "../components";
@@ -19,6 +19,9 @@ const HINT: Partial<Record<PartKind, string>> = {
   page: "The name of one of your pages there",
 };
 const CALLED: Partial<Record<PartKind, string>> = { read: "Description, to read aloud", play: "Music", page: "Page in GM Vault (another extension, for your notes)" };
+
+/** What a box is called: in our words, or in the DM's own when the text has another label there. */
+const nameOf = (p: KeyDraft["parts"][number]) => (PART_LABELS.some(([kind, label]) => kind === p.kind && label === p.label) ? CALLED[p.kind] : undefined) ?? (p.label || "Text");
 
 /** A box that's as high as what's in it. */
 function Box({ value, onChange, label, placeholder, focus }: { value: string; onChange: (v: string) => void; label: string; placeholder?: string; focus?: boolean }) {
@@ -150,7 +153,7 @@ export function KeyForm({
       {whole === undefined ? (
         order.map(({ p, i }) => (
           <label key={i} className="pl-form-part">
-            <span className="pl-form-label">{(p.was ? undefined : CALLED[p.kind]) ?? (p.label || "Text")}</span>
+            <span className="pl-form-label">{nameOf(p)}</span>
             <Box value={p.text} onChange={(v) => setPart(i, v)} label={p.label || "Text"} placeholder={HINT[p.kind]} />
           </label>
         ))
