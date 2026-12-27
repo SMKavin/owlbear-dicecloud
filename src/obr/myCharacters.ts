@@ -12,6 +12,7 @@
  *  - what's over once the fight is.
  */
 import OBR, { type Item } from "@owlbear-rodeo/sdk";
+import { inWords } from "../engine/format";
 import { situationKey } from "../engine/situation";
 import { type CombatState, findCombatant } from "../dm/combat";
 import { type TurnStep, turnsBetween } from "../dm/turns";
@@ -74,8 +75,8 @@ interface LastFight {
   over?: boolean;
 }
 
-/** What ended because the fight is over, and what's back because it goes on after all. */
-function followFight(store: CharacterStore, fight: LastFight | undefined, ended: string | undefined, here: readonly string[]): string[] {
+/** What ended because the fight (`id`) is over, for this character at least, and what's back because it goes on after all. */
+function followFight(store: CharacterStore, fight: LastFight | undefined, ended: string | undefined, here: readonly string[]): { id?: string; names: string[] } {
   const key = `fight.${store.id}`;
   const last = readJSON<LastFight | null>(key, null);
   // (On another scene nobody can tell)
@@ -84,7 +85,7 @@ function followFight(store: CharacterStore, fight: LastFight | undefined, ended:
   if (fight) store.fightGoesOn(fight.id);
   const next = fight ?? (over ? { ...last, over } : last);
   if (next && JSON.stringify(next) !== JSON.stringify(last)) writeJSON(key, next);
-  return names;
+  return { id: last?.id, names };
 }
 
 const giftText = (g: Gift) => [g.temp?.kept ? `${g.temp.total} temporary hit points` : "", g.heals ? `${g.heals} hit point${g.heals === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
@@ -193,7 +194,7 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     const has = { fight: inFight(scene.fight, characterId, here), over: scene.ended, here };
     const fighting = scene.fight?.started && on.combatant ? { id: scene.fight.id, token: has.fight?.token } : undefined;
     const spent = followFight(store, fighting, scene.ended, here);
-    if (spent.length) void notify(`${store.sheet!.name}: ${spent.join(", ")} ended with the fight.`, "INFO");
+    if (spent.names.length) void notify(spent.id === scene.fight?.id ? `${store.sheet!.name} left the turn order: ${inWords(spent.names)} ended.` : `${store.sheet!.name}: ${inWords(spent.names)} ended with the fight.`, "INFO");
     for (const g of store.follow(on.outside, giftsFor(scene.fight, on.combatant, skip), scene.fight?.id ?? (over ? taken : undefined), over, has)) void notify(`${store.sheet!.name}: ${giftText(g)} (${g.effect}).`, "INFO");
     for (const copy of store.copiesToEnd(scene.fight?.id)) toEnd.push(endInFight(copy, store, on));
     // Its turns: what it gets by itself, and what runs out

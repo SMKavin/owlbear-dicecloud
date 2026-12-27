@@ -16,6 +16,7 @@ import { DiceEar, type OrphanedRoll, ResumedRoller, type RollTicket, makeRollKee
 import { type RollAftermath, initiativeTotal, makeRoll, pickRoller } from "./obr/makeRoll";
 import { getLive } from "./dicecloud/live";
 import { NothingToDo } from "./engine/executor";
+import { inWords } from "./engine/format";
 import type { RollCard } from "./engine/rollCard";
 import { planRoll } from "./sheet/rollJobs";
 import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
@@ -261,7 +262,7 @@ const keeper = new VitalsKeeper({
     const last = store.state.concentrationChecks?.slice(-1)[0];
     if (checks && last && store.state.concentration) {
       void notify(`${name} took ${last.damage} damage: DC ${last.dc} Constitution save to keep concentrating on ${store.state.concentration.name}. Roll it from the sheet.`, "WARNING");
-    } else if (ended) void notify(`${name} was hurt: an effect on it ended.`, "INFO");
+    } else if (ended.length) void notify(`${name} was hurt: ${inWords(ended)} ended.`, "INFO");
   },
 });
 

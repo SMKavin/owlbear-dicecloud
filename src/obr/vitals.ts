@@ -10,6 +10,7 @@
  * the same, so it never looks like somebody's change.
  */
 import type { Item } from "@owlbear-rodeo/sdk";
+import { titleOf } from "../rules";
 import type { CharacterStore, Vitals } from "../sheet/store";
 import { loadSettings } from "../storage";
 import { alone } from "./alone";
@@ -60,8 +61,8 @@ export interface VitalsHost {
   storeFor(characterId: string): Promise<CharacterStore | undefined>;
   /** A character's latest numbers. */
   latest?(characterId: string, vitals: Vitals): void;
-  /** Its hit points were changed on a token: `checks` more saves to keep concentrating, and `ended` effects that were over with it. */
-  changed?(store: CharacterStore, what: { checks: number; ended: number }): void;
+  /** Its hit points were changed on a token: `checks` more saves to keep concentrating, and what `ended` because it was hurt, by name. */
+  changed?(store: CharacterStore, what: { checks: number; ended: string[] }): void;
 }
 
 export class VitalsKeeper {
@@ -158,7 +159,8 @@ export class VitalsKeeper {
       return;
     }
     const checks = store.state.concentrationChecks?.length ?? 0;
-    const had = store.effects.map((e) => e.id);
+    const had = store.effects;
+    const left = store.poolNow();
     let did = false;
     for (const e of edits) {
       const done = this.done.get(e.token);
@@ -167,7 +169,9 @@ export class VitalsKeeper {
       this.done.set(e.token, { at: e.at, n: r.n });
       did ||= r.did;
     }
-    const ended = had.filter((id) => !store.effects.some((e) => e.id === id)).length;
+    // (Healing ends lying unconscious)
+    const now = store.poolNow();
+    const ended = now.hp + now.temp < left.hp + left.temp ? had.filter((x) => !x.timer && !store.effects.some((e) => e.id === x.id)).map((e) => titleOf(e.name, e.pick)) : [];
     await this.publishNow(characterId, store);
     if (did) this.host.changed?.(store, { checks: Math.max(0, (store.state.concentrationChecks?.length ?? 0) - checks), ended });
   }

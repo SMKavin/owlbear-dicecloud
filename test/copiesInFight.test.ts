@@ -194,6 +194,7 @@ describe("a copy of an effect in the turn order", () => {
       fightEnds();
       await wait();
       expect([dc.on(), names(), sheet.sheet!.ac]).toEqual([["Mage Armor"], ["Mage Armor"], 21]);
+      expect(table.notices).toEqual(["Thorin Testbeard: Shield ended with the fight."]);
       // The GM takes the end back
       scene(fightWith([]));
       await wait();
@@ -201,6 +202,15 @@ describe("a copy of an effect in the turn order", () => {
       fightEnds();
       await wait();
       expect([dc.on(), names()]).toEqual([["Mage Armor"], ["Mage Armor"]]);
+    });
+
+    it("...also when it only is for this character, who leaves the turn order", async () => {
+      await armored();
+      const left = fightWith([]);
+      left.combatants = left.combatants.filter((c) => c.id !== "tho");
+      scene(left);
+      await wait();
+      expect([dc.on(), names(), table.notices]).toEqual([["Mage Armor"], ["Mage Armor"], ["Thorin Testbeard left the turn order: Shield ended."]]);
     });
 
     it("...also for a player who only comes back later", async () => {

@@ -9,9 +9,10 @@ import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiCreatureResponse } from "../src/dicecloud/types";
 import { DiceCloudLive } from "../src/dicecloud/live";
+import type { LibraryResult } from "../src/dicecloud/library";
 import { CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS } from "../src/storage";
-import { removable } from "../src/ui/AddDialog";
+import { removable, resultLine } from "../src/ui/AddDialog";
 
 const CREATURE = "EditingCreature1";
 const root = { collection: "creatures", id: CREATURE };
@@ -168,5 +169,13 @@ describe("what can be removed on its own", () => {
     expect(["tamFireballAAAAA", "tamAddedAAAAAAAA", "tamAlertAAAAAAAA"].map(can)).toEqual([true, true, true]);
     // The class's Spellcasting feature (it holds the spell list) and an action inside a feature
     expect(["tamCastingAAAAAA", "tamFeatActionAAA"].map(can)).toEqual([false, false]);
+  });
+});
+
+describe("what the library is searched for", () => {
+  it("has a short line that says what it is, without DiceCloud's formatting signs", () => {
+    const line = (type: string, node: LibraryResult["node"]) => resultLine({ _id: "x", name: "X", type, libraryId: "l", libraryName: "L", node });
+    expect(line("feature", { summary: { text: "You have **resistance** to\n\n- fire\n- cold" } })).toBe("You have resistance to fire cold");
+    expect(line("spell", { level: 3, school: "evocation", concentration: true })).toBe("3rd level · Evocation · concentration");
   });
 });

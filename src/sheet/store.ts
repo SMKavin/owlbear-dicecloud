@@ -1703,7 +1703,8 @@ export class CharacterStore {
     if (successes || failures) this.setDeathCount(0, 0);
   }
 
-  private poolNow(): { hp: number; temp: number } {
+  /** Its hit points as they are now, and the temporary ones. */
+  poolNow(): { hp: number; temp: number } {
     return { hp: this.hitPoints()?.value ?? 0, temp: Number(this.sheet?.tempHp?.value) || 0 };
   }
 

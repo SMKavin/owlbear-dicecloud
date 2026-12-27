@@ -15,7 +15,7 @@ import { ordinal, tidyNumber } from "../engine/format";
 import { SPELL_SCHOOLS } from "../sheet/model";
 import { useApp } from "./context";
 import { Dialog } from "./components";
-import { Markdown } from "./Markdown";
+import { Markdown, plainText } from "./Markdown";
 
 export type AddKind = "item" | "spell" | "feature" | "action" | "buff";
 
@@ -77,7 +77,7 @@ function placesFor(store: CharacterStore, kind: AddKind): Place[] {
 }
 
 /** "Level 3 · Evocation · concentration", "1 lb · 10 gp", or a line of its summary. */
-function resultLine(result: LibraryResult): string {
+export function resultLine(result: LibraryResult): string {
   const n = result.node;
   if (result.type === "spell") {
     const level = Number(n.level) || 0;
@@ -95,7 +95,7 @@ function resultLine(result: LibraryResult): string {
     if (parts.length) return parts.join(" · ");
   }
   const { summary, description } = nodeText(n);
-  const line = (summary || description).replace(/\s+/g, " ").trim();
+  const line = plainText(summary || description);
   return line.length > 90 ? `${line.slice(0, 87)}…` : line;
 }
 
