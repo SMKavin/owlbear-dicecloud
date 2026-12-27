@@ -40,6 +40,8 @@ export interface Copy {
   token?: string;
   /** It's on others only. */
   others?: boolean;
+  /** It was on already as this was used, and nobody here knows from what: they're one once this is on the character too. */
+  was?: boolean;
   /** The effect the sheet has only for its time, because nobody said who it's on. */
   kept?: string;
   /** Since when it's over. */
@@ -161,19 +163,20 @@ export function compare(copies: readonly Copy[], char: CharacterData, asOf: numb
     // (Data that's older than the copy says nothing. Nor does another page's that's a little behind)
     const since = c.since ?? c.at;
     if (c.out || asOf <= since || !(before?.byId.has(c.id) || asOf > sureAt(c))) return [c];
+    if (c.was && !c.seen) return [];
     if (c.off) return [{ ...c, out: asOf, asked: undefined, why: undefined }];
     // (Being taken off as an Undo came: it comes back)
     return [{ ...c, out: asOf, gone: c.asked ? undefined : true }];
   });
 }
 
-/** Where a copy's effect is on now, if it is. */
-function whereOn(c: Copy, now: NowOn, helps: boolean): { seen?: string; onOthers: boolean } {
+/** Where a copy's effect is on now, if it is. `onSelf`: on the character itself, for certain. */
+function whereOn(c: Copy, now: NowOn, helps: boolean): { seen?: string; onSelf?: boolean; onOthers: boolean } {
   const { fight } = now;
   // (Somebody else's Bless isn't the one that was cast here)
   const own = now.own.filter((e) => !e.by && isFor(c, e));
-  if (fight?.on.some((e) => isFor(c, e))) return { seen: fight.id, onOthers: false };
-  if (own.some((e) => !e.mine)) return { seen: SHEET, onOthers: false };
+  if (fight?.on.some((e) => isFor(c, e))) return { seen: fight.id, onSelf: true, onOthers: false };
+  if (own.some((e) => !e.mine)) return { seen: SHEET, onSelf: true, onOthers: false };
   const theirs = !!fight?.from.some((e) => isFor(c, e));
   const onOthers = theirs || own.length > 0 || !!c.others;
   // A spell on a friend leaves nothing on its caster
@@ -184,23 +187,25 @@ function whereOn(c: Copy, now: NowOn, helps: boolean): { seen?: string; onOthers
 
 /** Every copy whose effect is over goes, and one that's on again comes back. */
 export function judge(copies: readonly Copy[], now: NowOn, helps: (c: Copy) => boolean, at = Date.now()): Copy[] {
-  return copies.map((c) => {
-    if (c.hand) return c;
+  return copies.flatMap((c): Copy[] => {
+    if (c.hand) return [c];
     // Last seen in a fight that isn't here: nobody can tell, unless it's known to be over
     const elsewhere = !!c.seen && c.seen !== SHEET && c.seen !== now.fight?.id;
-    if (elsewhere && c.seen !== now.over && !(c.token && now.here?.includes(c.token))) return c;
+    if (elsewhere && c.seen !== now.over && !(c.token && now.here?.includes(c.token))) return [c];
     const forCaster = helps(c);
-    const { seen, onOthers } = whereOn(c, now, forCaster);
+    const { seen, onSelf, onOthers } = whereOn(c, now, forCaster);
+    // On a friend only, a buff that was on before has nothing to do with it
+    if (c.was && !c.seen && !onSelf && !(seen && forCaster)) return onOthers ? [] : [c];
     if (seen) {
-      if (c.past || c.gone) return c;
+      if (c.past || c.gone) return [c];
       const token = seen === SHEET ? undefined : now.fight?.token;
-      if (c.seen === seen && c.token === token && !c.off && !!c.others === onOthers) return c;
-      return { ...c, seen, token, others: onOthers || undefined, ...(c.off ? { off: undefined, asked: undefined, why: undefined } : {}) };
+      if (c.seen === seen && c.token === token && !c.off && !!c.others === onOthers) return [c];
+      return [{ ...c, seen, token, others: onOthers || undefined, ...(c.off ? { off: undefined, asked: undefined, why: undefined } : {}) }];
     }
     // Not seen on anybody so far: the window may still be asking who it's on
-    if (c.off || !(c.seen || c.gone || (onOthers && !forCaster))) return c;
+    if (c.off || !(c.seen || c.gone || (onOthers && !forCaster))) return [c];
     // (That it's on others is remembered: concentrating on it doesn't bring it back)
-    return { ...ended(c, at), others: onOthers || undefined };
+    return [{ ...ended(c, at), others: onOthers || undefined }];
   });
 }
 
@@ -303,9 +308,10 @@ function spellOf(char: CharacterData, buff: DCProp): DCProp | undefined {
 /**
  * How long a copy lasts, for keeping its time when nobody said who it's on:
  * as the library says, or its own words in DiceCloud. `place`: it does
- * nothing to the caster (a spell on an enemy). Undefined: nobody knows.
+ * nothing to the caster (a spell on an enemy); `timer`: it's no effect at
+ * all, only there to be used. Undefined: nobody knows.
  */
-export function lastsFor(char: CharacterData, c: Copy): { name: string; pick?: string; level?: number; rounds: number; place?: boolean } | undefined {
+export function lastsFor(char: CharacterData, c: Copy): { name: string; pick?: string; level?: number; rounds: number; place?: boolean; timer?: boolean } | undefined {
   const buff = buffOf(char, c);
   const found = [c.from, c.name].map(findDef).find((f) => f && !isInstant(f.def));
   if (found) {
@@ -321,7 +327,7 @@ export function lastsFor(char: CharacterData, c: Copy): { name: string; pick?: s
   // Only there for what's done right after casting: each of its buttons takes it off (Toll the Dead's damage)
   const buttons = buttonsIn(char, buff);
   const spent = buttons.length > 0 && buttons.every((a) => descendants(char, a._id).some((p) => p.type === "buffRemover" && p.targetParentBuff));
-  return spent ? { name: c.name, rounds: 1 } : undefined;
+  return spent ? { name: c.name, rounds: 1, place: true, timer: true } : undefined;
 }
 
 /**

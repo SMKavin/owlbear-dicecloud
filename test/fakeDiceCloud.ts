@@ -39,6 +39,11 @@ export const spell = (name: string, level: number, buffs: Raw[] = [], more: Raw 
 export const concentration = { concentration: true };
 /** A feature to use, with buffs in it. */
 export const action = (name: string, buffs: Raw[] = [], more: Raw = {}): Raw[] => [{ _id: `action ${name}`, type: "action", name, actionType: "bonus", target: "self", ...more }, ...waiting(buffs, `action ${name}`)];
+/** A switch in a buff, and what it adds while it's on. */
+export const switchFor = (name: string, on: boolean, stat: string, n: number): Raw[] => [
+  { _id: `switch ${name}`, type: "toggle", name, ...(on ? { enabled: true } : { disabled: true, deactivatedBySelf: true }) },
+  { _id: `switch ${name} ${stat}`, type: "effect", name, operation: "add", stats: [stat], amount: { calculation: String(n), value: n }, parentId: `switch ${name}` },
+];
 /** A button in a buff that takes the buff off once it has done something. */
 export const lastButton = (name: string): Raw[] => [
   { _id: `button ${name}`, type: "action", name, actionType: "action", target: "singleTarget" },
@@ -98,9 +103,11 @@ export class FakeDiceCloud {
   private putOn(id: string) {
     const all = [this.prop(id), ...this.inside(id)];
     const n = ++this.copies;
-    const buttons = all.filter((p) => p.type === "action").flatMap((p) => this.inside(p._id));
+    // What's in a button only comes with using it, and a switch that's off keeps what's in it off as well
+    const off = all.filter((p) => p.type === "toggle" && p.disabled);
+    const still = [...off, ...[...off, ...all.filter((p) => p.type === "action")].flatMap((p) => this.inside(p._id))];
     for (const p of all) {
-      this.props.push({ ...structuredClone(p), _id: `${p._id} ${n}`, parentId: p._id === id ? undefined : `${p.parentId} ${n}`, inactive: buttons.includes(p) || undefined, left: 1000 * n + all.indexOf(p), right: 1000 * n + all.indexOf(p) + 0.5 });
+      this.props.push({ ...structuredClone(p), _id: `${p._id} ${n}`, parentId: p._id === id ? undefined : `${p.parentId} ${n}`, inactive: still.includes(p) || undefined, left: 1000 * n + all.indexOf(p), right: 1000 * n + all.indexOf(p) + 0.5 });
     }
     this.count();
   }

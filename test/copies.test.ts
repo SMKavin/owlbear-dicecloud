@@ -10,10 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@owlbear-rodeo/sdk", () => import("./fakeOwlbear"));
 
 import { table } from "./fakeOwlbear";
-import { FakeDiceCloud, ID, action, buff, cast, closeSheets, concentration, lastButton, logIn, spell } from "./fakeDiceCloud";
+import { FakeDiceCloud, ID, action, buff, cast, closeSheets, concentration, lastButton, logIn, spell, switchFor } from "./fakeDiceCloud";
 import { HOURS } from "../src/rules/build";
 import { isFor, lastsFor, roundsIn } from "../src/sheet/copies";
+import { situationOf } from "../src/sheet/onCharacter";
 import { ownFrom } from "../src/sheet/ownEffects";
+import { restGives } from "../src/sheet/resting";
 import { CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS, deleteSnapshot, writeJSON } from "../src/storage";
 
@@ -121,6 +123,17 @@ describe("the numbers on the sheet", () => {
     expect([ac(sheet), dc.on()]).toEqual([18, []]);
   });
 
+  it("don't count a part of it that's switched off in DiceCloud: that's still to be counted here", async () => {
+    const guidance = (on: boolean) => spell("Guidance", 0, buff("Guidance", { inside: switchFor("Guidance Active", on, "strength", 2) }), concentration);
+    for (const on of [false, true]) {
+      const { sheet } = await having(guidance(on), "Guidance");
+      expect([sheet.ownEffects(), sheet.counted().map((x) => typeof x !== "string" && x.name)]).toEqual(on ? [["Guidance"], []] : [[], ["Guidance"]]);
+      closeSheets();
+      localStorage.clear();
+      await deleteSnapshot(ID);
+    }
+  });
+
   it("are right on somebody else's screen too", async () => {
     const { dc, sheet } = await having(things.shield, "Shield");
     dc.trouble = "DiceCloud didn't answer";
@@ -177,6 +190,18 @@ describe("Undo brings both back", () => {
     sheet.removeEffects(ids(sheet));
     await dc.answers(sheet);
     expect([dc.on(), names(sheet), ac(sheet)]).toEqual([[], [], 18]);
+  });
+
+  it("after a blow that ended a rage, once the GM takes the blow back", async () => {
+    const { dc, sheet } = await having(things.rage, "Rage");
+    const was = { hp: sheet.hitPoints()!.value, tempHp: 5, maxHp: 44 };
+    sheet.editFromToken({ token: "t1", at: 1, was, now: { ...was, hp: 0, tempHp: 0 } });
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet)]).toEqual([[], ["Unconscious", "Prone"]]);
+    sheet.takeNotes([{ id: "n1", t: 1, blow: { hp: 0, temp: 0 } }]);
+    sheet.editFromToken({ token: "t1", at: 2, was: { ...was, hp: 0, tempHp: 0 }, now: was });
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet), dc.asked]).toEqual([["Rage"], ["Rage"], ["on Rage", "off Rage", "back Rage"]]);
   });
 
   it("not one that was cast again since", async () => {
@@ -243,6 +268,90 @@ describe("who it's on", () => {
     sheet.passTime(100);
     await dc.answers(sheet);
     expect([dc.on(), names(sheet)]).toEqual([["Mage Armor"], ["Mage Armor"]]);
+  });
+
+  it("...also with putting effects on switched off: DiceCloud does it all the same", async () => {
+    const dc = new FakeDiceCloud(things.mageArmor);
+    const sheet = await dc.sheet({ settings: { placeEffects: false } });
+    await cast(sheet, "Mage Armor");
+    await dc.answers(sheet);
+    expect([dc.on(), sheet.effects.map((e) => [e.name, e.left])]).toEqual([["Mage Armor"], [["Mage Armor", HOURS(8)]]]);
+    sheet.rest("longRest");
+    await dc.answers(sheet);
+    expect([dc.on(), ac(sheet)]).toEqual([[], 18]);
+  });
+
+  it("what's only there to be used right after casting goes with the caster's next turn, and is no effect on them", async () => {
+    const dc = new FakeDiceCloud(spell("Toll the Dead", 0, buff("Toll the Dead", { inside: lastButton("Toll the Dead (hurt)") })));
+    const sheet = await dc.sheet();
+    await cast(sheet, "Toll the Dead");
+    await dc.answers(sheet);
+    const shown = situationOf(sheet, { items: [] }, "PLAYER", true);
+    expect([dc.on(), sheet.vitals().fx, shown.effects, restGives(sheet, "longRest").ends]).toEqual([["Toll the Dead"], undefined, [], []]);
+    expect(sheet.takeTurn("start", "f:1:x").ended).toEqual([]);
+    await dc.answers(sheet);
+    expect([dc.on(), sheet.effects]).toEqual([[], []]);
+  });
+});
+
+describe("a buff that was on before it was used here", () => {
+  /** Left over in DiceCloud, and the player said that it's to stay. */
+  async function kept(thing: (typeof things)[keyof typeof things], name: string) {
+    const dc = new FakeDiceCloud(thing);
+    dc.add(name);
+    const sheet = await dc.sheet();
+    sheet.keepLeftovers();
+    return { dc, sheet };
+  }
+
+  it("ends with it from then on, and comes back with it", async () => {
+    const { dc, sheet } = await kept(things.shield, "Shield");
+    await cast(sheet, "Shield", "me");
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet), ac(sheet)]).toEqual([["Shield"], ["Shield"], 23]);
+    sheet.removeEffects(ids(sheet))!();
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet), ac(sheet)]).toEqual([["Shield"], ["Shield"], 23]);
+    sheet.takeTurn("start", "f:1:x");
+    expect(ac(sheet)).toBe(18);
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet), ac(sheet)]).toEqual([[], [], 18]);
+  });
+
+  it("...also when nobody says who it's on", async () => {
+    const { dc, sheet } = await kept(things.mageArmor, "Mage Armor");
+    await cast(sheet, "Mage Armor");
+    await dc.answers(sheet);
+    expect(sheet.effects.map((e) => [e.name, e.left])).toEqual([["Mage Armor", HOURS(8)]]);
+    sheet.rest("longRest");
+    await dc.answers(sheet);
+    expect([dc.on(), dc.asked]).toEqual([[], ["off Mage Armor"]]);
+  });
+
+  it("...but stays when it's cast on a friend", async () => {
+    const { dc, sheet } = await kept(things.mageArmor, "Mage Armor");
+    await cast(sheet, "Mage Armor", "a friend");
+    await dc.answers(sheet);
+    sheet.rest("longRest");
+    await dc.answers(sheet);
+    expect([dc.on(), dc.asked, sheet.copies]).toEqual([["Mage Armor"], [], []]);
+  });
+
+  it("...also with concentration", async () => {
+    const { dc, sheet } = await kept(things.faith, "Shield of Faith");
+    await cast(sheet, "Shield of Faith", "a friend");
+    await dc.answers(sheet);
+    sheet.endConcentration();
+    await dc.answers(sheet);
+    expect([dc.on(), dc.asked]).toEqual([["Shield of Faith"], []]);
+  });
+
+  it("taken off in DiceCloud, it's gone here", async () => {
+    const { dc, sheet } = await kept(things.mageArmor, "Mage Armor");
+    await cast(sheet, "Mage Armor", "me");
+    dc.takeOff("Mage Armor");
+    await dc.answers(sheet);
+    expect([names(sheet), ac(sheet)]).toEqual([[], 18]);
   });
 });
 

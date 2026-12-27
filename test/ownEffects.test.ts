@@ -102,6 +102,69 @@ describe("at 0 hit points", () => {
   });
 });
 
+describe("a blow the GM takes back", () => {
+  let n = 0;
+  /** The GM's browser changes the hit points on its token. */
+  const onToken = (s: CharacterStore, left: number, temp = 0) => {
+    const [value, maxHp, tempHp] = hp(s);
+    s.editFromToken({ token: "t1", at: ++n, was: { hp: value, tempHp, maxHp }, now: { hp: left, tempHp: temp, maxHp } });
+  };
+  const undo = (s: CharacterStore, left: number, temp = 0) => s.takeNotes([{ id: `u${++n}`, t: 1, blow: { hp: left, temp } }]);
+  /** Raging or concentrating, and then it's hit. */
+  const downed = async (name: string) => {
+    localStorage.clear();
+    const s = await makeStore();
+    give(s, name);
+    onToken(s, 0);
+    expect([hp(s)[0], names(s), s.state.concentration]).toEqual([0, ["Unconscious", "Prone"], undefined]);
+    return s;
+  };
+  const goesOn = (s: CharacterStore, name: string) => [`${s.sheet!.name}: the GM took a blow back. ${name} goes on.`];
+
+  it.each([
+    ["Rage", undefined],
+    ["Bless", "Bless"],
+  ])("never happened: %s goes on, and the character is on its feet", async (name, conc) => {
+    for (const noteFirst of [true, false]) {
+      const s = await downed(name);
+      if (!noteFirst) onToken(s, 34, 5);
+      expect(undo(s, 0)).toEqual(goesOn(s, name));
+      if (noteFirst) onToken(s, 34, 5);
+      expect([hp(s), names(s), s.state.concentration?.name]).toEqual([[34, 44, 5], [name], conc]);
+      // Once is enough
+      expect([undo(s, 0), names(s)]).toEqual([[], [name]]);
+    }
+  });
+
+  it("is told from the others by the hit points it left", async () => {
+    const s = await downed("Rage");
+    onToken(s, 10);
+    onToken(s, 3);
+    // That one didn't end anything
+    expect([undo(s, 3), names(s)]).toEqual([[], ["Prone"]]);
+    expect([undo(s, 0), names(s)]).toEqual([goesOn(s, "Rage"), ["Rage"]]);
+  });
+
+  it("doesn't bring back what's on again anyway, or needs the concentration that's on something else by now", async () => {
+    const s = await downed("Rage");
+    onToken(s, 10);
+    give(s, "Rage");
+    expect([undo(s, 0), names(s)]).toEqual([[], ["Rage"]]);
+    const t = await downed("Bless");
+    onToken(t, 10);
+    give(t, "Web", { place: true });
+    expect([undo(t, 0), names(t), t.state.concentration?.name]).toEqual([[], ["Web"], "Web"]);
+  });
+
+  it("doesn't bring back what would be over by now", async () => {
+    for (const later of [(s: CharacterStore) => s.passTime(1), (s: CharacterStore) => s.rest("shortRest")]) {
+      const s = await downed("Rage");
+      later(s);
+      expect([undo(s, 0), names(s)]).toEqual([[], ["Unconscious", "Prone"]]);
+    }
+  });
+});
+
 describe("taking one off by hand", () => {
   it("can be undone: what it gave, the concentration, and what followed on it", async () => {
     const s = await makeStore();

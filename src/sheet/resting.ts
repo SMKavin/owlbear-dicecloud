@@ -52,7 +52,7 @@ export function restGives(store: CharacterStore, when: string, moment?: DCProp):
     else out.back.push({ name, now, then });
   };
 
-  if (RESTS.has(when)) out.ends = afterRest(store.effects, when as "shortRest" | "longRest").ended.map((e) => titleOf(e.name, e.pick));
+  if (RESTS.has(when)) out.ends = afterRest(store.effects, when as "shortRest" | "longRest").ended.flatMap((e) => (e.timer ? [] : titleOf(e.name, e.pick)));
 
   const points = store.hitPoints();
   if (sheet.hp && points && matches(sheet.hp.reset)) add("Hit points", points.value, out.ends.length ? points.ownMax : Math.max(points.max, points.ownMax));

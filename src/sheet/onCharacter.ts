@@ -88,7 +88,12 @@ export function onCharacter(
 /** Effects the sheet keeps itself, as the turn order shows its own. */
 function ownChips(store: CharacterStore): { effects: FightEffectChip[]; pictures: Set<string> } {
   const nobody: CombatState = { v: 2, id: "", rev: 0, started: false, round: 0, combatants: [], effects: [], createdAt: 0, updatedAt: 0 };
-  return effectChips(nobody, "", true, store.effects);
+  return effectChips(
+    nobody,
+    "",
+    true,
+    store.effects.filter((e) => !e.timer),
+  );
 }
 
 /** The same with the sheet's own effects, and with what its numbers already count and what the player switched off taken out of `counted`. */

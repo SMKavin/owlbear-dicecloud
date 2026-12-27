@@ -24,6 +24,23 @@ export interface ConcentrationCheck {
   at: number;
 }
 
+/** What ended at once, for putting it back as it was. */
+export interface Over {
+  effects: OwnEffect[];
+  /** What came instead, by id: Haste's lethargy, or lying prone at 0 hit points. */
+  came: string[];
+  concentration?: LocalState["concentration"];
+}
+
+/** Hit points lost on the character's token, and what ended with them. */
+export interface Blow extends Over {
+  /** What it had left, as its token showed it. */
+  hp?: number;
+  temp?: number;
+  /** The fight that was in. */
+  fight?: string;
+}
+
 export interface DeathSaveCount {
   successes: number;
   failures: number;
@@ -70,6 +87,8 @@ export interface LocalState {
    * and what the token showed then.
    */
   tokenEdits?: { token: string; at: number; n: number; hp?: number; temp?: number }[];
+  /** The last blows something ended with, for when the GM takes one back. */
+  blows?: Blow[];
   updatedAt: number;
 }
 

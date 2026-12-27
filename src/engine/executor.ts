@@ -51,6 +51,8 @@ export type StateChange =
   | { kind: "health"; amount: number; damageType: string }
   /** Apply a buff (or buff remover) property to the character itself. */
   | { kind: "applyProp"; propId: string; title: string }
+  /** ...or it's on already, so it isn't put on once more. */
+  | { kind: "alreadyOn"; propId: string }
   /** Reset properties tied to a custom event (actionType "event"). */
   | { kind: "event"; eventName: string }
   /** Start concentrating on a spell. */
@@ -1059,6 +1061,7 @@ export class ActionExecutor {
       // DiceCloud would add a second copy (Rage twice gives its bonus twice)
       if (activeCopies(this.char, prop).length || this.opts.effectPending?.(prop._id)) {
         this.push({ kind: "info", label: `${propTitle(prop)} is already active`, text: "It wasn't added again." });
+        this.changes.push({ kind: "alreadyOn", propId: prop._id });
         return;
       }
       this.changes.push({ kind: "applyProp", propId: prop._id, title: propTitle(prop) });

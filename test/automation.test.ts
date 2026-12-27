@@ -423,6 +423,19 @@ describe("a character with no hit points left", () => {
     expect(r?.result?.note).toBe("as much damage as its maximum: killed outright");
   });
 
+  it("is told which blow is taken back, as something may have ended with it", async () => {
+    await fight(hero("ann", "p1", 0, 0, 10), foe("priest", PRIEST));
+    const took = async (dealt: { amount: number; type?: string; heal?: boolean }) => {
+      const call = await openCall({ title: "Claw", attack: { how: "melee" }, harm: { by: "attack", dealt: [{ toHit: 20, full: [dealt] }] }, targets: [{ token: "ann", name: "ann" }] });
+      expect(call.done?.hp).toHaveLength(1);
+      await undoCall(call.id);
+      return readInbox(table.item("ann").metadata).map((n) => n.blow);
+    };
+    expect(await took({ amount: 12, type: "slashing" })).toEqual([{ hp: 0, temp: 0 }]);
+    // (Healing isn't one)
+    expect(await took({ amount: 5, heal: true })).toEqual([{ hp: 0, temp: 0 }]);
+  });
+
   it("outside a fight too, and not with that switched off", async () => {
     table.setItems([hero("ann", "p1", 0, 0, 0)]);
     await wait();

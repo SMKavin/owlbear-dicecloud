@@ -539,7 +539,9 @@ export async function giveBack(list: readonly HpDone[]): Promise<void> {
         const b = readBubbleStats(d.metadata);
         const next = Math.max(0, (b.hp ?? 0) + hp);
         writeBubbleStats(d.metadata, { hp: b.maxHp ? Math.min(b.maxHp, next) : next, tempHp: b.tempHp !== undefined ? Math.max(0, b.tempHp + temp) : undefined });
-        if (h.struck && readLink(d.metadata)) leaveNote(d.metadata, { id: newNoteId(), t: Date.now(), struck: { n: 0, back: h.struck } });
+        // (Its sheet puts back what ended with that blow: a rage, a concentration)
+        const blow = hp + temp > 0 ? { hp: h.hp[1], temp: h.temp?.[1] } : undefined;
+        if ((blow || h.struck) && readLink(d.metadata)) leaveNote(d.metadata, { id: newNoteId(), t: Date.now(), blow, struck: h.struck ? { n: 0, back: h.struck } : undefined });
       }
     });
   }
