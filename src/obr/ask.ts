@@ -134,8 +134,10 @@ export type AskWhat =
   | { op: "endturn"; who: Whose }
   /** The player used their character's reaction, or has it back. */
   | { op: "reaction"; who: Whose; used: boolean }
-  /** For a player: how something of theirs went. */
-  | { op: "told"; text: string; good?: boolean }
+  /** For a player: how something of theirs went. `about`: the other player's answer to this (see playerAsks.ts). */
+  | { op: "told"; text: string; good?: boolean; about?: string }
+  /** For a character's player, while no GM is here: may this go on it? */
+  | { op: "may"; cast: Cast }
   /** For a character's player: something for its sheet. */
   | { op: "sheet"; character: string; note: Omit<SheetNote, "id" | "t"> };
 

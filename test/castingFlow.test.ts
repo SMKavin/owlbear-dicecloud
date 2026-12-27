@@ -33,7 +33,7 @@ import { DEFAULT_SETTINGS } from "../src/storage";
 import { casterOfMonster, casterOfSheet, casterOfVitals, numFor } from "../src/ui/effects/caster";
 import { changeShown, endShown, savedAgainst } from "../src/ui/effects/change";
 import { creaturesHere } from "../src/ui/effects/creatures";
-import { EMPTY_OWN, ownFx, readBonus } from "../src/ui/effects/OwnFields";
+import { EMPTY_OWN, draftOf, ownFx, readBonus } from "../src/ui/effects/OwnFields";
 import { effectChips, fightView } from "../src/dm/combat";
 import { parseHpInput } from "../src/ui/dm/DmFight";
 
@@ -607,6 +607,9 @@ describe("made up by hand", () => {
     expect(ownFx({ ...EMPTY_OWN, speed: "0" }).fx).toEqual({ speed: 0 });
     expect(ownFx({ ...EMPTY_OWN, ac: "1d4" }).bad).toMatch(/AC/);
     expect(ownFx({ ...EMPTY_OWN, speed: "fast" }).bad).toMatch(/speed/);
+    // The DM gets a player's boxes filled in the same way
+    expect(draftOf(fx, ["prone"])).toEqual({ ...EMPTY_OWN, attack: { adv: "adv", bonus: "1d4" }, save: { adv: "", bonus: "−2" }, damage: { bonus: "2d6 +1", type: "fire" }, ac: "+1", speed: "half", resist: ["cold"], conds: ["prone"] });
+    for (const some of [fx, {}, { feet: -10 }, { speed: 0 }, { speed: 2, check: { adv: -1, die: -4 } }, { damage: { by: [], dice: "-1d6" } }] as const) expect(ownFx(draftOf(some))).toEqual({ fx: some });
   });
 
   it("counts on whoever has it", async () => {

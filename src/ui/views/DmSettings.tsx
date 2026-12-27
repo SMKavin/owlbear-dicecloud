@@ -1,4 +1,4 @@
-/** The GM's settings: who rolls saves, what's done by itself, and the DM tools. They're kept in the GM's browser. */
+/** The GM's settings: who rolls saves, which effects of players wait, what's done by itself, and the DM tools. They're kept in the GM's browser. */
 import { type ReactNode, useEffect, useRef } from "react";
 import type { DmSettings } from "../../dm/tokens";
 import { Section } from "../components";
@@ -47,6 +47,24 @@ export function SavesSettings() {
           Tell players how their attack or spell went
           <span className="hint block">Who it hit and who saved, without your monsters' numbers.</span>
         </span>
+      </label>
+    </Section>
+  );
+}
+
+/** Whether what players put on others waits for the GM's yes. */
+export function PlayerEffectsSettings() {
+  const [dm, saveDm] = useDmSettings();
+  return (
+    <Section title="Players' effects on others">
+      <p className="hint">What players put on their own character is on at once. When they want something on a monster or on somebody else's character, you get a card on the turn order page: add it, change it or say no.</p>
+      <label className="setting-row">
+        <span>Effects on others</span>
+        <select value={dm.playerEffects} onChange={(e) => saveDm({ ...dm, playerEffects: e.target.value as DmSettings["playerEffects"] })} aria-label="Players' effects on others">
+          <option value="ask">Wait for me</option>
+          <option value="monsters">Only those on monsters wait for me</option>
+          <option value="free">Are on at once</option>
+        </select>
       </label>
     </Section>
   );

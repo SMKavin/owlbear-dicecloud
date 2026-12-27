@@ -4,6 +4,7 @@
  */
 import { useState } from "react";
 import { BASIC_CONDITIONS, conditionLabel } from "../../dm/conditionNames";
+import { signed } from "../../dm/monster";
 import type { DamageMod, Fx, RollMod } from "../../rules";
 import { DAMAGE_TYPES } from "../../rules/build";
 
@@ -82,7 +83,6 @@ export function ownFx(d: OwnDraft): { fx: Fx; bad?: string } {
   return { fx, bad };
 }
 
-const signed = (n: number) => (n < 0 ? `−${-n}` : `+${n}`);
 const first = <T,>(x: T | readonly T[] | undefined): T | undefined => (Array.isArray(x) ? (x as readonly T[])[0] : (x as T | undefined));
 
 /** The boxes as somebody filled them in: what ownFx() made of them. */

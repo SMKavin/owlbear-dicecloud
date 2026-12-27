@@ -34,6 +34,7 @@ import { characterConcentration, ownOn } from "./combat";
 import { hostAsks } from "./askHost";
 import { handOver } from "./handOver";
 import { publishCalls } from "./callStore";
+import { followRequests } from "./requests";
 import { publishRules } from "./tableRules";
 import { followTurns, monstersHealed, monstersHurt, stealthRolled } from "./automation";
 import { loadLog, onLogChange } from "../obr/rollLog";
@@ -295,22 +296,23 @@ function startWatchers(): () => void {
     if (off.length) await conditionsOff(off);
   };
 
-  /** Effects monsters keep themselves end when whoever they're from stops concentrating on them. */
+  /** Effects monsters keep themselves end when whoever they're from stops concentrating on them. So does a player's wish to put one on somebody. */
   let casterTimer: ReturnType<typeof setTimeout> | undefined;
   let watchesCasters = false;
   const followCasters = async (items: Item[]) => {
     const kept = items.map((i) => ({ id: i.id, fx: readInstance(i)?.fx?.filter((e) => e.conc && e.by?.id) ?? [] })).filter((x) => x.fx.length);
-    watchesCasters = kept.length > 0;
-    if (!kept.length) return;
     const everyone = await getEveryone();
+    const asked = await followRequests(items, everyone);
+    watchesCasters = kept.length > 0 || asked.watched;
+    let soon = asked.again;
     for (const { id, fx } of kept) {
       const { over, again } = letGo(fx, items, everyone);
       if (over.length) await endMonsterEffects(id, over.map((e) => e.id));
-      if (again) {
-        if (casterTimer) clearTimeout(casterTimer);
-        casterTimer = setTimeout(lookAgain, SETTLE_MS);
-      }
+      soon ||= again;
     }
+    if (!soon) return;
+    if (casterTimer) clearTimeout(casterTimer);
+    casterTimer = setTimeout(lookAgain, SETTLE_MS);
   };
 
   /** Counts scenes: what was read from one isn't for the next. */
@@ -446,6 +448,9 @@ function startWatchers(): () => void {
     void tell();
     lookAgain();
   });
+  const stopCalls = onDm("calls", () => {
+    if (!watchesCasters) lookAgain();
+  });
   // Saves the settings say are rolled at once, on somebody's turn
   let auto: ReturnType<typeof setTimeout> | undefined;
   let looking: Promise<unknown> = Promise.resolve();
@@ -471,6 +476,7 @@ function startWatchers(): () => void {
     stopScene();
     stopParty();
     stopSettings();
+    stopCalls();
     stopFight();
     stopLog();
     if (auto) clearTimeout(auto);

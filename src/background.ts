@@ -45,6 +45,7 @@ import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
+import { hearAsk, isAnswerTo } from "./obr/playerAsks";
 import { startTargetMenu } from "./obr/targetMenu";
 import { setupEffectsMenu } from "./obr/effectsMenu";
 import { startPlacing } from "./obr/placeToken";
@@ -309,18 +310,27 @@ function watchTurns() {
 
 /** Other browsers can put an effect on this player's characters, or end one. */
 function startAnswering() {
+  /** Effects another player took off a sheet here: they may put those back. */
+  const ended = new Map<string, string>();
   answerAsks(
     () => player?.id,
     async (what, asker) => {
       if (what.op === "told") {
-        // Only the GM's browser knows how somebody's spell went
-        if (asker.role !== "GM" || typeof what.text !== "string") return undefined;
+        // Only the GM's browser knows how somebody's spell went. Another player only answers what this one asked them
+        if ((asker.role !== "GM" && !isAnswerTo(what.about, asker.id)) || typeof what.text !== "string") return undefined;
         void notify(what.text, what.good ? "SUCCESS" : "INFO");
         return { ok: true };
       }
+      if (what.op === "may") return hearAsk(what.cast, asker, async (id) => (await storeFor(id))?.sheet?.name);
       if (what.op !== "sheet") return undefined;
       const store = await storeFor(what.character);
       if (!store?.sheet) return { ok: false, text: "The character isn't in their browser." };
+      if (asker.role !== "GM" && asker.id !== player?.id) {
+        // What's from their own character is theirs to end or to change. The rest is for the GM to say, or for this player
+        const { end, set: _set, add, ...rest } = what.note;
+        if (Object.values(rest).some((x) => x !== undefined) || add?.some((e) => ended.get(e.id) !== asker.id)) return { ok: false, text: "That's for the GM to say, or for its player." };
+        for (const id of end ?? []) ended.set(id, asker.id);
+      }
       await alone(what.character, async () => {
         for (const s of store.takeNotes([{ ...what.note, id: newNoteId(), t: Date.now() }])) void notify(s, "INFO");
         await keeper.publishNow(what.character, store);

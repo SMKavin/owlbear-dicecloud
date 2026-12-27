@@ -1,18 +1,22 @@
 /**
  * Putting an effect on creatures from this browser. On the player's own
  * character alone it goes straight on the sheet. The GM puts it anywhere;
- * a player asks the GM's browser to, or without a GM, the other players'.
+ * a player asks the GM's browser to. Without a GM here, another character's
+ * player is asked (obr/playerAsks.ts), and nothing goes on a monster.
  */
 import { decidesAnything, leavesNothing, partsOf } from "../../dm/calls";
 import { putEffect, putText, takeBack } from "../../dm/placing";
 import { cannot } from "../../engine/situation";
 import { type Cast, NoAnswer, THE_GM, type Whose, ask } from "../../obr/ask";
 import { concentrationSeen } from "../../obr/casters";
-import { getEveryone } from "../../obr/party";
+import { getPlayer } from "../../obr/env";
+import { getEveryone, hasCharacter } from "../../obr/party";
+import { noteSent } from "../../obr/playerAsks";
 import { heldBy, sameEffect, titleOf } from "../../rules";
 import { newEffectId, ownFrom } from "../../sheet/ownEffects";
 import type { CharacterStore } from "../../sheet/store";
 import { getSceneSnapshot } from "../sceneStore";
+import { listNames } from "./words";
 
 export interface From {
   role: "GM" | "PLAYER";
@@ -56,7 +60,7 @@ function healOnSheet(cast: Cast, store: CharacterStore): string | undefined {
 }
 
 /** On the sheet itself. */
-async function onSheet(cast: Cast, store: CharacterStore): Promise<Placed> {
+export async function onSheet(cast: Cast, store: CharacterStore): Promise<Placed> {
   const healed = healOnSheet(cast, store);
   if (leavesNothing(cast)) return { text: healed ?? "Nothing of it stays.", failed: false };
   const self = isSheets(store, cast.source);
@@ -90,22 +94,40 @@ export async function placeEffect(cast: Cast, from: From): Promise<Placed> {
   } catch (err) {
     if (!(err instanceof NoAnswer)) throw err;
   }
-  // Nobody runs the game right now: characters' own players can still do it
-  const done: string[] = [];
+  const [everyone, { id: me }] = await Promise.all([getEveryone(), getPlayer()]);
+  if (everyone.some((m) => m.role === "GM")) return { text: "The GM's browser didn't answer. Try again in a moment.", failed: true };
+  // Nobody runs the game right now: each player says what goes on their own character
+  const title = titleOf(cast.name, cast.pick);
+  const by = full.source ? { id: full.source.character, name: full.source.name ?? "someone" } : undefined;
+  const playerOf = (t: Whose, mine: boolean) => everyone.find((m) => (m.id === me) === mine && !!t.character && hasCharacter(m, t.character));
+  const on: string[] = [];
+  const asked: { who: string; name: string }[] = [];
   const not: string[] = [];
-  const everyone = await getEveryone();
+  const undo: (() => Promise<unknown>)[] = [];
   for (const t of full.targets) {
+    const name = t.name ?? "someone";
     if (isSheets(store, t)) {
-      await onSheet({ ...full, targets: [t] }, store!);
-      done.push(t.name ?? "you");
-      continue;
+      const r = await onSheet({ ...full, targets: [t] }, store!);
+      if (r.undo) undo.push(r.undo);
+      on.push(name);
+    } else if (leavesNothing(full)) not.push(name);
+    else if (playerOf(t, true)) {
+      const note = { add: [{ ...ownFrom(full, by), since: full.since, id: newEffectId(), at: Date.now() }] };
+      const answer = await ask(me, { op: "sheet", character: t.character!, note }).catch(() => undefined);
+      (answer?.ok ? on : not).push(name);
+    } else {
+      const player = playerOf(t, false);
+      const answer = player && (await ask(player.id, { op: "may", cast: { ...full, targets: [t] } }).catch(() => undefined));
+      if (answer?.about) {
+        noteSent(answer.about, player!.id);
+        asked.push({ who: player!.name, name });
+      } else not.push(name);
     }
-    const owner = t.character && everyone.find((m) => m.info?.characters.some((c) => c.id === t.character))?.id;
-    const by = full.source ? { id: full.source.character, name: full.source.name ?? "someone" } : undefined;
-    const answer = owner ? await ask(owner, { op: "sheet", character: t.character!, note: { add: [{ ...ownFrom(full, by), since: full.since, id: newEffectId(), at: Date.now() }] } }).catch(() => undefined) : undefined;
-    if (answer?.ok) done.push(t.name ?? "someone");
-    else not.push(t.name ?? "someone");
   }
-  const why = not.length ? `The GM isn't here to put it on ${not.join(", ")}.` : "";
-  return { text: [done.length ? `${titleOf(cast.name, cast.pick)} on ${done.join(", ")}.` : "", why].filter(Boolean).join(" "), failed: !done.length };
+  const text = [
+    on.length ? `${title} on ${listNames(on)}.` : "",
+    ...asked.map((a) => `Asked ${a.who}: ${title} for ${a.name}.`),
+    not.length ? (leavesNothing(full) ? `The GM isn't here to work it out for ${listNames(not)}.` : `The GM isn't here, so it isn't on ${listNames(not)}: ask again when they're back.`) : "",
+  ];
+  return { text: text.filter(Boolean).join(" "), waits: asked.length > 0 || undefined, failed: !on.length && !asked.length, undo: undo.length ? () => Promise.all(undo.map((u) => u())) : undefined };
 }

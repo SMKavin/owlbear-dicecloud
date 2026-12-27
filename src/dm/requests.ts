@@ -13,7 +13,7 @@ import { type Answer, type Cast, type Whose, ask } from "../obr/ask";
 import { letGo } from "../obr/casters";
 import { inOwlbear, notify, whenReady } from "../obr/env";
 import { readLink, readVitals } from "../obr/ids";
-import type { PartyMember } from "../obr/party";
+import { type PartyMember, hasCharacter } from "../obr/party";
 import { heldBy, sameEffect } from "../rules";
 import { type Call, type CallDone, type Made, type Parts, callTitle, plainly, whoOf } from "./calls";
 import { alsoMade, changeCall, dropCall, loadCalls, openCall, refuseCall, settleAs } from "./callStore";
@@ -24,6 +24,17 @@ import type { DmSettings } from "./tokens";
 
 /** Whose a creature is, for the player who wants something on it: their own, another player's character, or the DM's. */
 export type Side = "own" | "player" | "dm";
+
+/** `owner`: whoever its token is linked to; `character`: whose sheet it has. */
+export function sideFor(player: string, { owner, character }: { owner?: string; character?: string }, everyone: readonly PartyMember[]): Side {
+  if (owner === player) return "own";
+  if (!character) return "dm";
+  // Linked by the DM, who has a copy of the sheet: it's the character of the player who has it here
+  if (owner && !everyone.some((m) => m.role === "GM" && m.id === owner)) return "player";
+  if (everyone.some((m) => m.id === player && hasCharacter(m, character))) return "own";
+  // (Somebody the DM has a sheet for, and no player: that's one of the DM's)
+  return everyone.some((m) => m.role !== "GM" && hasCharacter(m, character)) ? "player" : "dm";
+}
 
 /** Whether the DM is asked before a player's effect goes on it. */
 export const isAsked = (rule: DmSettings["playerEffects"], side: Side): boolean => side !== "own" && (rule === "ask" || (rule === "monsters" && side === "dm"));
@@ -94,11 +105,17 @@ export async function settleChanged(call: Call, cast: Cast): Promise<CallDone> {
   return done;
 }
 
-/** The DM made something of it that somebody has to roll for first: that's asked on its own, and its player hears of it. */
-export async function rollInstead(call: Call, title: string, secret: boolean): Promise<void> {
+/**
+ * The DM made something of it that isn't simply on them now: a spell with
+ * rolls to wait for (`rolls`), a wall somewhere. That goes its own way, and
+ * the player hears of it.
+ */
+export async function madeInstead(call: Call, title: string, { secret, rolls }: { secret?: boolean; rolls?: boolean }): Promise<void> {
+  if (!(await loadCalls()).some((c) => c.id === call.id && !c.done)) return;
   await dropCall(call.id);
+  await letConcentrationGo(call);
   const asked = `${call.title} on ${whoOf(call)}`;
-  if (call.player) void ask(call.player.id, { op: "told", text: secret ? `The GM takes it from here: ${asked}.` : `The GM makes it ${title} instead of ${asked}: the rolls decide.` }).catch(() => undefined);
+  if (call.player) void ask(call.player.id, { op: "told", text: secret ? `The GM takes it from here: ${asked}.` : `The GM makes it ${title} instead of ${asked}${rolls ? ", and the rolls decide" : ""}.` }).catch(() => undefined);
 }
 
 /** A caster who concentrates on what the DM said no to stops, unless the same casting is on somebody else. */

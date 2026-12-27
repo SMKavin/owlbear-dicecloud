@@ -9,7 +9,7 @@ import { readLink } from "../../obr/ids";
 import { useApp } from "../context";
 import { Avatar, IconButton, Section, Spinner } from "../components";
 import { Icon } from "../Icon";
-import { AutomationSettings, DmToolsSettings, SavesSettings } from "./DmSettings";
+import { AutomationSettings, DmToolsSettings, PlayerEffectsSettings, SavesSettings } from "./DmSettings";
 
 /** `focus`: opened for the DM's automation, from the turn order. */
 export function SettingsView({ onBack, onImport, activeId, focus }: { onBack: () => void; onImport: () => void; activeId?: string; focus?: "automation" }) {
@@ -171,6 +171,7 @@ export function SettingsView({ onBack, onImport, activeId, focus }: { onBack: ()
       {gm ? (
         <>
           <SavesSettings />
+          <PlayerEffectsSettings />
           <AutomationSettings focus={focus === "automation"} />
           <DmToolsSettings />
         </>

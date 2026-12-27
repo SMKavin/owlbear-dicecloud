@@ -225,28 +225,3 @@
   flex: none;
   margin-left: auto;
 }
-
-/* The full window, opened in it: all of the little there is, with its buttons always in sight */
-body:has(.te-full) .dialog-backdrop {
-  padding: 0;
-}
-body:has(.te-full) .dialog {
-  width: 100%;
-  max-width: none;
-  height: 100vh;
-  max-height: none;
-  border: 0;
-  border-radius: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-body:has(.te-full) .dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-}
-body:has(.te-full) .dialog-actions {
-  padding: 8px 14px;
-  border-top: 1px solid var(--line);
-}

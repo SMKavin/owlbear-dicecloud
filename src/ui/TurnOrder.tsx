@@ -14,6 +14,7 @@ import type { CombatState, FightRow, FightView } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
 import { heldBy, sameEffect } from "../rules";
 import { Empty, TokenPicture } from "./components";
+import { AskedOfGm } from "./effects/Asked";
 import { EffectChip } from "./effects/Chip";
 import type { Holder } from "./effects/change";
 import { useCreatures } from "./effects/creatures";
@@ -253,6 +254,7 @@ export function PlayerFight() {
         {mineNext ? <div className="pf-next">You're next ({next!.name})</div> : next && !next.turn ? <div className="muted small">Next: {next.name}</div> : null}
         <EndTurn view={view} />
       </div>
+      <AskedOfGm />
       {view.rows.length ? (
         <ol className="fr-list">
           {view.rows.map((r) => {

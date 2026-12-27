@@ -2,8 +2,8 @@
  * A small window on the map that asks for a roll: "Bob, make a Dexterity
  * save against Fireball". It opens by itself when there's something to roll
  * for one of this player's characters, or (for the DM) when a player's spell
- * waits for the monsters' saves and no page shows that already. Closing it
- * leaves the roll on the sheet and in the turn order.
+ * waits for the monsters' saves, or for a yes, and no page shows that
+ * already. Closing it leaves the roll on the sheet and in the turn order.
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { type Call, isDecided, toRoll } from "../dm/calls";
@@ -17,6 +17,7 @@ import { screenSize } from "../ui/panels";
 import { type PlayerInfo, notify } from "./env";
 import { extensionPath, pluginId } from "./ids";
 import { dueRolls } from "./myRolls";
+import { onPlayerAsks, readPlayerAsks } from "./playerAsks";
 
 export const ASK_WINDOW = pluginId("ask-window");
 export const ASK_WIDTH = 350;
@@ -104,14 +105,17 @@ export function startRollPrompts(me: () => PlayerInfo | undefined): () => void {
       }
     }
     if (!loadSettings().rollPrompts) return;
+    const off = asksOff();
+    const waiting = player.role === "GM" ? (await loadCalls()).filter((c) => needsTheDm(c) && !off.has(`dm:${c.id}`)) : [];
+    // (The page that shows it, or this window, may be closed without an answer)
+    if (waiting.length) schedule(2000);
     if (isAsking()) return;
     // (It takes a moment before the page says it's there. By then it may have closed again: look once more)
     const wait = openedAt + 2500 - Date.now();
     if (wait > 0) return schedule(wait + 50);
-    const off = asksOff();
     const due = dueRolls(getSceneSnapshot(), player.id, loadCharacters().map(asMine)).filter((d) => !off.has(d.key));
-    const waiting = player.role === "GM" ? (await loadCalls()).filter((c) => needsTheDm(c) && !off.has(`dm:${c.id}`)) : [];
-    if (!due.length && !(waiting.length && !(await cardsInSight()))) return;
+    const asked = readPlayerAsks().filter((a) => !off.has(`ask:${a.id}`));
+    if (!due.length && !asked.length && !(waiting.length && !(await cardsInSight()))) return;
     openedAt = Date.now();
     await openAskWindow();
   };
@@ -119,7 +123,7 @@ export function startRollPrompts(me: () => PlayerInfo | undefined): () => void {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void look().catch((err) => console.warn("Couldn't ask for a roll", err)), ms);
   };
-  const stops = [subscribeScene(() => schedule()), onDm("calls", () => schedule(350))];
+  const stops = [subscribeScene(() => schedule()), onDm("calls", () => schedule(350)), onPlayerAsks(() => schedule())];
   const onStorage = (e: StorageEvent) => {
     if (e.key?.startsWith("dcs.state.")) schedule(300);
   };

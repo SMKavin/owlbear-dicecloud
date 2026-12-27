@@ -14,7 +14,7 @@ import { type NewCall, findCall, openCall, rollAttacksOf, undoCall } from "../..
 import { saidInFull } from "../../dm/useCast";
 import { conditionLabel } from "../../dm/conditionNames";
 import { getMonster } from "../../dm/library";
-import { rollInstead, settleChanged } from "../../dm/requests";
+import { madeInstead, settleChanged } from "../../dm/requests";
 import { cardSharing } from "../../dm/tokens";
 import { cardOf } from "../../dm/rolls";
 import { type Cast, type CastAsk, type Harm, type Shot, THE_GM, ask } from "../../obr/ask";
@@ -60,7 +60,7 @@ import { EffectPicker, rememberEffect } from "./EffectPicker";
 import { EMPTY_OWN, OwnFields, draftOf, ownFx } from "./OwnFields";
 import { type Placed, placeEffect } from "./place";
 import { likelyFrom, reachesInto } from "./quick";
-import { howMany, kindText, listNames } from "./words";
+import { askingWords, howMany, kindText, listNames } from "./words";
 
 /** What the window starts from: a spell being cast, or one somebody concentrates on. */
 export interface EffectStart {
@@ -314,7 +314,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const itsSave = def && p ? saveOf(def, p) : undefined;
   const twoSaves = !!itsSave && !!hit?.save && itsSave !== hit.save;
   /** It does something to their hit points: rolled already on the caster's sheet, or here. */
-  const deals = !!start?.dealt?.length || (!!hit && !hit.what && !asked && (gm || instant) && (!place || reaches));
+  const deals = !!start?.dealt?.length || (!!hit && !hit.what && !asked && !(request && asStarted) && (gm || instant) && (!place || reaches));
   const rays = def && hit && !hit.heal ? timesOf(def, hitTold) : 1;
   const dealt = start?.dealt && perRay(start.dealt, rays);
   /** How many of them there are to aim: each ray or dart goes to one creature. */
@@ -453,13 +453,12 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
       }
       if (self && !instant && targets.length > 1 && from === undefined) for (const t of targets) said.push((await put({ ...cast, source: t.whose }, [t])).text);
       else if (targets.length && (!place || reaches)) {
-        // (What a player asked for is on them with the GM's word, unless there's something to roll now)
-        const calls = gm && !straight ? callsFor(cast, fresh).filter((c) => !request || decidesAnything(c)) : [];
+        const calls = gm && !straight ? callsFor(cast, fresh) : [];
         if (calls.length) {
-          if (request) await rollInstead(request, heading, !!cast.secret);
           const open: string[] = [];
           for (const c of calls) {
-            let call = await openCall(request && targets.every((t) => !t.hidden) ? { ...c, player: request.player } : c);
+            // (What comes of a player's own spell is told to them, unless that gives something away)
+            let call = await openCall(request && !secret && targets.every((t) => !t.hidden) ? { ...c, player: request.player } : c);
             // The DM's own spell: casting it is the attack
             if (c.attack?.bonus !== undefined && !c.harm?.dealt) {
               await rollAttacksOf(call.id);
@@ -471,6 +470,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
               if (call.done.hp?.length || call.done.made?.length) undo.push(() => undoCall(call.id));
             }
           }
+          if (request) await madeInstead(request, heading, { secret, rolls: calls.some(decidesAnything) });
           if (open.length) {
             if (said.length) app.showToast(said.join(" "));
             onPlaced?.(p?.pick || undefined);
@@ -490,6 +490,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           }
         }
       }
+      if (request && !failed) await madeInstead(request, heading, { secret });
       if (said.length) app.showToast(said.filter(Boolean).join(" "), failed ? "error" : "info", undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done: `${heading} taken back.` } : undefined);
       if (!failed) onPlaced?.(p?.pick || undefined);
       onClose();
@@ -547,6 +548,8 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const selected = creatures.filter((c) => c.token && selection.includes(c.token) && !targets.includes(c));
   const askNum = !asked && (def?.num !== undefined || hitNum);
   const heals = hit ? !!hit.heal : !!start?.dealt?.[0]?.full[0]?.heal;
+  /** A player's, with nothing to roll first: whoever has the say about them is asked. */
+  const asking = gm || instant || decided.save || decided.attack || decided.pool ? undefined : askingWords(targets);
   const goLabel = (() => {
     if (busy) return "One moment…";
     if (missing) return missing;
@@ -556,6 +559,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
     if (asked && decided.attack) return `${start?.dice ? "Roll to hit" : "Aim it at"} ${names(targets)}`;
     if (asked && decided.save) return targets.length === 1 ? `${targets[0].name} has to save` : `${targets.length} creatures have to save`;
     if (place && !targets.length) return "Put it there";
+    if (asking) return asking.button || "The GM isn't here";
     return `${asked || !(instant || decided.save || decided.attack || decided.pool) ? "Put it on" : def?.kind === "spell" ? "Cast it on" : "Use it on"} ${names(targets)}`;
   })();
   /** Who rolls what, for players: they only say who has to. */
@@ -618,7 +622,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
             </button>
           ) : null}
           {nothing ? null : (
-            <button type="button" className="primary" disabled={!!missing || busy} onClick={() => void submit()}>
+            <button type="button" className="primary" disabled={!!missing || busy || asking?.button === ""} onClick={() => void submit()}>
               {goLabel}
             </button>
           )}
@@ -763,6 +767,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           </>
         ) : null}
         {whoRolls && targets.length ? <p className="hint small ew-wide">{whoRolls}</p> : null}
+        {asking ? <p className="hint small ew-wide">{asking.hint}</p> : null}
 
         {!instant ? (
           <>

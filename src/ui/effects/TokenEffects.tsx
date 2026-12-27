@@ -19,14 +19,16 @@ import { type OnToken, tokenNow } from "../dm/hooks";
 import { useCharacterStore, useVitalsSync } from "../hooks";
 import { Icon } from "../Icon";
 import { useScene } from "../sceneStore";
+import { takeBackAsked, useAsked } from "./Asked";
 import { endShown } from "./change";
 import { effectTitle } from "./Chip";
-import { type Creature, creatureOf, plainCreature, useCreatures } from "./creatures";
+import { type Creature, creatureOf, plainCreature, useCreatures, useHere } from "./creatures";
 import { RECENT_KEY, rememberEffect } from "./EffectPicker";
 import { EffectWindow, useCaster } from "./EffectWindow";
 import { placeEffect } from "./place";
 import { CONDITIONS, type Want, asksOf, castOf, likelyFrom, often, oneClick, quickHits } from "./quick";
-import { choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf } from "./words";
+import { askingWords, choicesOf, kindText, lengthText, listNames, shortLeft, summaryOf } from "./words";
+import "./filled.css";
 import "./tokenEffects.css";
 
 /** Something on one or more of the tokens. */
@@ -37,7 +39,7 @@ interface OnThem {
   left?: string;
   secret?: boolean;
   bad: boolean;
-  /** The tokens that have it, and how to take it off each. */
+  /** The tokens that have it, and how to take it off each this player may take it off. */
   on: string[];
   end: (() => Promise<(() => Promise<unknown>) | undefined>)[];
 }
@@ -54,13 +56,17 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const store = useCharacterStore(link && !gm && link.ownerId === app.player.id ? link.characterId : undefined, true);
   useVitalsSync(store);
   const from = { role: app.player.role, store };
+  const here = useHere();
   const all = useCreatures(store);
-  const targets = tokens.map((t) => creatureOf(all, { token: t.id }) ?? plainCreature(t));
+  const targets = tokens.map((t) => creatureOf(all, { token: t.id }) ?? plainCreature(t, here));
   const plain = targets.length > 0 && targets.every((t) => t.plain);
   const hidden = gm && tokens.length > 0 && tokens.every((t) => !t.visible);
-  const asks = !gm && targets.some((t) => !t.mine);
-  /** Whoever a player asks for: the character whose turn it is, or the one whose sheet is open. */
-  const mine = asks ? (all.find((c) => c.mine && c.turn) ?? all.find((c) => c.mine && c.whose.character === readJSON("active", undefined)) ?? all.find((c) => c.mine)) : undefined;
+  /** Somebody else's, for a player: that's from their own character, and mostly the GM is asked. */
+  const others = !gm && targets.some((t) => !t.mine);
+  const asking = askingWords(targets, true);
+  const waiting = useAsked().filter((c) => c.waits!.on.some((x) => targets.some((t) => (x.t ? x.t === t.token : !!x.c && x.c === t.whose.character))));
+  /** Whom it's from then: the character whose turn it is, or the one whose sheet is open. */
+  const mine = others ? (all.find((c) => c.mine && c.turn) ?? all.find((c) => c.mine && c.whose.character === readJSON("active", undefined)) ?? all.find((c) => c.mine)) : undefined;
   const up = all.find((c) => c.turn);
   const casters = { its: useCaster(targets[0], store, undefined), up: useCaster(up, store, undefined), mine: useCaster(mine, undefined, undefined) };
 
@@ -92,11 +98,16 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const keys = targets.map((t) => t.key).join();
   const now = useMemo(() => {
     const out = new Map<string, OnThem>();
-    const add = (who: string, x: Omit<OnThem, "on" | "end">, end: OnThem["end"][number]) => {
+    const add = (who: string, x: Omit<OnThem, "on" | "end">, end: OnThem["end"][number] | undefined) => {
       const had = out.get(x.name) ?? { ...x, on: [], end: [] };
       had.on.push(who);
-      had.end.push(end);
+      if (end) had.end.push(end);
       out.set(x.name, had);
+    };
+    /** From this player's own character: theirs to end, whoever it's on. */
+    const theirs = (id: string) => {
+      const source = scene.fight?.effects.find((e) => e.id === id)?.source;
+      return !!source && all.some((c) => c.mine && c.key === source);
     };
     for (const t of targets) {
       const { effects, conditions } = t.token ? tokenNow(scene, t.token, gm) : NONE;
@@ -104,18 +115,19 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
         // (Its own spell on somebody else, or on a place)
         if (e.source || e.place) continue;
         const def = findDef(e.on.name)?.def;
-        add(t.key, { name: e.name, title: effectTitle(e), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, () => endShown(e, { ...t.whose, monster: t.kind === "monster" }, from, false));
+        add(t.key, { name: e.name, title: effectTitle(e), left: e.left === undefined ? undefined : shortLeft(e.left), secret: e.secret, bad: def?.kind === "condition" || def?.on === "foe" }, gm || t.mine || theirs(e.id) ? () => endShown(e, { ...t.whose, monster: t.kind === "monster" }, from, false) : undefined);
       }
       for (const c of conditions) {
-        add(t.key, { name: conditionLabel(c), title: conditionLabel(c), bad: true }, async () => {
+        const end = async () => {
           await setTokenCondition(t.token!, c, false);
           return () => setTokenCondition(t.token!, c, true);
-        });
+        };
+        add(t.key, { name: conditionLabel(c), title: conditionLabel(c), bad: true }, gm || t.mine ? end : undefined);
       }
     }
     return [...out.values()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scene.items, scene.fight, keys, gm, store]);
+  }, [scene.items, scene.fight, all, keys, gm, store]);
   const having = (def: EffectDef) => now.filter((x) => findDef(x.name)?.def === def);
   const hasIt = (def: EffectDef, t: Creature) => having(def).some((x) => x.on.includes(t.key));
 
@@ -132,11 +144,11 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const undoing = (undo: readonly (() => Promise<unknown>)[], done: string): ToastAction | undefined => (undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done } : undefined);
   /** Who it's from: the player who asks, or the GM's likely one if they cast spells at all. */
   const likely = (def: EffectDef, pick?: string): Creature | undefined => {
-    if (asks) return mine;
+    if (others) return mine;
     const c = likelyFrom(def, targets, { creatures: all, store, gm, pick });
     return c && gm && casters.up.cast === undefined && casters.up.dc === undefined ? undefined : c;
   };
-  const casterFor = (def: EffectDef, source: Creature | undefined) => (def.on === "self" && !asks ? casters.its : !source ? {} : source === mine ? casters.mine : source === up ? casters.up : casters.its);
+  const casterFor = (def: EffectDef, source: Creature | undefined) => (def.on === "self" && !others ? casters.its : !source ? {} : source === mine ? casters.mine : source === up ? casters.up : casters.its);
 
   const put = (w: Want) => {
     const { def } = w;
@@ -158,7 +170,8 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
       // Whoever has it already keeps theirs, unless one caster has it on all of them, or it's another choice
       const again = !!def.picks || concOf(def, paramsOf(def, { pick: w.pick }));
       const who = again ? targets : targets.filter((t) => !hasIt(def, t));
-      if (def.on === "self" && !asks) for (const t of who) await on(castOf(w, t, t === targets[0] ? caster : (t.caster ?? {})), [t]);
+      if (!who.length) return app.showToast(`${title} is on ${targets.length > 1 ? "them" : targets[0].name} already.`);
+      if (def.on === "self" && !others) for (const t of who) await on(castOf(w, t, t === targets[0] ? caster : (t.caster ?? {})), [t]);
       else await on(castOf(w, source, caster), who);
       if (!failed) rememberEffect(def.name);
       const text = texts.length > 1 ? `${title} on ${listNames(who.map((t) => t.name))}.` : texts.join(" ");
@@ -185,7 +198,7 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   };
   const press = (def: EffectDef) => {
     const has = having(def);
-    if (!asks && !def.picks && has.length === 1 && has[0].on.length === targets.length) takeOff(has[0]);
+    if (!def.picks && has.length === 1 && has[0].on.length === targets.length && has[0].end.length === targets.length) takeOff(has[0]);
     else go({ def });
   };
 
@@ -209,8 +222,8 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   if (!targets.length) return <div className="te">{scene.loaded ? <p className="muted">The token isn't on the map any more.</p> : null}</div>;
   if (more) {
     return (
-      <div className="te-full">
-        <EffectWindow creatures={[...all, ...targets.filter((t) => t.plain)]} targets={targets.map((t) => t.key)} source={asks ? mine?.key : undefined} start={more.name ? more : undefined} store={store} onClose={() => setMore(undefined)} />
+      <div className="fills">
+        <EffectWindow creatures={[...all, ...targets.filter((t) => t.plain)]} targets={targets.map((t) => t.key)} source={others ? mine?.key : undefined} start={more.name ? more : undefined} store={store} onClose={() => setMore(undefined)} />
       </div>
     );
   }
@@ -218,7 +231,7 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
   const button = (d: EffectDef) => {
     const has = new Set(having(d).flatMap((x) => x.on)).size;
     const state = !has ? "" : has < targets.length ? "some" : "on";
-    const title = !has || asks ? undefined : state === "some" ? `On ${has} of ${targets.length}` : d.picks ? "It has it: choose another" : "It has it: click to take it off";
+    const title = !has ? undefined : state === "some" ? `On ${has} of ${targets.length}` : d.picks ? "It has it: choose another" : having(d)[0].end.length === targets.length ? "It has it: click to take it off" : "It has it already";
     return (
       <button key={d.name} type="button" className={`te-b ${state} ${d.kind === "condition" ? "cond" : ""} ${busy.has(d.name) ? "busy" : ""}`} aria-pressed={state === "on" ? true : state ? "mixed" : false} title={title} onClick={() => press(d)} onMouseEnter={() => setPointed(d)} onFocus={() => setPointed(d)}>
         {d.name}
@@ -310,7 +323,7 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
         </span>
         <div className="te-who">
           <b title={listNames(targets.map((t) => t.name))}>Effects on {targets.length === 1 ? targets[0].name : `${targets.length} tokens`}</b>
-          {asks ? <span className="small muted">The GM decides what goes on</span> : hidden ? <span className="small muted">Hidden: players learn nothing of this</span> : targets.length > 1 ? <span className="small muted">{listNames(targets.map((t) => t.name))}</span> : null}
+          {asking ? <span className="small muted">{asking.hint}</span> : hidden ? <span className="small muted">Hidden: players learn nothing of this</span> : targets.length > 1 ? <span className="small muted">{listNames(targets.map((t) => t.name))}</span> : null}
         </div>
         <IconButton icon="close" label="Close" size={16} onClick={close} />
       </div>
@@ -339,17 +352,25 @@ export function TokenEffects({ itemIds, look = 1 }: { itemIds: readonly string[]
       </div>
       {look === 1 && !question && !typing ? <p className="te-does small muted">{pointed ? `${pointed.name}: ${summaryOf(pointed)}` : "Point at one to see what it does."}</p> : null}
       <div className="te-now">
-        {now.length ? <span className="te-label">On {targets.length > 1 ? "them" : "it"} now</span> : <span className="small muted">Nothing on {targets.length > 1 ? "them" : "it"} right now.</span>}
+        {now.length || waiting.length ? <span className="te-label">On {targets.length > 1 ? "them" : "it"} now</span> : <span className="small muted">Nothing on {targets.length > 1 ? "them" : "it"} right now.</span>}
         {now.map((x) => (
           <span key={x.name} className={`chip effect ${x.bad ? "bad-one" : ""} ${x.secret ? "secret" : ""}`} title={x.title}>
             <span className="te-now-name">{x.name}</span>
             {x.left ? <span className="fr-left"> {x.left}</span> : null}
             {x.on.length < targets.length ? <span className="muted"> on {x.on.length}</span> : null}
-            {asks ? null : (
+            {x.end.length ? (
               <button type="button" className="chip-x" aria-label={`Take ${x.name} off`} title={`Take ${x.name} off`} onClick={() => takeOff(x)}>
                 <Icon name="close" size={12} />
               </button>
-            )}
+            ) : null}
+          </span>
+        ))}
+        {waiting.map((c) => (
+          <span key={c.id} className="chip effect te-waits" title={`You asked the GM: ${c.title} on ${listNames(c.waits!.on.map((x) => x.n))}`}>
+            <span className="te-now-name">{c.title}</span> <span className="muted">waits for the GM</span>
+            <button type="button" className="chip-x" aria-label={`Don't ask for ${c.title} any more`} title="Don't ask any more" onClick={() => run(c.id, async () => app.showToast(await takeBackAsked(c)))}>
+              <Icon name="close" size={12} />
+            </button>
           </span>
         ))}
       </div>

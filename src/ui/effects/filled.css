@@ -1,0 +1,23 @@
+/* The full window for an effect, opened in a small one on the map: it takes all of that, with its buttons always in sight */
+body:has(.fills) .dialog-backdrop {
+  padding: 0;
+}
+body:has(.fills) .dialog {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  max-height: none;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+body:has(.fills) .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+body:has(.fills) .dialog-actions {
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+}

@@ -17,7 +17,7 @@ import { conditionsByToken } from "../src/dm/conditions";
 import { addTokens, beginCombat, endEffect, loadCombat, placeInOrder } from "../src/dm/fightStore";
 import { MONSTER_KEY, readInstance } from "../src/dm/instances";
 import type { Monster } from "../src/dm/monster";
-import { followRequests, refuse } from "../src/dm/requests";
+import { followRequests, madeInstead, refuse, settleChanged } from "../src/dm/requests";
 import { dmSet } from "../src/dm/store";
 import { type Answer, type AskWhat, type Cast, THE_GM } from "../src/obr/ask";
 import { readInbox } from "../src/obr/inbox";
@@ -235,6 +235,45 @@ describe("in a fight", () => {
     // It can't be put there: the DM hears why, and it goes on waiting as it was
     await expect(yes(call.id, to(call, "Blinded", ["gone"]))).rejects.toThrow("gone isn't in the turn order: add it there first.");
     expect([(await asked()).map((c) => c.title), seen(), told().length]).toEqual([["Prone"], [["Prone", "p1", ["o1"]]], 1]);
+  });
+
+  const from = (name: string, targets: string[], more: Partial<Cast> = {}): Cast => ({ name, source: whose("ann", { character: "ch-ann" }), targets: targets.map((t) => whose(t)), ...more });
+
+  it("on somebody else, for another time: it's still the same spell", async () => {
+    await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
+    const [call] = await asked();
+    await settleChanged(call, from("Haste", ["o1"], { rounds: 3 }));
+    await table.settle();
+    expect([await inFight(), (await loadCombat())!.effects[0].turnsLeft, focus()]).toEqual([[["Haste", "o1"]], 3, []]);
+    expect(told()).toEqual([["p1", "The GM put Haste on o1."]]);
+    await undoCall(call.id);
+    expect(plainly((await asked())[0])).toMatchObject({ cast: { name: "Haste", since: 5 }, who: [{ whose: { name: "ben" } }] });
+  });
+
+  it("another spell than the one its caster concentrates on: that ends, and Undo brings it back", async () => {
+    await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
+    const [call] = await asked();
+    await settleChanged(call, from("Prone", ["o1"]));
+    await table.settle();
+    expect([await inFight(), told(), focus()]).toEqual([[["Prone", "o1"]], [["p1", "The GM put Prone on o1 instead of Haste."]], [["p1", { name: null, was: "Haste" }]]]);
+    await undoCall(call.id);
+    await table.settle();
+    expect([await inFight(), (await asked()).map((c) => c.title), focus()[1]]).toEqual([[], ["Haste"], ["p1", { name: "Haste" }]]);
+  });
+
+  it("something with rolls of its own goes its own way, and the player hears that", async () => {
+    await asks(ANN, cast("Haste", ["ben"], { since: 5 }));
+    await asks(BEN, cast("Prone", ["o1"], { source: whose("ben") }));
+    const [haste, prone] = await asked();
+    await madeInstead(haste, "Hold Person", { rolls: true });
+    await madeInstead(prone, "Hold Person", { rolls: true, secret: true });
+    await table.settle();
+    expect([await asked(), seen(), focus()]).toEqual([[], [], [["p1", { name: null, was: "Haste" }]]]);
+    expect(told()).toEqual([["p1", "The GM makes it Hold Person instead of Haste on ben, and the rolls decide."], ["p2", "The GM takes it from here: Prone on o1."]]);
+    // Not of one that's settled already
+    await madeInstead(prone, "Web", {});
+    await table.settle();
+    expect(told()).toHaveLength(2);
   });
 
   it("players never read of a hidden monster, or of what only the DM is to know", async () => {

@@ -1,7 +1,9 @@
 /** Library entries in a few words, for lists and headings. */
 import { ordinal } from "../../engine/format";
 import { conditionLabel } from "../../dm/conditionNames";
-import { type EffectDef, type Params, concOf, condsOf, hitLine, hitOf, isInstant, lasts, linesOf, paramsOf, roundsOf } from "../../rules";
+import type { Cast } from "../../obr/ask";
+import { type EffectDef, type Params, concOf, condsOf, findDef, fxLines, hitLine, hitOf, isInstant, lasts, lastsLine, linesOf, paramsOf, roundsOf } from "../../rules";
+import type { Creature } from "./creatures";
 
 /** "2nd-level spell", "Barbarian", "Condition". */
 export function kindText(def: EffectDef): string {
@@ -49,6 +51,20 @@ export function choicesOf(def: EffectDef): { pick: string; text: string }[] {
   });
 }
 
+/** What one that somebody asks for does, a line for each, and how long it lasts. */
+export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; length: string } {
+  const found = cast.own ? undefined : findDef(cast.name);
+  const p = found && paramsOf(found.def, { ...cast, pick: cast.pick ?? found.pick });
+  const conds = cast.conds ?? (found && p ? condsOf(found.def, p) : []);
+  const gives = conds.filter((c) => c !== cast.name.toLowerCase()).map(conditionLabel);
+  const does = found && p ? linesOf(found.def, p, cast.dc) : cast.own ? fxLines(cast.own) : [];
+  const conc = cast.conc ?? (!!found && !!p && concOf(found.def, p));
+  const time = cast.rounds !== undefined ? lasts(cast.rounds ?? undefined) : found && p ? lastsLine(found.def, p) : lasts(undefined);
+  return { lines: [listNames(gives), ...does, cast.note ?? ""].filter(Boolean), length: conc ? `while ${cast.source?.name ?? "its caster"} concentrates${time === "until it's removed" ? "" : `, up to ${time}`}` : time };
+}
+
+export const sentences = (list: readonly string[]) => list.filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`)).join(" ");
+
 /** "1 creature", "up to 3 creatures", "" for as many as there are. */
 export function howMany(most: number | undefined): string {
   return most === undefined ? "" : most === 1 ? "one creature" : `up to ${most} creatures`;
@@ -56,6 +72,26 @@ export function howMany(most: number | undefined): string {
 
 /** Choices spelled the way they read best in a sentence. */
 export const listNames = (names: readonly string[]) => (names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * What a player's click does where somebody is asked first: what its button
+ * says, and whose say it is. `one`: said right under the creature's name.
+ */
+export function askingWords(targets: readonly Creature[], one = false): { button?: string; hint: string } | undefined {
+  const waits = targets.filter((t) => t.asks);
+  if (!waits.length) return undefined;
+  const own = targets.filter((t) => !t.asks);
+  const asked = [...new Set(waits.flatMap((t) => (t.asks!.away ? [] : [t.asks!.who])))];
+  const away = waits.filter((t) => t.asks!.away);
+  const about = (list: readonly Creature[]) => (one && list.length === targets.length ? (list.length > 1 ? "them" : "it") : listNames(list.map((t) => t.name)));
+  const asks = asked.length ? `sk ${listNames(asked)}` : "";
+  return {
+    button: own.length ? `Put it on ${own.length > 1 ? `${own.length} creatures` : own[0].name}${asks && ` and a${asks}`}` : asks && `A${asks}`,
+    hint: [...asked.map((who) => `${cap(who)} decides what goes on ${about(waits.filter((t) => t.asks!.who === who && !t.asks!.away))}.`), away.length ? `The GM isn't here, so nothing goes on ${about(away)} now.` : ""].filter(Boolean).join(" "),
+  };
+}
 
 /** How long is left, short enough for a chip: "9 rd", "10 min", "8 h". */
 export function shortLeft(rounds: number): string {

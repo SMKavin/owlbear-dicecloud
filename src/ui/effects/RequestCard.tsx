@@ -4,45 +4,29 @@
  * what, on whom, from whom and for how long, and the DM adds it, changes it
  * first, or says no.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Call } from "../../dm/calls";
 import { whoOf } from "../../dm/calls";
 import { settleCall } from "../../dm/callStore";
-import { conditionLabel } from "../../dm/conditionNames";
 import { refuse } from "../../dm/requests";
-import type { Cast } from "../../obr/ask";
-import { concOf, condsOf, findDef, fxLines, lasts, lastsLine, linesOf, paramsOf } from "../../rules";
 import { TokenPicture } from "../components";
 import { useApp } from "../context";
 import { type Creature, creatureOf } from "./creatures";
 import { harmWords } from "./CallCards";
 import { EffectWindow, startOf } from "./EffectWindow";
-import { listNames } from "./words";
+import { saysOf, sentences } from "./words";
 import "./request.css";
 
-/** What it does, a line for each, and how long it lasts. */
-export function saysOf(cast: Omit<Cast, "targets">): { lines: string[]; length: string } {
-  const found = cast.own ? undefined : findDef(cast.name);
-  const p = found && paramsOf(found.def, { ...cast, pick: cast.pick ?? found.pick });
-  const conds = cast.conds ?? (found && p ? condsOf(found.def, p) : []);
-  const gives = conds.filter((c) => c !== cast.name.toLowerCase()).map(conditionLabel);
-  const does = found && p ? linesOf(found.def, p, cast.dc) : cast.own ? fxLines(cast.own) : [];
-  const conc = cast.conc ?? (!!found && !!p && concOf(found.def, p));
-  const time = cast.rounds !== undefined ? lasts(cast.rounds ?? undefined) : found && p ? lastsLine(found.def, p) : lasts(undefined);
-  return { lines: [listNames(gives), ...does, cast.note ?? ""].filter(Boolean), length: conc ? `while ${cast.source?.name ?? "its caster"} concentrates${time === "until it's removed" ? "" : `, up to ${time}`}` : time };
-}
-
-const sentences = (list: readonly string[]) => list.filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`)).join(" ");
-
-/** `onOpen`: the full window opens over the card, or closes, and needs its room. */
+/** `onOpen`: the full window opens over the card and needs its room, or it's gone again. */
 export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures: readonly Creature[]; onOpen?: (open: boolean) => void }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
   const [changing, setChanging] = useState(false);
-  const change = (open: boolean) => {
-    setChanging(open);
-    onOpen?.(open);
-  };
+  useEffect(() => {
+    if (!changing) return;
+    onOpen?.(true);
+    return () => onOpen?.(false);
+  }, [changing, onOpen]);
   const run = (fn: () => Promise<unknown>) => {
     setBusy(true);
     void fn()
@@ -75,7 +59,7 @@ export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures
         <button type="button" className="primary small rq-yes" disabled={busy} onClick={() => run(() => settleCall(call.id))}>
           Add
         </button>
-        <button type="button" className="small" disabled={busy} title="On somebody else, for another time, or something else" onClick={() => change(true)}>
+        <button type="button" className="small" disabled={busy} title="On somebody else, for another time, or something else" onClick={() => setChanging(true)}>
           Change
         </button>
         <button type="button" className="small" disabled={busy} title={`It isn't put on, and ${call.player?.name} hears that`} onClick={() => run(() => refuse(call.id))}>
@@ -89,7 +73,7 @@ export function RequestCard({ call, creatures, onOpen }: { call: Call; creatures
           targets={call.who.flatMap((w) => creatureOf(creatures, w.whose)?.key ?? [])}
           source={(call.source && creatureOf(creatures, call.source)?.key) ?? ""}
           start={startOf(call.cast!)}
-          onClose={() => change(false)}
+          onClose={() => setChanging(false)}
         />
       ) : null}
     </div>

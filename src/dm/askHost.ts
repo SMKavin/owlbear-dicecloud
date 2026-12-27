@@ -13,13 +13,13 @@ import { addToCall, answerCall, changeCall, findCall, openCall, rollCall } from 
 import { notify } from "../obr/env";
 import { concentrationSeen } from "../obr/casters";
 import { type TokenLink, pluginId, readLink, readVitals } from "../obr/ids";
-import { getPartyMembers, hasCharacter, readParty } from "../obr/party";
+import { getEveryone, getPartyMembers } from "../obr/party";
 import { heldBy, sameEffect } from "../rules";
 import { characterConcentration, findCombatant } from "./combat";
 import { advanceTurn, did, endEffect, freeFrom, loadCombat, noteRoll, putBack, setReaction, settleTodo, tryToEnd, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 import { needsConcentration, putEffect, putText } from "./placing";
-import { type Side, askTheDm, effectOf, isAsked, takeBackRequest } from "./requests";
+import { type Side, askTheDm, effectOf, isAsked, sideFor, takeBackRequest } from "./requests";
 import { loadDmSettings } from "./tokens";
 
 /** Somebody's creature as the scene and the turn order here have it. What a message says of it counts only for somebody who's in neither. */
@@ -32,20 +32,7 @@ async function lookUp(who: Whose): Promise<{ link?: TokenLink; whose: Whose }> {
   return { link, whose: { ...who, combatant: c?.id, token, character: link?.characterId ?? (item || c ? c?.characterId : who.character) } };
 }
 
-const hasIt = (p: { metadata: Record<string, unknown> } | undefined, character: string) => hasCharacter({ info: readParty(p?.metadata) }, character);
-
-/** Whose a creature is: the asker's own (a token linked to them, or a character their browser says it has), another player's character, or the DM's to decide about. */
-async function sideOf(asker: Asker, { link, whose: { character } }: { link?: TokenLink; whose: Whose }): Promise<Side> {
-  if (link?.ownerId === asker.id) return "own";
-  if (!character) return "dm";
-  const players = await OBR.party.getPlayers();
-  const gms = [await OBR.player.getId(), ...players.filter((p) => p.role === "GM").map((p) => p.id)];
-  // Linked by the GM, who has a copy of the sheet: it's the character of the player who has it here
-  if (link && !gms.includes(link.ownerId)) return "player";
-  if (hasIt(players.find((p) => p.id === asker.id), character)) return "own";
-  // (Somebody the DM has a sheet for, and no player: that's one of the DM's)
-  return players.some((p) => p.role !== "GM" && hasIt(p, character)) ? "player" : "dm";
-}
+const sideOf = async (asker: Asker, { link, whose }: { link?: TokenLink; whose: Whose }): Promise<Side> => sideFor(asker.id, { owner: link?.ownerId, character: whose.character }, await getEveryone());
 
 /** Whether this creature is the asker's own. */
 async function belongsTo(asker: Asker, who: Whose | undefined): Promise<boolean> {

@@ -1,0 +1,53 @@
+/* What waits for somebody's yes, on players' pages (Asked.tsx) */
+.asked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--primary) 9%, var(--paper));
+  border: 1px dashed color-mix(in srgb, var(--primary) 45%, transparent);
+}
+.asked > svg {
+  flex: none;
+  color: var(--primary);
+}
+.asked-what {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.asked .link-btn {
+  flex: none;
+}
+.player-fight .asked {
+  margin: 0 0 8px;
+}
+.asked-card {
+  margin: 8px 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: color-mix(in srgb, var(--primary) 9%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+}
+.ask-body .asked-card {
+  margin: 0;
+}
+.asked-does {
+  margin: 6px 0 0;
+  color: var(--text-2);
+}
+.asked-do {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+.asked-do button {
+  min-width: 64px;
+  justify-content: center;
+}
