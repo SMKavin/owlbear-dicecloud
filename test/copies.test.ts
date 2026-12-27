@@ -200,6 +200,16 @@ describe("who it's on", () => {
     expect([dc.on(), names(sheet), ac(sheet)]).toEqual([[], [], 18]);
   });
 
+  it("...nor takes its own off, when it's cast on a friend as well", async () => {
+    const { dc, sheet } = await having(things.mageArmor, "Mage Armor");
+    await cast(sheet, "Mage Armor", "a friend");
+    await dc.answers(sheet);
+    expect([dc.on(), names(sheet), ac(sheet), dc.asked]).toEqual([["Mage Armor"], ["Mage Armor"], 21, ["on Mage Armor"]]);
+    sheet.removeEffects(ids(sheet));
+    await dc.answers(sheet);
+    expect([dc.on(), ac(sheet)]).toEqual([[], 18]);
+  });
+
   it("...even if the window asks for it only once DiceCloud has put it on", async () => {
     const dc = new FakeDiceCloud(things.faith);
     const sheet = await dc.sheet();
@@ -369,6 +379,16 @@ describe("when DiceCloud doesn't do it", () => {
     sheet.saveLocalChanges();
     await dc.answers(sheet);
     expect([sheet.notSaved, sheet.unsavedChanges, dc.on()]).toEqual([undefined, 0, []]);
+  });
+
+  it("several are said in one breath", async () => {
+    const { dc, sheet } = await having(things.mageArmor, "Mage Armor", things.rage);
+    await cast(sheet, "Rage", "me");
+    await dc.answers(sheet);
+    dc.trouble = "Internal server error";
+    sheet.removeEffects(ids(sheet));
+    await dc.answers(sheet);
+    expect(sheet.notSaved).toBe("Couldn't save the end of Mage Armor and Rage to DiceCloud (Internal server error). The change is kept in Owlbear.");
   });
 
   it("a buff it didn't put on is asked for again, once", async () => {

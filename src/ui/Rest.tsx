@@ -32,7 +32,8 @@ export function RestButton({ store, moments, onOpen }: { store: CharacterStore; 
   );
 }
 
-const list = (names: readonly string[]) => names.map((n, i) => (i ? n.charAt(0).toLowerCase() + n.slice(1) : n)).join(", ");
+/** (Names from DiceCloud keep their capitals: "Lay on Hands") */
+const list = (names: readonly string[]) => names.map((n, i) => (i && n === "Spell slots" ? n.toLowerCase() : n)).join(", ");
 
 /** What comes back, a line for each, and what's full already. */
 function Gives({ gives, nothing }: { gives: RestGives; nothing: string }) {

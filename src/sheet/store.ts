@@ -11,6 +11,7 @@ import { ancestors, descendants, normalizeCharacter, propTitle } from "../dicecl
 import type { ApiCreatureResponse, CharacterData, DCProp } from "../dicecloud/types";
 import { without } from "../dicecloud/without";
 import type { StateChange } from "../engine/executor";
+import { inWords } from "../engine/format";
 import type { PropView } from "../engine/scope";
 import { type Defenses, type On, type Situation, cannot, maxHpWith, situationKey } from "../engine/situation";
 import { type Ending, type Fx, type TurnMod, condsOf, endsWith, entryFor, findDef, fxOf, heldBy, leavesMore, onlyOffers, paramsOf, sameEffect, titleOf } from "../rules";
@@ -1989,8 +1990,10 @@ export class CharacterStore {
   get notSaved(): string | undefined {
     const open = this.copies.filter(isUnsaved);
     if (this.status.syncError || !open.length) return this.status.syncError;
-    const what = open.map((c) => (c.off ? `the end of ${c.name}` : c.name));
-    return `Couldn't save ${what.length > 1 ? `${what.slice(0, -1).join(", ")} and ${what[what.length - 1]}` : what[0]} to DiceCloud (${open[0].why}). The change is kept in Owlbear.`;
+    const names = (list: readonly Copy[]) => inWords(list.map((c) => c.name));
+    const [on, over] = [open.filter((c) => !c.off), open.filter((c) => c.off)];
+    const what = [...(on.length ? [names(on)] : []), ...(over.length ? [`the end of ${names(over)}`] : [])].join(", and ");
+    return `Couldn't save ${what} to DiceCloud (${open[0].why}). The change is kept in Owlbear.`;
   }
 
   /** Send the changes tracked in Owlbear to DiceCloud (after logging in, or after a failed save). */

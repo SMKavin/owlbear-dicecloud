@@ -8,6 +8,7 @@ import { onCharacter } from "../dicecloud/effects";
 import { ancestors, propTitle } from "../dicecloud/normalize";
 import type { DCProp } from "../dicecloud/types";
 import type { Advantage } from "../engine/rollCard";
+import { inWords, sentences } from "../engine/format";
 import { type Adjusted, type D20Kind, cannot, changesNumbers, combineAdvantage, d20Mods, describeMods, failNote, situationKey, situationLines } from "../engine/situation";
 import type { FightEffectChip } from "../dm/combat";
 import { conditionLabel } from "../dm/conditionNames";
@@ -84,11 +85,6 @@ function EffectRow({ name, about, does, tone, concentrating, note, onOpen, end }
     </li>
   );
 }
-
-const sentence = (lines: readonly string[]) => lines.map((l) => (/[.!?]$/.test(l) ? l : `${l}.`)).join(" ");
-
-/** "Web, Mage Armor and Mage Hand". */
-const inWords = (names: readonly string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? ""));
 
 const timesOver = (group: readonly DCProp[]) => `It's on ${group.length} times in DiceCloud, so it counts ${group.length} times.`;
 
@@ -198,7 +194,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
                 about={about}
                 concentrating={stop}
                 tone={elsewhere ? undefined : toneOf(e.on)}
-                does={sentence(lines) || e.note || plainText(textOf(buffFor(e)?.[0]))}
+                does={sentences(lines) || e.note || plainText(textOf(buffFor(e)?.[0]))}
                 note={there && there.length > 1 ? timesOver(there) : elsewhere ? undefined : notCounted(e.on)}
                 onOpen={() => setOpen({ effect: e.id })}
                 end={
@@ -229,7 +225,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
                 about={[from ? `from ${propTitle(from)}` : "from DiceCloud"]}
                 // (A spell on an enemy is with its caster there, as a reminder: that's nothing bad)
                 tone={tone === "bad" && findDef(name)?.def.kind !== "condition" ? undefined : tone}
-                does={plainText(textOf(b)) || sentence(situationLines({ name }))}
+                does={plainText(textOf(b)) || sentences(situationLines({ name }))}
                 note={group.length > 1 ? timesOver(group) : undefined}
                 onOpen={() => setOpen({ buff: b._id })}
                 end={
@@ -257,7 +253,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
               key={c}
               name={conditionLabel(c)}
               tone="bad"
-              does={sentence(situationLines(c))}
+              does={sentences(situationLines(c))}
               note={notCounted(c)}
               onOpen={() => setOpen({ condition: c })}
               end={

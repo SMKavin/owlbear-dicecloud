@@ -7,6 +7,8 @@ import { activeCopies, onCharacter } from "../dicecloud/effects";
 import { propTitle } from "../dicecloud/normalize";
 import type { DCProp } from "../dicecloud/types";
 import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../engine/effects";
+import { sentences } from "../engine/format";
+import { situationLines } from "../engine/situation";
 import type { CharacterStore } from "../sheet/store";
 import { Dialog } from "./components";
 import { Cards, Controls } from "./Controls";
@@ -72,7 +74,7 @@ export function BuffWindow({ store, on, buff, onClose }: { store: CharacterStore
     >
       {count > 1 ? <p className="blocked-reason">This effect was added {count} times, so it counts {count} times.</p> : null}
       {stuck ? <p className="blocked-reason">{stuck}. Nothing in it can be used right now.</p> : null}
-      <Markdown text={textOf(buff) ?? "No description."} />
+      <Markdown text={textOf(buff) || sentences(situationLines({ name })) || "No description."} />
       <Cards of={buff} />
       <Controls store={store} of={buff} />
       {store.editable && !store.canWrite ? <p className="hint">It's in DiceCloud: end it there, or here once you log in to DiceCloud in the settings.</p> : null}
