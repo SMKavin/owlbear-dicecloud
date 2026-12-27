@@ -145,7 +145,7 @@ function Waiting({ ids, title, onClose }: { ids: readonly string[]; title: strin
 }
 
 /** What the one it's from brings to it. */
-function useCaster(source: Creature | undefined, store: CharacterStore | undefined, spellId: string | undefined): Caster {
+export function useCaster(source: Creature | undefined, store: CharacterStore | undefined, spellId: string | undefined): Caster {
   const monster = useMonster(source?.monsterId);
   const sheet = store?.sheet;
   return useMemo(() => {

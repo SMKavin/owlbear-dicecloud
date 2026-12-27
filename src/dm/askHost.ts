@@ -7,7 +7,7 @@
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { type Answer, type Asker, type AskWhat, type Cast, THE_GM, type Whose, answerAsks } from "../obr/ask";
-import { type Call, callTitle, decidesAnything, leavesNothing, outcomeText, partsOf, toRoll } from "./calls";
+import { type Call, type Parts, callTitle, decidesAnything, leavesNothing, outcomeText, partsOf, toRoll } from "./calls";
 import { addToCall, answerCall, changeCall, findCall, openCall, rollCall } from "./callStore";
 import { notify } from "../obr/env";
 import { concentrationSeen } from "../obr/casters";
@@ -78,6 +78,7 @@ async function castFor(asker: Asker, cast: Cast): Promise<Answer> {
  */
 export async function resolveCast(cast: Cast, player?: { id: string; name: string }): Promise<Answer> {
   const parts = partsOf(cast);
+  if (player && !decidesAnything(parts) && !leavesNothing(cast)) return requestCast(cast, parts, player);
   if (!decidesAnything(parts) && !parts.harm) {
     const put = await putEffect(cast);
     return { ok: put.on.length > 0, text: putText(cast, put) };
@@ -89,7 +90,7 @@ export async function resolveCast(cast: Cast, player?: { id: string; name: strin
     source: cast.source,
     player,
     dc: cast.dc,
-    cast: leavesNothing(cast) ? undefined : { ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined } as Call["cast"],
+    cast: leavesNothing(cast) ? undefined : effectOf(cast),
     secret: cast.secret,
     targets: cast.targets,
     quiet: !!player || undefined,
@@ -109,6 +110,19 @@ export async function resolveCast(cast: Cast, player?: { id: string; name: strin
   }
   return { ok: true, waits: true, call: call.id, about: call.id, text: "" };
 }
+
+/** A player's effect on somebody else's creature: nothing decides it but the DM. */
+async function requestCast(cast: Cast, parts: Parts, player: { id: string; name: string }): Promise<Answer> {
+  const title = callTitle(cast);
+  const names = listed(cast.targets.map((t) => t.name ?? "someone"));
+  const maybe = `${player.name} asks: ${title} on ${names}.`;
+  const call = await openCall({ ...parts, title, source: cast.source, player, dc: cast.dc, cast: effectOf(cast), targets: cast.targets, maybe, request: true });
+  void notify(`${maybe} Say yes or no on the turn order page.`, "INFO");
+  return { ok: true, waits: true, about: call.id, text: `Asked the GM: ${title} on ${names}.` };
+}
+
+/** What stays of a cast on those it gets. */
+const effectOf = (cast: Cast) => ({ ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined }) as Call["cast"];
 
 const listed = (names: readonly string[]) => {
   const all = [...new Set(names)];

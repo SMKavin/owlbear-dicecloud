@@ -39,6 +39,16 @@ export function summaryOf(def: EffectDef, pick?: string): string {
   return `${name}${text && text !== name ? `: ${text.replace(/\.$/, "")}` : ""}. Or ${def.picks.slice(1).join(", ")}.`;
 }
 
+/** What each choice does, without what's said of all of them (or of all but one: a rest helps against every level of exhaustion but the last). */
+export function choicesOf(def: EffectDef): { pick: string; text: string }[] {
+  const said = (def.picks ?? []).map((pick) => ({ pick, says: summaryOf(def, pick).replace(/\.$/, "").split(". ") }));
+  const shared = (x: string) => said.filter((s) => s.says.includes(x)).length >= Math.max(2, said.length - 1);
+  return said.map(({ pick, says }) => {
+    const own = says.filter((x) => !shared(x));
+    return { pick, text: (own.length ? own : says).join(". ") };
+  });
+}
+
 /** "1 creature", "up to 3 creatures", "" for as many as there are. */
 export function howMany(most: number | undefined): string {
   return most === undefined ? "" : most === 1 ? "one creature" : `up to ${most} creatures`;

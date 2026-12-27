@@ -121,6 +121,8 @@ export interface Call {
   was?: number;
   /** It came by itself (an aura, a troll's regeneration), and only the DM can say whether it applies: "Only if they can see it." Nobody is asked before that. */
   maybe?: string;
+  /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no. (`maybe` is what the DM is told.) */
+  request?: boolean;
   /** An aura: how near they are to it. */
   near?: number;
   /** ...and what's remembered of whoever saves: they're safe from it for a day. */
@@ -340,6 +342,9 @@ export function outcomeText(call: Call): string | undefined {
   if (!parts.length) return undefined;
   return `${call.title}${call.attack || !(call.asked || call.pool) ? " " : ": "}${parts.join("; ")}.`;
 }
+
+/** "Goblin 2 and Goblin 3": those it's about, each once. */
+export const whoOf = (call: Pick<Call, "who">): string => listed([...new Set(call.who.map((w) => w.whose.name ?? "someone"))]);
 
 /** What a call is called: the spell with its choice. */
 export const callTitle = (cast: Pick<Cast, "name" | "pick" | "title">): string => cast.title ?? titleOf(cast.name, cast.pick);

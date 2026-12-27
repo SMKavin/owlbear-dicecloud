@@ -25,6 +25,7 @@ import { PanelFrame } from "./Panel";
 import { OutdatedNote } from "./OutdatedNote";
 import { Safe } from "./Safe";
 import { PANEL_TITLES, openPanel, readSheetPanel } from "./panels";
+import { TokenEffects } from "./effects/TokenEffects";
 import { AskView } from "./views/AskView";
 import { CharacterSheet } from "./views/CharacterSheet";
 import { useFight, useInstance } from "./dm/hooks";
@@ -62,6 +63,8 @@ function Shell() {
         <PanelView panel={params.get("panel") ?? "log"} />
       ) : VIEW === "encounter-pick" ? (
         <EncounterPicker itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} />
+      ) : VIEW === "effects" ? (
+        <TokenEffects itemIds={(params.get("items") ?? "").split(",").filter(Boolean)} look={Number(params.get("look") ?? 1)} />
       ) : VIEW === "ask" ? (
         <AskView />
       ) : (
@@ -79,7 +82,7 @@ function Shell() {
           </div>
         </Dialog>
       ) : null}
-      {app.toast ? (
+      {app.toast && VIEW !== "effects" ? (
         <div className={`toast ${app.toast.kind}`} role="status">
           <span>{app.toast.message}</span>
           {app.toast.action ? (

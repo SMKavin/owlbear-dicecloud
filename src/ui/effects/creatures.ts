@@ -41,7 +41,12 @@ export interface Creature {
   caster?: Caster;
   /** Spells it has on a place now (Moonbeam), and how much longer. */
   places?: { name: string; left?: number }[];
+  /** A token nobody knows more about, outside the turn order: it can only have conditions. */
+  plain?: boolean;
 }
+
+/** Any other token. */
+export const plainCreature = (i: Item): Creature => ({ key: i.id, whose: { token: i.id, name: i.name }, name: i.name, kind: "other", image: imageOf(i), fighting: false, mine: false, token: i.id, plain: true });
 
 export function creaturesHere(o: { items: readonly Item[]; view?: FightView; members: readonly PartyMember[]; role: "GM" | "PLAYER"; me: string; sheet?: { id: string; name: string } }): Creature[] {
   const out: Creature[] = [];

@@ -15,6 +15,7 @@ import { useApp } from "../context";
 import { Icon } from "../Icon";
 import { Markdown } from "../Markdown";
 import { creatureOf, useCreatures } from "./creatures";
+import { RequestCard } from "./RequestCard";
 import { listNames } from "./words";
 
 /** What waits now, kept current. */
@@ -210,6 +211,8 @@ export function CallCard({ call, bare }: { call: Call; bare?: boolean }) {
       </div>
     );
   }
+
+  if (call.request && call.cast) return <RequestCard call={call} creatures={creatures} />;
 
   if (call.maybe) {
     const heals = !!call.harm?.dealt?.[0]?.full[0]?.heal;

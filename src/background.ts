@@ -46,6 +46,7 @@ import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
 import { startTargetMenu } from "./obr/targetMenu";
+import { setupEffectsMenu } from "./obr/effectsMenu";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
 
@@ -455,6 +456,7 @@ async function main() {
   startSheetSharing(() => player);
   startStateSharing(() => player);
   await setupContextMenu(player);
+  await setupEffectsMenu();
   await setupMonsterMenus();
   await setupCombatMenu();
   watchTurns();
