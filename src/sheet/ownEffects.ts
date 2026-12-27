@@ -6,6 +6,7 @@
  */
 import { RandomDice } from "../engine/dice";
 import { type On, situationKey } from "../engine/situation";
+import type { SheetNote } from "../obr/inbox";
 import { type Active, type Again, type Fx, type TurnMod, concOf, endsOf, findDef, fxOf, growsWithSlot, keyOf, paramsOf, roundsOf, sameEffect } from "../rules";
 import { HOURS, list as listed } from "../rules/build";
 
@@ -94,13 +95,29 @@ export function onOf(e: OwnEffect): Active {
 }
 
 /** The same thing on the same creature: a newer one takes its place. */
-function same(a: OwnEffect, b: OwnEffect): boolean {
+export function same(a: OwnEffect, b: Omit<OwnEffect, "id" | "at">): boolean {
   return situationKey(a) === situationKey(b) && !!a.mine === !!b.mine && !!a.place === !!b.place && (a.onto ?? "") === (b.onto ?? "");
 }
 
 /** Put an effect on: the same one again starts over. */
 export function putOn(list: readonly OwnEffect[], effect: OwnEffect): OwnEffect[] {
   return [...list.filter((e) => e.id !== effect.id && !same(e, effect)), effect];
+}
+
+/** A sheet's effects as they are once it has read these notes (obr/inbox.ts). */
+export function afterNotes(list: readonly OwnEffect[], notes: readonly SheetNote[]): readonly OwnEffect[] {
+  let out = list;
+  for (const n of [...notes].sort((a, b) => a.t - b.t)) {
+    for (const e of n.add ?? []) if (!out.some((x) => x.id === e.id)) out = putOn(out, e);
+    if (n.end) out = out.filter((e) => !n.end!.includes(e.id));
+    if (n.set) {
+      const { id, ...change } = n.set;
+      const now = Object.fromEntries(Object.entries(change).map(([k, v]) => [k, v ?? undefined]));
+      out = out.map((e) => (e.id === id ? { ...e, ...now } : e));
+    }
+    if (n.pass) out = timePasses(out, n.pass.rounds).list;
+  }
+  return out;
 }
 
 export interface Changed {

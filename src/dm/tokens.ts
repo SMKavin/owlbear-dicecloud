@@ -72,10 +72,14 @@ export interface DmSettings {
   revealLocation: boolean;
   /** "Add to Initiative" of Owlbear's own Initiative Tracker adds to this turn order too. */
   followTracker: boolean;
+  /** A token goes to the player who has its character, whoever linked it (see handOver.ts). */
+  handOver: boolean;
   /** Who rolls monsters' saves: the DM with a click, the DM's browser at once, or the player who cast the spell. */
   monsterSaves: "dm" | "auto" | "caster";
   /** Who rolls characters' saves: their players on their own screens, the DM, or the DM's browser at once. */
   characterSaves: "player" | "dm" | "auto";
+  /** What players put on others, with nothing to roll first: it waits for the DM's yes, only on what the DM plays, or it's on at once (requests.ts). */
+  playerEffects: "ask" | "monsters" | "free";
   /** Players see the DC of what they roll against. */
   showDc: boolean;
   /** Once it's clear who something got, its damage is taken off and its effect put on by itself. */
@@ -140,8 +144,10 @@ export const DEFAULT_DM_SETTINGS: DmSettings = {
   concentrationMarkers: true,
   revealLocation: false,
   followTracker: true,
+  handOver: true,
   monsterSaves: "dm",
   characterSaves: "player",
+  playerEffects: "ask",
   showDc: true,
   settleRolls: true,
   tellPlayers: true,

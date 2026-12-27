@@ -1124,6 +1124,7 @@ export class CharacterStore {
         for (const e of added) if (this.state.taken?.effects[e.id] === undefined && !n.say) said.push(`${this.sheet.name}: ${titleOf(e.name, e.pick)}${e.by ? ` from ${e.by.name}` : ""}.`);
         for (const g of gifts) if (g.temp?.kept) said.push(`${g.temp.total} temporary hit points (${g.effect}).`);
       }
+      if (n.had) for (const e of this.takeOver(n.had)) said.push(`${this.sheet.name}: ${titleOf(e.name, e.pick)}${e.by ? ` from ${e.by.name}` : ""}.`);
       if (n.end?.length) this.endEffects(n.end);
       if (n.set) {
         const { id, ...change } = n.set;
@@ -1145,10 +1146,11 @@ export class CharacterStore {
       }
       let say = n.say;
       if (n.conc) {
-        const { name, was } = n.conc;
+        const { name, was, again } = n.conc;
         const conc = this.state.concentration;
-        if (name) this.concentrateOn(name);
-        else if (conc && (!was || sameEffect(conc.name, was))) this.dropConcentration();
+        const gone = !name && !!conc && (!was || sameEffect(conc.name, was));
+        if (name && (!again || !conc)) this.concentrateOn(name);
+        else if (gone) this.dropConcentration();
         // It had moved on to something else by then
         else say = undefined;
       }
@@ -1157,6 +1159,18 @@ export class CharacterStore {
       this.saveState();
     }
     return said;
+  }
+
+  /** What was on the character while somebody else's copy of the sheet kept its token: what this one doesn't have. Returns that. */
+  private takeOver({ fx = [], conc }: NonNullable<SheetNote["had"]>): OwnEffect[] {
+    const busy = !!this.state.concentration;
+    if (conc && !busy) {
+      this.setConcentration(conc.name);
+      // Since when it holds that spell: what it put on others hangs on it
+      const since = conc.at ?? this.state.concAt!;
+      this.state = { ...this.state, concentration: { name: conc.name, since }, concAt: since };
+    }
+    return this.addEffects(fx.filter((e) => !(busy && e.conc && !e.by) && !this.effects.some((x) => x.id === e.id || sameEffect(x.name, e.name)))).added;
   }
 
   /** Effects ended: their temporary hit points go, a spell that ran out isn't concentrated on, and what follows comes. */

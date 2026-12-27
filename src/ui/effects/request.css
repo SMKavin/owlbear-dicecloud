@@ -1,0 +1,33 @@
+/* The DM's card for an effect a player asks for (RequestCard.tsx) */
+.rq-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+.rq-pics {
+  display: inline-flex;
+  flex: none;
+  padding-top: 1px;
+}
+.rq-pics .fr-pic {
+  border-radius: 50%;
+  object-fit: cover;
+}
+.rq-pics .fr-pic + .fr-pic {
+  margin-left: -11px;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.rq-does {
+  margin: 6px 0 8px;
+  color: var(--text-2);
+}
+.rq-does.warn-text {
+  color: var(--warn);
+}
+.request .call-do button {
+  min-width: 64px;
+  justify-content: center;
+}
+.request .rq-yes {
+  min-width: 84px;
+}

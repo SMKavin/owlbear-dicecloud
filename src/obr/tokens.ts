@@ -87,13 +87,17 @@ export async function writeVitalsToTokens(items: Item[], vitals: VitalsUpdate, s
   const stored: TokenVitals = { ...vitals, updatedAt: lastWrite };
   if (!syncBubbles) stored.synced = false;
   const numbers = (i: Item) => JSON.stringify(readBubbles(i));
-  const seen = new Map(items.map((i) => [i.id, numbers(i)]));
+  const owner = (i: Item) => readLink(i.metadata)?.ownerId;
+  const seen = new Map(items.map((i) => [i.id, { numbers: numbers(i), owner: owner(i) }]));
   let missed = false;
   await OBR.scene.items.updateItems(
     items.map((i) => i.id),
     (drafts) => {
       for (const item of drafts) {
-        if (syncBubbles && numbers(item) !== seen.get(item.id)) {
+        const was = seen.get(item.id);
+        // Another player's by now: only one browser keeps a token's numbers
+        if (owner(item) !== was?.owner) continue;
+        if (syncBubbles && numbers(item) !== was?.numbers) {
           missed = true;
           continue;
         }

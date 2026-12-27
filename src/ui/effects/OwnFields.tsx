@@ -4,6 +4,7 @@
  */
 import { useState } from "react";
 import { BASIC_CONDITIONS, conditionLabel } from "../../dm/conditionNames";
+import { signed } from "../../dm/monster";
 import type { DamageMod, Fx, RollMod } from "../../rules";
 import { DAMAGE_TYPES } from "../../rules/build";
 
@@ -80,6 +81,27 @@ export function ownFx(d: OwnDraft): { fx: Fx; bad?: string } {
   }
   if (d.resist.length) fx.resist = d.resist;
   return { fx, bad };
+}
+
+const first = <T,>(x: T | readonly T[] | undefined): T | undefined => (Array.isArray(x) ? (x as readonly T[])[0] : (x as T | undefined));
+
+/** The boxes as somebody filled them in: what ownFx() made of them. */
+export function draftOf(fx: Fx, conds: readonly string[] = []): OwnDraft {
+  const roll = (mod: RollMod | undefined) => ({
+    adv: mod?.adv ? (mod.adv > 0 ? "adv" : "dis") : "",
+    bonus: [mod?.die ? `${mod.die < 0 ? "−" : ""}${mod.dice ?? 1}d${Math.abs(mod.die)}` : "", mod?.bonus ? signed(mod.bonus) : ""].filter(Boolean).join(" "),
+  });
+  const damage = first(fx.damage);
+  return {
+    attack: roll(first(fx.attack)),
+    save: roll(first(fx.save)),
+    check: roll(first(fx.check)),
+    damage: { bonus: [String(damage?.dice ?? "").replace("-", "−"), damage?.bonus ? signed(damage.bonus) : ""].filter(Boolean).join(" "), type: damage?.type ?? "" },
+    ac: fx.ac ? signed(fx.ac) : "",
+    speed: fx.speed === 0.5 ? "half" : fx.speed === 2 ? "double" : fx.speed === 0 ? "0" : fx.feet ? signed(fx.feet) : "",
+    resist: [...(fx.resist ?? [])],
+    conds: [...conds],
+  };
 }
 
 export function OwnFields({ draft, onChange }: { draft: OwnDraft; onChange: (d: OwnDraft) => void }) {

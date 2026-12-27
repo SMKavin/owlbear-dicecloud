@@ -16,13 +16,14 @@ import { hostAsks } from "../src/dm/askHost";
 import { decide, loadCalls, rollCall, settleCall } from "../src/dm/callStore";
 import { partsOf } from "../src/dm/calls";
 import { castHit, hitText, reachedBy, rollHit, sharesOf, timesOf } from "../src/dm/casting";
-import { conditionsOff, addTokens, advanceTurn, beginCombat, loadCombat, placeInOrder, rollSaves, rollSpellAttacks } from "../src/dm/fightStore";
+import { conditionsOff, addTokens, advanceTurn, beginCombat, loadCombat, placeInOrder, rollSaves, rollSpellAttacks, tellSheet } from "../src/dm/fightStore";
 import { conditionsByToken } from "../src/dm/conditions";
 import { MONSTER_KEY, readInstance } from "../src/dm/instances";
 import type { Monster } from "../src/dm/monster";
 import { putEffect, putText, takeBack } from "../src/dm/placing";
 import { dmSet } from "../src/dm/store";
 import { type Answer, type AskWhat, type Cast, NoAnswer, THE_GM, ask } from "../src/obr/ask";
+import { concentrationSeen, letGo } from "../src/obr/casters";
 import { ASK_CHANNEL, BUBBLES_KEY, LINK_KEY, VITALS_KEY } from "../src/obr/ids";
 import { readBubbleStats } from "../src/obr/bubbles";
 import { readInbox } from "../src/obr/inbox";
@@ -33,9 +34,10 @@ import { DEFAULT_SETTINGS } from "../src/storage";
 import { casterOfMonster, casterOfSheet, casterOfVitals, numFor } from "../src/ui/effects/caster";
 import { changeShown, endShown, savedAgainst } from "../src/ui/effects/change";
 import { creaturesHere } from "../src/ui/effects/creatures";
-import { EMPTY_OWN, ownFx, readBonus } from "../src/ui/effects/OwnFields";
-import { effectChips, fightView } from "../src/dm/combat";
+import { EMPTY_OWN, draftOf, ownFx, readBonus } from "../src/ui/effects/OwnFields";
+import { effectChips, fightView, ownOn } from "../src/dm/combat";
 import { parseHpInput } from "../src/ui/dm/DmFight";
+import { tokenNow } from "../src/ui/dm/hooks";
 
 const OGRE = {
   id: "custom:ogre",
@@ -117,6 +119,10 @@ async function asks(who: FakePlayer, what: AskWhat, claims = who.id): Promise<An
   }
   return undefined;
 }
+/** The DM says yes to what players asked for. */
+const yes = async () => {
+  for (const c of await loadCalls()) if (c.request && !c.done) await settleCall(c.id);
+};
 const cast = (name: string, targets: string[], more: Partial<Cast> = {}): AskWhat => ({ op: "cast", cast: { name, source: whose("ann"), targets: targets.map((t) => whose(t)), ...more } });
 
 describe("what players ask of the GM's browser", () => {
@@ -125,9 +131,10 @@ describe("what players ask of the GM's browser", () => {
     stop = hostAsks();
   });
 
-  it("puts a spell for friends on them right away, with its caster's concentration", async () => {
+  it("puts a spell for friends on them once the DM says yes, with its caster's concentration", async () => {
     const answer = await asks(ANN, cast("Bless", ["ann", "ben"], { level: 1 }));
-    expect(answer).toEqual({ ok: true, text: "Bless on ann and ben." });
+    expect(answer).toMatchObject({ ok: true, waits: true, text: "Bless on ann. Asked the GM: Bless for ben." });
+    await yes();
     const [e] = (await loadCombat())!.effects;
     expect(e).toMatchObject({ name: "Bless", concentration: true, source: await idOf("ann"), targets: [await idOf("ann"), await idOf("ben")], turnsLeft: 10 });
     // Her sheet hears of it
@@ -210,6 +217,7 @@ describe("what players ask of the GM's browser", () => {
     await asks(ANN, cast("Greater Invisibility", ["ann"]));
     await asks(BEN, { op: "cast", cast: { name: "Invisibility", source: whose("ben"), targets: [whose("ben"), whose("ann")] } });
     await asks(BEN, { op: "cast", cast: { name: "Bardic Inspiration", pick: "d6", source: whose("ben"), targets: [whose("ann")] } });
+    await yes();
     const inspiration = (await loadCombat())!.effects.find((e) => e.name === "Bardic Inspiration")!.id;
     // Greater Invisibility stays through attacks; the other one ends for her alone
     const answer = await asks(ANN, { op: "did", who: whose("ann"), what: ["attack"], used: [inspiration] });
@@ -236,6 +244,7 @@ describe("what players ask of the GM's browser", () => {
 
   it("lets a player end what's on their character or from it, and nobody else's", async () => {
     await asks(ANN, cast("Bless", ["ann", "ben"]));
+    await yes();
     const [e] = (await loadCombat())!.effects;
     expect(await asks(BEN, { op: "end", effect: e.id, who: whose("ann") })).toMatchObject({ ok: false });
     expect(await asks(BEN, { op: "end", effect: e.id, who: whose("ben") })).toEqual({ ok: true });
@@ -260,6 +269,73 @@ describe("where an effect goes", () => {
     await table.settle();
     expect(readInstance(table.item("o1"))!.fx).toBeUndefined();
     expect(readInbox(table.item("ann").metadata)[1].end).toHaveLength(1);
+  });
+
+  it("on several in one go: whoever closes the window meanwhile has it on all of them or on none", async () => {
+    table.setItems([ogre("o1"), ogre("o2"), hero("ann", "p1"), ogre("o3"), hero("ben", "p2")]);
+    const writes = vi.spyOn(table.obr.scene.items, "updateItems");
+    const put = await putEffect({ name: "Poisoned", targets: ["o1", "o2", "ann", "o3", "ben"].map((t) => whose(t)) });
+    expect([put.on, put.made.length, writes.mock.calls.length]).toEqual([["o1", "o2", "ann", "o3", "ben"], 5, 1]);
+    expect(table.items.map((i) => (readInstance(i)?.fx ?? readInbox(i.metadata)[0]?.add ?? []).map((e) => e.name))).toEqual(Array(5).fill(["Poisoned"]));
+    await takeBack(put.made);
+    expect(writes).toHaveBeenCalledTimes(2);
+    expect(table.items.flatMap((i) => ownOn(i))).toEqual([]);
+  });
+
+  it("what's on its way to a sheet is on it for everybody else, and what's to end isn't", async () => {
+    // Its player isn't here: nobody takes the notes
+    table.setItems([hero("ann", "p1", { fx: [{ id: "x1", name: "Bless", at: 1, left: 9 }] }), ogre("o1")]);
+    const on = () => tokenNow({ items: table.items, fight: undefined }, "ann").effects;
+    const names = () => on().map((e) => e.name);
+    expect(names()).toEqual(["Bless"]);
+    const put = await putEffect({ name: "Prone", targets: [whose("ann", { character: "ch-ann" })] });
+    expect([names(), ownOn(table.item("ann")).map((e) => e.name)]).toEqual([["Bless", "Prone"], ["Bless", "Prone"]]);
+    await changeShown(on()[0], { token: "ann" }, { role: "GM" }, { left: 4 });
+    expect(on()[0].left).toBe(4);
+    // Both off again, and back
+    const undo = [];
+    for (const chip of on()) undo.push(await endShown(chip, { token: "ann" }, { role: "GM" }));
+    expect(names()).toEqual([]);
+    for (const u of undo) await u!();
+    expect(on().map((e) => [e.name, e.left])).toEqual([["Bless", 4], ["Prone", undefined]]);
+    await takeBack(put.made);
+    expect(names()).toEqual(["Bless"]);
+    // "1 hour goes by" for those who aren't here as well
+    await tellSheet("ann", { pass: { rounds: 600 } });
+    expect(names()).toEqual([]);
+  });
+
+  it("another level takes the place of the one they have, whoever that's from, and the Undo brings it back", async () => {
+    const from = { source: whose("o2"), name: "Exhaustion", pick: "3" };
+    const two = [whose("ann", { character: "ch-ann" }), whose("o1")];
+    table.setItems([hero("ann", "p1", { fx: [{ id: "x1", name: "Exhaustion", pick: "3", at: 1 }] }), ogre("o1"), ogre("o2")]);
+    const levels = () => ["ann", "o1"].map((t) => ownOn(table.item(t)).map((e) => `${e.name} ${e.pick}`));
+    await putEffect({ ...from, targets: [whose("o1")] });
+    const put = await putEffect({ name: "Exhaustion", pick: "1", targets: two });
+    expect(levels()).toEqual([["Exhaustion 1"], ["Exhaustion 1"]]);
+    await takeBack(put.made);
+    expect(levels()).toEqual([["Exhaustion 3"], ["Exhaustion 3"]]);
+
+    await fight(hero("ann", "p1"), ogre("o1"), ogre("o2"));
+    const inFight = async () => (await loadCombat())!.effects.map((e) => `${e.name} ${e.pick}: ${e.targets.length}`);
+    await putEffect({ ...from, targets: two });
+    const again = await putEffect({ name: "Exhaustion", pick: "1", targets: [two[0]] });
+    expect(await inFight()).toEqual(["Exhaustion 3: 1", "Exhaustion 1: 1"]);
+    expect(conditions("ann")).toEqual(["exhaustion"]);
+    await takeBack(again.made);
+    expect([await inFight(), conditions("ann")]).toEqual([["Exhaustion 3: 2"], ["exhaustion"]]);
+  });
+
+  it("whoever holds a spell for others is known to, also while their sheet hasn't read it yet", async () => {
+    table.setItems([hero("ann", "p1", { conc: "Haste", concAt: 1 }), hero("ben", "p2")]);
+    const held = () => concentrationSeen("ch-ann", table.items, [])?.on;
+    const bless = [{ id: "b", name: "Bless", conc: true, at: Date.now() - 60_000, by: { id: "ch-ann", name: "ann" } }];
+    expect([held(), letGo(bless, table.items, []).over.length]).toEqual(["Haste", 1]);
+    // The DM put it on Ben from her, and she isn't here
+    await tellSheet("ann", { conc: { name: "Bless" } });
+    expect([held(), letGo(bless, table.items, []).over.length]).toEqual(["Bless", 0]);
+    await tellSheet("ann", { conc: { name: null, was: "Bless" } });
+    expect([held(), letGo(bless, table.items, []).over.length]).toEqual([undefined, 1]);
   });
 
   it("a hidden monster's name isn't on the sheet it curses", async () => {
@@ -493,6 +569,30 @@ describe("an effect somebody has, changed from a page", () => {
     expect((await names()).sort()).toEqual(["Haste", "Hold Person"]);
   });
 
+  it("...also one that's taken off several one after the other, by the DM or by whoever it's from", async () => {
+    await fight(hero("ann", "p1"), ogre("o1"), ogre("o2"), ogre("o3"));
+    await putEffect({ name: "Bane", dc: 13, source: whose("ann"), targets: [whose("o1"), whose("o2"), whose("o3")] });
+    const { turnsLeft } = (await loadCombat())!.effects[0];
+    const all = [await idOf("o1"), await idOf("o2"), await idOf("o3")];
+    const back = async (who: (typeof gm | { role: "PLAYER" }), ...tokens: string[]) => {
+      const undo = [];
+      for (const t of tokens) undo.push(await endShown((await chip(t))[0], { combatant: await idOf(t), token: t, name: t, monster: true }, who, false));
+      const left = (await loadCombat())!.effects.flatMap((e) => e.targets).length;
+      for (const u of undo) await u!();
+      expect((await loadCombat())!.effects).toMatchObject([{ name: "Bane", turnsLeft, concentration: true, source: await idOf("ann") }]);
+      return [left, (await loadCombat())!.effects[0].targets.sort()];
+    };
+    expect(await back(gm, "o1", "o2", "o3")).toEqual([0, all.sort()]);
+    expect(await back(gm, "o3", "o1")).toEqual([1, all]);
+    stop = hostAsks();
+    const [{ id }] = (await loadCombat())!.effects;
+    for (const t of ["o1", "o2"]) await asks(ANN, { op: "end", effect: id, who: whose(t), all: false });
+    expect((await loadCombat())!.effects[0].targets).toEqual([await idOf("o3")]);
+    for (let i = 0; i < 2; i++) expect(await asks(ANN, { op: "back", effect: id })).toEqual({ ok: true });
+    expect((await loadCombat())!.effects[0].targets.sort()).toEqual(all);
+    expect(await asks(ANN, { op: "back", effect: id })).toMatchObject({ ok: false });
+  });
+
   it("...on a monster itself, and on a character's sheet", async () => {
     table.setItems([hero("ann", "p1", { fx: [{ id: "x1", name: "Bless", at: 1, left: 9 }] }), ogre("o1")]);
     await putEffect({ name: "Stoneskin", source: whose("ann"), targets: [whose("o1")] });
@@ -512,6 +612,7 @@ describe("an effect somebody has, changed from a page", () => {
     stop = hostAsks();
     await fight(hero("ann", "p1"), hero("ben", "p2"), ogre("o1"));
     await asks(ANN, cast("Bless", ["ann", "ben"]));
+    await yes();
     const [{ id }] = (await loadCombat())!.effects;
     await asks(BEN, { op: "end", effect: id, who: whose("ben") });
     expect(await asks(ANN, { op: "back", effect: id })).toMatchObject({ ok: false });
@@ -599,6 +700,9 @@ describe("made up by hand", () => {
     expect(ownFx({ ...EMPTY_OWN, speed: "0" }).fx).toEqual({ speed: 0 });
     expect(ownFx({ ...EMPTY_OWN, ac: "1d4" }).bad).toMatch(/AC/);
     expect(ownFx({ ...EMPTY_OWN, speed: "fast" }).bad).toMatch(/speed/);
+    // The DM gets a player's boxes filled in the same way
+    expect(draftOf(fx, ["prone"])).toEqual({ ...EMPTY_OWN, attack: { adv: "adv", bonus: "1d4" }, save: { adv: "", bonus: "−2" }, damage: { bonus: "2d6 +1", type: "fire" }, ac: "+1", speed: "half", resist: ["cold"], conds: ["prone"] });
+    for (const some of [fx, {}, { feet: -10 }, { speed: 0 }, { speed: 2, check: { adv: -1, die: -4 } }, { damage: { by: [], dice: "-1d6" } }] as const) expect(ownFx(draftOf(some))).toEqual({ fx: some });
   });
 
   it("counts on whoever has it", async () => {

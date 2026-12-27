@@ -1,9 +1,10 @@
 /**
  * What players' browsers ask of the GM's: put this spell on those creatures,
- * my character attacked, I rolled the save, my turn is over. What helps is
- * done right away. What its targets could save against, or an attack could
- * miss, waits until that's known (callStore.ts): the DM rolls for the
- * monsters, and each player for their own character.
+ * my character attacked, I rolled the save, my turn is over. An effect on
+ * the player's own character is put there right away; on anybody else it
+ * waits for the DM's yes (requests.ts). What its targets could save against,
+ * or an attack could miss, waits until that's known (callStore.ts): the DM
+ * rolls for the monsters, and each player for their own character.
  */
 import OBR from "@owlbear-rodeo/sdk";
 import { type Answer, type Asker, type AskWhat, type Cast, THE_GM, type Whose, answerAsks } from "../obr/ask";
@@ -11,34 +12,31 @@ import { type Call, callTitle, decidesAnything, leavesNothing, outcomeText, part
 import { addToCall, answerCall, changeCall, findCall, openCall, rollCall } from "./callStore";
 import { notify } from "../obr/env";
 import { concentrationSeen } from "../obr/casters";
-import { pluginId, readLink, readVitals } from "../obr/ids";
-import { getPartyMembers, readParty } from "../obr/party";
+import { type TokenLink, pluginId, readLink, readVitals } from "../obr/ids";
+import { getEveryone, getPartyMembers } from "../obr/party";
 import { heldBy, sameEffect } from "../rules";
 import { characterConcentration, findCombatant } from "./combat";
 import { advanceTurn, did, endEffect, freeFrom, loadCombat, noteRoll, putBack, setReaction, settleTodo, tryToEnd, whoIs } from "./fightStore";
 import { readInstance } from "./instances";
 import { needsConcentration, putEffect, putText } from "./placing";
+import { type Side, askTheDm, effectOf, isAsked, sideFor, takeBackRequest, withItsAttack } from "./requests";
 import { loadDmSettings } from "./tokens";
 
-/** Whether this creature is the asker's own: a token linked to them, or a character their browser says it has. */
-async function belongsTo(asker: Asker, who: Whose | undefined): Promise<boolean> {
-  if (asker.role === "GM") return true;
-  if (!who) return false;
+/** Somebody's creature as the scene and the turn order here have it. What a message says of it counts only for somebody who's in neither. */
+async function lookUp(who: Whose): Promise<{ link?: TokenLink; whose: Whose }> {
   const state = await loadCombat();
-  const token = who.token ?? (state && whoIs(state, who)?.tokenId);
-  if (token) {
-    const [item] = (await OBR.scene.isReady()) ? await OBR.scene.items.getItems([token]) : [];
-    const link = readLink(item?.metadata);
-    if (link && link.ownerId === asker.id) return true;
-    if (link) {
-      // Linked by the GM, who has a copy of the sheet: it's the character of the player who has it here
-      const players = await OBR.party.getPlayers();
-      const gms = [await OBR.player.getId(), ...players.filter((p) => p.role === "GM").map((p) => p.id)];
-      return gms.includes(link.ownerId) && !!readParty(players.find((p) => p.id === asker.id)?.metadata)?.characters.some((c) => c.id === link.characterId);
-    }
-  }
-  const player = (await OBR.party.getPlayers()).find((p) => p.id === asker.id);
-  return !!who.character && !!readParty(player?.metadata)?.characters.some((c) => c.id === who.character);
+  const c = state && whoIs(state, who.token ? { token: who.token } : who);
+  const token = who.token ?? c?.tokenId;
+  const [item] = token && (await OBR.scene.isReady()) ? await OBR.scene.items.getItems([token]) : [];
+  const link = readLink(item?.metadata);
+  return { link, whose: { ...who, combatant: c?.id, token, character: link?.characterId ?? (item || c ? c?.characterId : who.character) } };
+}
+
+const sideOf = async (asker: Asker, { link, whose }: { link?: TokenLink; whose: Whose }): Promise<Side> => sideFor(asker.id, { owner: link?.ownerId, character: whose.character }, await getEveryone());
+
+/** Whether this creature is the asker's own. */
+async function belongsTo(asker: Asker, who: Whose | undefined): Promise<boolean> {
+  return asker.role === "GM" || (!!who && (await sideOf(asker, await lookUp(who))) === "own");
 }
 
 const NOT_YOURS: Answer = { ok: false, text: "That character isn't yours." };
@@ -57,19 +55,38 @@ async function holds(who: Whose, name: string): Promise<boolean> {
 async function castFor(asker: Asker, cast: Cast): Promise<Answer> {
   if (!Array.isArray(cast?.targets) || !cast.targets.length || typeof cast.name !== "string") return { ok: false, text: "Nobody to put it on." };
   const theirs = !!cast.source && (await belongsTo(asker, cast.source));
+  const on = await Promise.all(cast.targets.map(lookUp));
+  const sides = asker.role === "GM" ? [] : await Promise.all(on.map((t) => sideOf(asker, t)));
   // What's on their own character is theirs to note, whoever it's from: nobody rolls for that any more
-  let own = asker.role !== "GM";
-  for (const t of cast.targets) own &&= await belongsTo(asker, t);
+  const own = asker.role !== "GM" && sides.every((s) => s === "own");
   if (!theirs && !own && asker.role !== "GM") return cast.source ? NOT_YOURS : { ok: false, text: "Say which of your characters it's from." };
   // What only the DM knows of is the DM's to add
-  const clean: Cast = { ...cast, secret: undefined };
+  const clean: Cast = { ...cast, secret: undefined, targets: on.map((t) => t.whose) };
   // It hangs on somebody else's concentration only if they do concentrate on it
   if (cast.source && !theirs && needsConcentration(clean) && !(await holds(cast.source, clean.name))) clean.conc = false;
-  if (asker.role !== "GM" && own && !clean.fresh && !clean.dealt) {
+  if (asker.role === "GM") return resolveCast(clean);
+  // An attack says who has it where the effect comes with one. For anything else a good roll isn't the DM's yes
+  if (clean.ask?.attack && !leavesNothing(clean) && !partsOf({ ...clean, ask: undefined }).attack) clean.ask = { ...clean.ask, attack: undefined };
+  if (own && !clean.fresh && !clean.dealt) {
     const put = await putEffect(clean);
     return { ok: put.on.length > 0, text: putText(clean, put) };
   }
-  return resolveCast(clean, asker.role === "GM" ? undefined : { id: asker.id, name: asker.name });
+  const player = { id: asker.id, name: asker.name };
+  const parts = partsOf(clean);
+  // Nothing to roll: on the asker's own it's on at once, for the others the DM is asked
+  if (!decidesAnything(parts) && !leavesNothing(clean)) {
+    const settled = await withItsAttack(clean, asker.id);
+    if (settled) return "on" in settled ? resolveCast({ ...clean, targets: settled.on }, player) : settled;
+    const { playerEffects } = await loadDmSettings();
+    const later = clean.targets.filter((_, i) => isAsked(playerEffects, sides[i]));
+    if (later.length) {
+      const now = clean.targets.filter((t) => !later.includes(t));
+      const put = now.length ? await resolveCast({ ...clean, targets: now }, player) : undefined;
+      const asked = await askTheDm({ ...clean, targets: later }, parts, player, !!put?.ok);
+      return { ...asked, text: [put?.text, asked.text].filter(Boolean).join(" ") };
+    }
+  }
+  return resolveCast(clean, player);
 }
 
 /**
@@ -89,7 +106,7 @@ export async function resolveCast(cast: Cast, player?: { id: string; name: strin
     source: cast.source,
     player,
     dc: cast.dc,
-    cast: leavesNothing(cast) ? undefined : { ...cast, title: undefined, targets: undefined, dealt: undefined, ask: undefined, fresh: undefined } as Call["cast"],
+    cast: leavesNothing(cast) ? undefined : effectOf(cast),
     secret: cast.secret,
     targets: cast.targets,
     quiet: !!player || undefined,
@@ -123,8 +140,8 @@ function waitingText(call: Call, who: string): string {
   return `${who}: ${call.title} on ${names}. ${what} on the turn order page.`;
 }
 
-/** Who ended which effect, so they can put it back. */
-const endedBy = new Map<string, string>();
+/** Who ended which effect (or took somebody off it), the last at the end, so they can put it back. */
+const endedBy = new Map<string, string[]>();
 
 async function handle(what: AskWhat, asker: Asker): Promise<Answer | undefined> {
   switch (what.op) {
@@ -141,12 +158,14 @@ async function handle(what: AskWhat, asker: Asker): Promise<Answer | undefined> 
       // Somebody else's spell on several: only the asker's own character is let off
       if (on && e.targets.length > 1 && !(cast && what.all !== false)) await freeFrom(e.id, c.id, "removed");
       else await endEffect(e.id, what.undone);
-      endedBy.set(e.id, asker.id);
+      endedBy.set(e.id, [...(endedBy.get(e.id) ?? []), asker.id].slice(-20));
       return { ok: true };
     }
+    case "unask":
+      return (await takeBackRequest(what.call, asker.id)) ? { ok: true } : { ok: false, text: "The GM has decided already." };
     case "back": {
-      if (endedBy.get(what.effect) !== asker.id) return { ok: false, text: "That's too long ago to put back." };
-      endedBy.delete(what.effect);
+      if (endedBy.get(what.effect)?.slice(-1)[0] !== asker.id) return { ok: false, text: "That's too long ago to put back." };
+      endedBy.get(what.effect)!.pop();
       await putBack(what.effect);
       return { ok: true };
     }

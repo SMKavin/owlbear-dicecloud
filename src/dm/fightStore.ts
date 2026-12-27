@@ -454,11 +454,11 @@ function giveHp(state: CombatState, e: Effect, targets: readonly string[], ctx: 
   }
 }
 
-/** Start an effect: what it gives, and what it takes the place of. Undefined: nobody it would be on is in the fight (any more). */
-function begin(state: CombatState, ctx: Ctx, effect: NewEffect, fromSheet?: number): Effect | undefined {
+/** Start an effect: what it gives, and what it takes the place of. `beside`: see addEffect. Undefined: nobody it would be on is in the fight (any more). */
+function begin(state: CombatState, ctx: Ctx, effect: NewEffect, fromSheet?: number, beside = false): Effect | undefined {
   const dice = effect.temp === undefined && !effect.place ? fxOfEffect(effect).temp : undefined;
   const temp = effect.temp ?? (dice === undefined ? undefined : rollGift(dice).total);
-  const { effect: full, ended, conditions } = addEffect(state, { ...effect, temp, id: newId("e"), round: state.round }, (id, cond) => ctx.has(id, cond, state));
+  const { effect: full, ended, conditions } = addEffect(state, { ...effect, temp, id: newId("e"), round: state.round }, (id, cond) => ctx.has(id, cond, state), beside);
   if (!full) return undefined;
   const source = findCombatant(state, full.source);
   // (Concentrating on the new one already, so the end of the old one doesn't end that)
@@ -1123,29 +1123,45 @@ export type { NewEffect };
 
 /**
  * Put effects on combatants. `fromSheet`: a player cast it, and their sheet
- * says since when it's concentrated on (by its own clock).
+ * says since when it's concentrated on (by its own clock). `beside`: see
+ * addEffect. In the answer, what that ended.
  */
-export async function startEffects(effects: readonly NewEffect[], fromSheet?: number) {
-  return changeCombat((state, ctx) => {
-    const started = effects.flatMap((e) => begin(state, ctx, e, fromSheet) ?? []);
+export async function startEffects(effects: readonly NewEffect[], fromSheet?: number, beside = false): Promise<(ChangeResult<Effect[]> & { ended?: Ended }) | undefined> {
+  let ended: Ended | undefined;
+  const r = await changeCombat((state, ctx) => {
+    const started: Effect[] = [];
+    ended = whatEnds(state, () => void started.push(...effects.flatMap((e) => begin(state, ctx, e, fromSheet, beside) ?? [])));
     // Taken out of the fight while the DM was filling it in
     if (!started.length && effects.length) throw new Error(`Nobody ${titleOf(effects[0].name, effects[0].pick)} would be on is in the turn order any more.`);
+    ended.followed = ended.followed.filter((id) => !started.some((e) => e.id === id));
     return started;
   });
+  return r && { ...r, ended: ended?.was.length ? ended : undefined };
 }
 
-/** Effects somebody ended by hand here, as they were, and what followed on that: to put one back that was a slip of the finger. */
-const justEnded = new Map<string, { fight: string; was: Effect[]; followed: string[] }>();
+/** Effects that ended in the turn order (or somebody was taken off them), as they were, and what followed on that: to have them back. */
+export interface Ended {
+  fight: string;
+  was: Effect[];
+  followed: string[];
+}
+
+function whatEnds(state: CombatState, change: () => void): Ended {
+  const before = structuredClone(state.effects);
+  change();
+  const now = new Map(state.effects.map((e) => [e.id, e]));
+  const had = new Set(before.map((e) => e.id));
+  return { fight: state.id, was: before.filter((e) => e.targets.join() !== now.get(e.id)?.targets.join()), followed: state.effects.filter((e) => !had.has(e.id)).map((e) => e.id) };
+}
+
+/** What somebody ended by hand here, by the effect, the last at the end: to put it back if that was a slip of the finger. */
+const justEnded = new Map<string, Ended[]>();
 
 /** Do something that ends an effect (or takes somebody off it), and remember what it was like. */
 function remembering(state: CombatState, id: string, end: () => void) {
-  const before = structuredClone(state.effects);
-  end();
-  const now = new Map(state.effects.map((e) => [e.id, e]));
-  const was = before.filter((e) => e.targets.join() !== now.get(e.id)?.targets.join());
-  const had = new Set(before.map((e) => e.id));
+  const all = [...(justEnded.get(id) ?? []), whatEnds(state, end)].slice(-20);
   justEnded.delete(id);
-  justEnded.set(id, { fight: state.id, was, followed: state.effects.filter((e) => !had.has(e.id)).map((e) => e.id) });
+  justEnded.set(id, all);
   for (const old of [...justEnded.keys()].slice(0, -20)) justEnded.delete(old);
 }
 
@@ -1169,28 +1185,38 @@ export async function freeFrom(id: string, combatant: string, why = "") {
   });
 }
 
-/** Put an effect back that was ended by hand in this browser a moment ago, with the time it had left. */
+/** Put an effect back that was ended by hand in this browser a moment ago, with the time it had left. Taken off several one after the other: back on the last of them. */
 export async function putBack(id: string) {
   return changeCombat((state, ctx) => {
-    const x = justEnded.get(id);
+    const x = justEnded.get(id)?.pop();
     if (!x || x.fight !== state.id) throw new Error("That's too long ago to put back.");
-    justEnded.delete(id);
-    const followed = state.effects.filter((e) => x.followed.includes(e.id));
-    finishEffects(state, followed, endEffects(state, followed), ctx, "taken back", { noAfter: true });
-    for (const was of x.was) {
-      const targets = was.targets.filter((t) => findCombatant(state, t));
-      if (!targets.length) continue;
-      const now = state.effects.find((e) => e.id === was.id);
-      if (now) {
-        // Somebody was let off it: they have it again
-        retarget(state, ctx, now.id, [...new Set([...now.targets, ...targets])]);
-        continue;
-      }
-      const rest: NewEffect = { ...was, targets };
-      for (const k of ["id", "round", "applied", "gave", "saves"] as const) delete (rest as Partial<Effect>)[k];
-      begin(state, ctx, rest);
-    }
+    restore(state, ctx, x);
   });
+}
+
+/** Something else had taken their place, and that was a mistake. */
+export async function bringBack(ended: Ended) {
+  return changeCombat((state, ctx) => {
+    if (ended.fight === state.id) restore(state, ctx, ended);
+  });
+}
+
+function restore(state: CombatState, ctx: Ctx, { was, followed }: Ended) {
+  const after = state.effects.filter((e) => followed.includes(e.id));
+  finishEffects(state, after, endEffects(state, after), ctx, "taken back", { noAfter: true });
+  for (const old of was) {
+    const targets = old.targets.filter((t) => findCombatant(state, t));
+    if (!targets.length) continue;
+    const now = state.effects.find((e) => e.id === old.id);
+    if (now) {
+      // Somebody was let off it: they have it again
+      retarget(state, ctx, now.id, [...new Set([...now.targets, ...targets])]);
+      continue;
+    }
+    const rest: NewEffect = { ...old, targets };
+    for (const k of ["id", "round", "applied", "gave", "saves"] as const) delete (rest as Partial<Effect>)[k];
+    begin(state, ctx, rest);
+  }
 }
 
 /**
@@ -2091,14 +2117,17 @@ async function endOwnOf(tokenId: string, which: (e: OwnEffect) => boolean): Prom
   const [item] = (await sceneReady()) ? await OBR.scene.items.getItems([tokenId]) : [];
   const gone = (item && readInstance(item)?.fx?.filter(which)) ?? [];
   if (!gone.length) return [];
-  const ids = new Set(gone.map((e) => e.id));
-  await updateInstance(tokenId, (inst) => {
-    const rest = (inst.fx ?? []).filter((e) => !ids.has(e.id));
-    inst.fx = rest.length ? rest : undefined;
-    const temp = Math.max(0, ...gone.map((e) => e.temp ?? 0));
-    if (temp) inst.tempHp = takeBack({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, temp).tempHp;
-  });
+  await updateInstance(tokenId, (inst) => endFor(inst, gone.map((e) => e.id)));
   return gone.map((e) => titleOf(e.name, e.pick));
+}
+
+/** A monster is rid of these of its own effects, and of the temporary hit points they gave. */
+function endFor(inst: MonsterInstance, ids: readonly string[]) {
+  const gone = (inst.fx ?? []).filter((e) => ids.includes(e.id));
+  const rest = (inst.fx ?? []).filter((e) => !gone.includes(e));
+  inst.fx = rest.length ? rest : undefined;
+  const temp = Math.max(0, ...gone.map((e) => e.temp ?? 0));
+  if (temp) inst.tempHp = takeBack({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, temp).tempHp;
 }
 
 export async function endMonsterEffects(tokenId: string, ids: readonly string[]) {
@@ -2114,14 +2143,41 @@ export async function setMonsterEffect(tokenId: string, id: string, change: Part
 
 /** Put effects on a monster itself, outside the turn order. */
 export async function giveMonster(tokenId: string, effects: readonly OwnEffect[]): Promise<void> {
-  await updateInstance(tokenId, (inst) => {
-    for (const e of effects) {
-      const fx = e.mine || e.place ? {} : fxOfEffect(e);
-      const temp = fx.temp === undefined ? 0 : rollGift(fx.temp).total;
-      const r = give({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, fx, temp);
-      inst.hp = r.pool.hp;
-      inst.tempHp = r.pool.tempHp;
-      inst.fx = putOn(inst.fx ?? [], { ...e, temp: r.gave || undefined });
+  await updateInstance(tokenId, (inst) => giveTo(inst, effects));
+}
+
+function giveTo(inst: MonsterInstance, effects: readonly OwnEffect[]) {
+  for (const e of effects) {
+    const fx = e.mine || e.place ? {} : fxOfEffect(e);
+    const temp = fx.temp === undefined ? 0 : rollGift(fx.temp).total;
+    const r = give({ hp: inst.hp, maxHp: inst.maxHp, tempHp: inst.tempHp }, fx, temp);
+    inst.hp = r.pool.hp;
+    inst.tempHp = r.pool.tempHp;
+    inst.fx = putOn(inst.fx ?? [], { ...e, temp: r.gave || undefined });
+  }
+}
+
+/** Effects a creature keeps itself that are put on it or ended, by id. */
+export interface Kept {
+  add?: OwnEffect[];
+  end?: string[];
+}
+
+/**
+ * Change what creatures keep themselves, by token: on the monster, or by way
+ * of a note for the character's sheet. All in one go, so it's on all of them
+ * or on none if the page is closed meanwhile.
+ */
+export async function changeKept(what: ReadonlyMap<string, Kept>): Promise<void> {
+  if (!what.size || !(await sceneReady())) return;
+  await OBR.scene.items.updateItems([...what.keys()], (drafts) => {
+    for (const d of drafts) {
+      const change = what.get(d.id)!;
+      const monster = changeInstanceOn(d, (inst) => {
+        if (change.end) endFor(inst, change.end);
+        if (change.add) giveTo(inst, change.add);
+      });
+      if (!monster) leaveNote(d.metadata, { ...change, id: newNoteId(), t: Date.now() });
     }
   });
 }

@@ -22,7 +22,7 @@ import { LINK_KEY, pluginId, extensionPath, readLink } from "./obr/ids";
 import { linkedTokens, unlinkTokens, writeInitiative } from "./obr/tokens";
 import { alone } from "./obr/alone";
 import { VitalsKeeper } from "./obr/vitals";
-import { PartyCharacter, PartyInfo, publishParty } from "./obr/party";
+import { PartyCharacter, PartyInfo, getEveryone, publishParty } from "./obr/party";
 import { startSheetSharing, startStateSharing } from "./obr/sheetShare";
 import { loadAccount, loadCharacters, loadSettings, loadSnapshot, readJSON } from "./storage";
 import { CharacterStore, Vitals } from "./sheet/store";
@@ -31,7 +31,7 @@ import { runWhileGm, setupCombatMenu, setupMonsterMenus } from "./dm/background"
 import { MONSTER_KEY } from "./dm/instances";
 import { type CombatState, fightView } from "./dm/combat";
 import { answerAsks } from "./obr/ask";
-import { newNoteId } from "./obr/inbox";
+import { type SheetNote, newNoteId } from "./obr/inbox";
 import { lookAt } from "./obr/lookAt";
 import { followMyCharacters, turnOf } from "./obr/myCharacters";
 import { startTurnMarks } from "./obr/turnMarks";
@@ -45,7 +45,10 @@ import { pageAsked } from "./ui/showPage";
 import { BUILD, announceVersion, onNewerVersion } from "./obr/version";
 import { watchLayer } from "./ui/dragLayer";
 import { startRollPrompts } from "./obr/rollPrompt";
+import { forgetAsk, hearAsk, sentTo } from "./obr/playerAsks";
+import { theirsToSay } from "./obr/theirs";
 import { startTargetMenu } from "./obr/targetMenu";
+import { setupEffectsMenu } from "./obr/effectsMenu";
 import { startPlacing } from "./obr/placeToken";
 import { watchScene } from "./obr/scene";
 
@@ -211,7 +214,8 @@ function schedulePartyPublish(delay = 700) {
 
 async function publishPartyNow() {
   const characters: PartyCharacter[] = [];
-  for (const c of loadCharacters().slice(0, 8)) {
+  const all = loadCharacters();
+  for (const c of all.slice(0, 8)) {
     const state = readJSON<Partial<LocalState>>(`state.${c.id}`, {});
     let vitals = vitalsCache.get(c.id);
     if (!vitals) {
@@ -239,7 +243,7 @@ async function publishPartyNow() {
       updatedAt: state.updatedAt || c.addedAt || 0,
     });
   }
-  const info: PartyInfo = { v: 1, characters, updatedAt: Date.now() };
+  const info: PartyInfo = { v: 1, characters, more: all.length > 8 ? all.slice(8).map((c) => c.id) : undefined, updatedAt: Date.now() };
   try {
     await publishParty(info);
   } catch (err) {
@@ -305,24 +309,37 @@ function watchTurns() {
   });
 }
 
+/** Something for the sheet of one of this player's characters. */
+async function noted(character: string, note: Omit<SheetNote, "id" | "t">) {
+  const store = await storeFor(character);
+  if (!store?.sheet) return;
+  await alone(character, async () => {
+    for (const s of store.takeNotes([{ ...note, id: newNoteId(), t: Date.now() }])) void notify(s, "INFO");
+    await keeper.publishNow(character, store);
+  });
+}
+
 /** Other browsers can put an effect on this player's characters, or end one. */
 function startAnswering() {
   answerAsks(
     () => player?.id,
     async (what, asker) => {
       if (what.op === "told") {
-        // Only the GM's browser knows how somebody's spell went
-        if (asker.role !== "GM" || typeof what.text !== "string") return undefined;
+        // Only the GM's browser knows how somebody's spell went. Another player only answers what this one asked them
+        const sent = asker.role === "GM" ? undefined : sentTo(what.about, asker.id);
+        if ((asker.role !== "GM" && !sent) || typeof what.text !== "string") return undefined;
         void notify(what.text, what.good ? "SUCCESS" : "INFO");
+        if (sent?.held && !what.good) await noted(sent.held.character, { conc: { name: null, was: sent.held.name } });
         return { ok: true };
       }
+      if (what.op === "unask") return forgetAsk(what.call, asker.id) ? { ok: true } : { ok: false, text: "That's decided already." };
+      if (what.op === "may") return hearAsk(what.cast, asker, async (id) => (await storeFor(id))?.sheet?.name);
       if (what.op !== "sheet") return undefined;
       const store = await storeFor(what.character);
       if (!store?.sheet) return { ok: false, text: "The character isn't in their browser." };
-      await alone(what.character, async () => {
-        for (const s of store.takeNotes([{ ...what.note, id: newNoteId(), t: Date.now() }])) void notify(s, "INFO");
-        await keeper.publishNow(what.character, store);
-      });
+      const note = asker.role === "GM" || asker.id === player?.id ? what.note : theirsToSay(what.note, { id: asker.id, info: (await getEveryone()).find((m) => m.id === asker.id)?.info }, store.effects);
+      if (!note) return { ok: false, text: "That's for the GM to say, or for its player." };
+      await noted(what.character, note);
       return { ok: true };
     },
   );
@@ -455,6 +472,7 @@ async function main() {
   startSheetSharing(() => player);
   startStateSharing(() => player);
   await setupContextMenu(player);
+  await setupEffectsMenu();
   await setupMonsterMenus();
   await setupCombatMenu();
   watchTurns();

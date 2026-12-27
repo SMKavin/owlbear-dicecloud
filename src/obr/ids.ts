@@ -53,6 +53,8 @@ export interface TokenLink {
   /** Owlbear player id of whoever linked the token; their browser keeps it in sync. */
   ownerId: string;
   ownerName?: string;
+  /** When a DM said whose it is (dm/handOver.ts). */
+  said?: number;
 }
 
 export interface TokenVitals {

@@ -70,26 +70,30 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     return out;
   };
 
-  /** What the GM's browser left for them. */
-  const takeInbox = async (characterId: string, tokens: readonly Item[]): Promise<boolean> => {
+  /** What the GM's browser left for them. Returns how to take it off the tokens. */
+  const takeInbox = async (characterId: string, tokens: readonly Item[]): Promise<(() => Promise<void>) | undefined> => {
     const waiting = tokens.filter((t) => t.metadata[INBOX_KEY] !== undefined);
-    if (!waiting.length) return false;
+    if (!waiting.length) return undefined;
     const store = await host.storeFor(characterId);
-    if (!store?.sheet) return false;
+    if (!store?.sheet) return undefined;
     const notes = waiting.flatMap((t) => readInbox(t.metadata)).sort((a, b) => a.t - b.t);
     const said = store.takeNotes(notes);
     for (const s of said) void notify(s, "INFO");
     const done = new Set(notes.map((n) => n.id));
-    await OBR.scene.items
-      .updateItems(
-        waiting.map((t) => t.id),
-        (drafts) => {
-          for (const d of drafts) clearNotes(d.metadata, done);
-        },
-      )
-      // (Not allowed to change it: the sheet remembers what it has done)
-      .catch(() => undefined);
-    return true;
+    const clear = () =>
+      OBR.scene.items
+        .updateItems(
+          waiting.map((t) => t.id),
+          (drafts) => {
+            for (const d of drafts) clearNotes(d.metadata, done);
+          },
+        )
+        // (Not allowed to change it: the sheet remembers what it has done)
+        .catch(() => undefined);
+    if (!notes.some((n) => n.had)) return clear;
+    // Until that's off, the numbers on the token are somebody else's (vitals.ts)
+    await clear();
+    return async () => undefined;
   };
 
   const look = async () => {
@@ -112,7 +116,8 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
 
   /** Returns whether it has an effect that hangs on somebody else's concentration. */
   const lookAt = async (characterId: string, tokens: readonly Item[], scene: SceneSnapshot, steps: readonly TurnStep[]): Promise<boolean> => {
-    let changed = await takeInbox(characterId, tokens);
+    const clearInbox = await takeInbox(characterId, tokens);
+    let changed = !!clearInbox;
     const store = await host.storeFor(characterId);
     if (!store?.sheet || stopped) return false;
     const settings = loadSettings();
@@ -153,6 +158,8 @@ export function followMyCharacters(host: MyCharactersHost): () => void {
     }
     changed ||= before !== JSON.stringify(store.vitals());
     if (changed) await host.publish(characterId, store);
+    // Only now: what's in a note counts as on it (ownOn), so nobody sees it gone in between
+    await clearInbox?.();
     return casters;
   };
 

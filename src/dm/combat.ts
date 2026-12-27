@@ -9,9 +9,10 @@ import type { Image, Item } from "@owlbear-rodeo/sdk";
 import { HealthTier, exhaustionOf, healthTier, readInstance } from "./instances";
 import { readBubbleStats } from "../obr/bubbles";
 import { FIGHT_KEY, type TokenVitals, readLink, readVitals } from "../obr/ids";
+import { readInbox } from "../obr/inbox";
 import { type On, type Situation, acWith, attacksAgainst, cannot, situationKey, turnsFrom, withoutThose } from "../engine/situation";
 import type { Advantage } from "../engine/rollCard";
-import { type OwnEffect, byItself, onOf } from "../sheet/ownEffects";
+import { type OwnEffect, afterNotes, byItself, onOf } from "../sheet/ownEffects";
 import { type Active, type Again, type EffectDef, type Ending, type Fx, type TurnMod, againFor, concOf, condsOf, endsWith, findDef, fxOf, growsWithSlot, heldBy, marksOf, mineOf, paramsOf, roundsOf, sameEffect, titleOf } from "../rules";
 import { list } from "../rules/build";
 
@@ -632,9 +633,9 @@ export function effectFrom(def: EffectDef, told: Pick<Active, "pick" | "level" |
   return each && targets.length > 1 ? targets.map((t) => ({ ...effect, targets: [t], on: t })) : [effect];
 }
 
-/** The same thing from the same one (Dodge taken again): the newer takes the older's place. */
+/** The same thing from the same one (Dodge taken again), or another level of exhaustion, whoever it's from: the newer takes the older's place. */
 function again(a: Effect, b: Effect): boolean {
-  return a.source === b.source && !!a.secret === !!b.secret && !!a.place === !!b.place && situationKey(a) === situationKey(b);
+  return (a.source === b.source || sameEffect(a.name, "Exhaustion")) && !!a.secret === !!b.secret && !!a.place === !!b.place && situationKey(a) === situationKey(b);
 }
 
 /** Take someone off an effect: the conditions that go with it, unless another effect still gives them. */
@@ -658,11 +659,14 @@ function takeOff(state: CombatState, e: Effect, target: string): ConditionChange
  * whether a combatant already has a condition, so the effect only takes away
  * what it gave. Whoever isn't in the fight (any more) is left out; an effect
  * that would be on nobody isn't started, and there's no `effect` in the answer.
+ * `beside`: it belongs to the casting that's there, for somebody the DM gave
+ * it another length or a note for.
  */
 export function addEffect(
   state: CombatState,
   effect: Effect,
   has: (combatantId: string, condition: string) => boolean = () => false,
+  beside = false,
 ): { effect?: Effect; ended: Effect[]; conditions: ConditionChange[] } {
   let ended: Effect[] = [];
   let conditions: ConditionChange[] = [];
@@ -681,7 +685,7 @@ export function addEffect(
     const same = (e: Effect) => sameEffect(heldBy(e.name), held);
     const now = concentrationEffects(state, source.id);
     // Caught in the web that's there already, or what follows from the same spell
-    const joins = !sameEffect(held, effect.name) || (!effect.place && now.some((e) => e.place && same(e)));
+    const joins = beside || !sameEffect(held, effect.name) || (!effect.place && now.some((e) => e.place && same(e)));
     ended = now.filter((e) => !joins || !same(e));
     conditions = endEffects(state, ended);
   }
@@ -991,9 +995,11 @@ export function situationIn(state: CombatState | undefined, id: string | undefin
   return [...out, ...own.map(onOf), ...conditions];
 }
 
-/** Effects a creature keeps itself: on a character's sheet, or on a monster's token. */
+/** Effects a creature keeps itself: on a character's sheet (its player may not be here to read what's new for it), or on a monster's token. */
 export function ownOn(item: Item | undefined): readonly OwnEffect[] {
-  return (item && (readInstance(item)?.fx ?? readVitals(item.metadata)?.fx)) || [];
+  if (!item) return [];
+  const monster = readInstance(item);
+  return monster ? (monster.fx ?? []) : afterNotes(readVitals(item.metadata)?.fx ?? [], readInbox(item.metadata));
 }
 
 /**

@@ -9,11 +9,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { DURATIONS } from "../../dm/combat";
 import { hitEntries, hitText, rollHit, shotsFrom, timesOf } from "../../dm/casting";
-import { type Parts, decidesOf, scaledHit } from "../../dm/calls";
+import { type Call, type Parts, decidesAnything, decidesOf, scaledHit } from "../../dm/calls";
 import { type NewCall, findCall, openCall, rollAttacksOf, undoCall } from "../../dm/callStore";
 import { saidInFull } from "../../dm/useCast";
 import { conditionLabel } from "../../dm/conditionNames";
-import { getMonster } from "../../dm/library";
+import { madeInstead, settleChanged } from "../../dm/requests";
 import { cardSharing } from "../../dm/tokens";
 import { cardOf } from "../../dm/rolls";
 import { type Cast, type CastAsk, type Harm, type Shot, THE_GM, ask } from "../../obr/ask";
@@ -23,14 +23,13 @@ import {
   type Ability,
   type Again,
   type EffectDef,
-  type Params,
+  type Fx,
   type Section,
   againLine,
   againOf,
   concOf,
   condsOf,
   findDef,
-  fxOf,
   growsWithSlot,
   heldBy,
   hitOf,
@@ -57,9 +56,11 @@ import { CallCard, useCalls } from "./CallCards";
 import { type Caster, casterOfMonster, casterOfSheet, dcFor, numFor, pickFor } from "./caster";
 import { type Creature, sheetCreature } from "./creatures";
 import { EffectPicker, rememberEffect } from "./EffectPicker";
-import { EMPTY_OWN, OwnFields, ownFx } from "./OwnFields";
+import { useImmunities } from "./immunities";
+import { EMPTY_OWN, OwnFields, draftOf, ownFx } from "./OwnFields";
 import { type Placed, placeEffect } from "./place";
-import { howMany, kindText, listNames } from "./words";
+import { likelyFrom, reachesInto } from "./quick";
+import { askingWords, howMany, kindText, listNames } from "./words";
 
 /** What the window starts from: a spell being cast, or one somebody concentrates on. */
 export interface EffectStart {
@@ -86,13 +87,21 @@ export interface EffectStart {
   landed?: boolean;
   /** The save against it, and how long it lasts, as the stat block has them. */
   save?: Ability;
-  rounds?: number;
+  rounds?: number | null;
   countOn?: "source" | "target";
   when?: "start" | "end";
+  /** As a player filled it in: what one they made up does and gives, whether it needs concentration, the save that ends it, and their note. */
+  own?: Fx;
+  conds?: readonly string[];
+  conc?: boolean;
+  again?: Again;
+  note?: string;
+  /** The attack it comes with, as the DM's browser keeps it (Cast.follows). */
+  follows?: string;
 }
 
-/** A place that does something to those in it: Moonbeam, a wall of fire. */
-const reachesInto = (def: EffectDef, p: Params): boolean => !!fxOf(def, p).turn || condsOf(def, p).length > 0 || !!hitOf(def, p);
+/** The window as it was for this cast. */
+export const startOf = (c: Omit<Cast, "targets">): EffectStart => ({ name: c.name, pick: c.pick, level: c.level, num: c.num, dc: c.dc, rounds: c.rounds, countOn: c.countOn, when: c.when, own: c.own, conds: c.conds, conc: c.conc, again: c.again, note: c.note });
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const NOBODY: Caster = {};
@@ -102,6 +111,12 @@ async function rollFor(call: string): Promise<string> {
   const a = await ask(THE_GM, { op: "rollfor", call });
   if (!a.ok) throw new Error(a.text ?? "The GM rolls for them.");
   return a.text ?? "Rolled.";
+}
+
+/** GM: a player's request, the way the GM wants it. */
+async function answerWith(request: Call, cast: Cast): Promise<Placed> {
+  const done = await settleChanged(request, cast);
+  return { text: done.lines.join(" "), undo: () => undoCall(request.id) };
 }
 
 /** GM: what it waits for, in the window it was cast from. It closes once that's settled. */
@@ -145,7 +160,7 @@ function Waiting({ ids, title, onClose }: { ids: readonly string[]; title: strin
 }
 
 /** What the one it's from brings to it. */
-function useCaster(source: Creature | undefined, store: CharacterStore | undefined, spellId: string | undefined): Caster {
+export function useCaster(source: Creature | undefined, store: CharacterStore | undefined, spellId: string | undefined): Caster {
   const monster = useMonster(source?.monsterId);
   const sheet = store?.sheet;
   return useMemo(() => {
@@ -153,21 +168,6 @@ function useCaster(source: Creature | undefined, store: CharacterStore | undefin
     if (sheet && source.whose.character === store!.id) return casterOfSheet(store, spellId);
     return source.monsterId ? casterOfMonster(monster) : (source.caster ?? NOBODY);
   }, [source, sheet, store, spellId, monster]);
-}
-
-/** GM: the conditions each of these can't have, by its stat block. */
-function useImmunities(targets: readonly Creature[]): ReadonlyMap<string, readonly string[]> {
-  const ids = [...new Set(targets.flatMap((t) => t.monsterId ?? []))].sort().join("\n");
-  const [known, setKnown] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
-  useEffect(() => {
-    if (!ids) return;
-    let alive = true;
-    void Promise.all(ids.split("\n").map(async (id) => [id, (await getMonster(id).catch(() => undefined))?.conditionImmunities ?? []] as const)).then((list) => alive && setKnown(new Map(list)));
-    return () => {
-      alive = false;
-    };
-  }, [ids]);
-  return known;
 }
 
 export interface EffectWindowProps {
@@ -187,6 +187,8 @@ export interface EffectWindowProps {
   title?: string;
   /** Another way to add one, at the end of the list. */
   more?: { label: string; run: () => void };
+  /** GM: a player asked for it. What's put on here is the answer to that. */
+  request?: Call;
   onClose: () => void;
   /** It's on somebody now, with this choice. */
   onPlaced?: (pick?: string) => void;
@@ -201,16 +203,17 @@ function askedTitle(name: string, is: { onlyPick: boolean; place: boolean; attac
   return is.save ? `Who has to save against ${name}?` : `Who is ${name} on?`;
 }
 
-export function EffectWindow({ creatures, targets: firstTargets = [], source: firstSource, start, asked, hitOnly, section, store, title, more, onClose, onPlaced }: EffectWindowProps) {
+export function EffectWindow({ creatures, targets: firstTargets = [], source: firstSource, start, asked, hitOnly, section, store, title, more, request, onClose, onPlaced }: EffectWindowProps) {
   const app = useApp();
   const gm = app.player.role === "GM";
   const [settings] = useDmSettings();
   const selection = useSelection();
   const rules = readRules(useScene().metadata);
-  const [def, setDef] = useState<EffectDef | undefined>(() => start?.def ?? findDef(start?.name)?.def);
+  const [def, setDef] = useState<EffectDef | undefined>(() => (start?.own ? undefined : (start?.def ?? findDef(start?.name)?.def)));
+  const [began] = useState(def);
   /** The name of one somebody makes up. */
-  const [ownName, setOwnName] = useState<string | undefined>(() => (start?.name && !findDef(start.name) ? start.name : undefined));
-  const [draft, setDraft] = useState(EMPTY_OWN);
+  const [ownName, setOwnName] = useState<string | undefined>(() => (start?.name && (start.own || !findDef(start.name)) ? start.name : undefined));
+  const [draft, setDraft] = useState(() => (start?.own ? draftOf(start.own, start.conds) : EMPTY_OWN));
   const [pick, setPick] = useState<string | undefined>(() => start?.pick ?? findDef(start?.name)?.pick);
   const [level, setLevel] = useState<number | undefined>(start?.level);
   const [numTyped, setNumTyped] = useState<string>();
@@ -219,14 +222,14 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const [from, setFrom] = useState<string | undefined>(firstSource);
   /** Undefined: as the library says. null: until it's removed. */
   const [rounds, setRounds] = useState<number | null | undefined>(start?.rounds);
-  const [changeLength, setChangeLength] = useState(false);
+  const [changeLength, setChangeLength] = useState(!!request && start?.rounds !== undefined);
   const [when, setWhen] = useState<"start" | "end" | undefined>(start?.when);
   const [countOn, setCountOn] = useState<"source" | "target" | undefined>(start?.countOn);
-  const [conc, setConc] = useState(false);
+  const [conc, setConc] = useState(!!start?.conc);
   /** A save that ends it, for what the library has none for. */
-  const [endSave, setEndSave] = useState<Ability | "">("");
-  const [endAt, setEndAt] = useState<"start" | "end">("end");
-  const [note, setNote] = useState("");
+  const [endSave, setEndSave] = useState<Ability | "">(start?.again?.save ?? "");
+  const [endAt, setEndAt] = useState<"start" | "end">(start?.again?.at === "start" ? "start" : "end");
+  const [note, setNote] = useState(start?.note ?? "");
   const [secret, setSecret] = useState(false);
   const [remind, setRemind] = useState(false);
   const [deal, setDeal] = useState(true);
@@ -250,8 +253,10 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const receiver = useCaster(def?.numOf === "target" ? targets[0] : undefined, store, undefined);
 
   // --- What it is, with the choices made so far ----------------------------
+  /** Its numbers, unless another one was chosen instead. */
+  const asStarted = def === began ? start : undefined;
   const chosenPick = pick ?? pickFor(def, caster) ?? def?.picks?.[0];
-  const numText = def?.num === undefined ? undefined : (numTyped ?? (start?.num !== undefined ? String(start.num) : numFor(def, def.numOf === "target" ? receiver : caster, start?.damage)) ?? String(def.numDefault ?? 0));
+  const numText = def?.num === undefined ? undefined : (numTyped ?? (asStarted?.num !== undefined ? String(asStarted.num) : numFor(def, def.numOf === "target" ? receiver : caster, start?.damage)) ?? String(def.numDefault ?? 0));
   const numRolls = /d/i.test(numText ?? "");
   const num = numText === undefined ? undefined : numRolls ? def!.numDefault : Math.trunc(Number(numText.replace("−", "-"))) || 0;
   const p = def && paramsOf(def, { pick: chosenPick, level, num });
@@ -278,7 +283,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const hasSave = !!decided.save || !!hit?.save || !!again?.save || !!again?.check;
   const attackOnly = !hasSave && !!decided.attack;
   const asksDc = (hasSave && !given) || (gm && attackOnly);
-  const dc = dcTyped !== undefined ? (/^\s*[+-]?\d+\s*$/.test(dcTyped) ? Number(dcTyped) + (attackOnly ? 8 : 0) : undefined) : (start?.dc ?? dcFor(def, caster));
+  const dc = dcTyped !== undefined ? (/^\s*[+-]?\d+\s*$/.test(dcTyped) ? Number(dcTyped) + (attackOnly ? 8 : 0) : undefined) : (asStarted?.dc ?? dcFor(def, caster));
   const needsConc = custom ? conc && !!source : !!def && !!p && concOf(def, p);
   const most = def && p ? mostOf(def, p.level) : undefined;
   const ruleRounds = def && p ? roundsOf(def, p) : undefined;
@@ -296,7 +301,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const itsSave = def && p ? saveOf(def, p) : undefined;
   const twoSaves = !!itsSave && !!hit?.save && itsSave !== hit.save;
   /** It does something to their hit points: rolled already on the caster's sheet, or here. */
-  const deals = !!start?.dealt?.length || (!!hit && !hit.what && !asked && (gm || instant) && (!place || reaches));
+  const deals = !!start?.dealt?.length || (!!hit && !hit.what && !asked && !(request && asStarted) && (gm || instant) && (!place || reaches));
   const rays = def && hit && !hit.heal ? timesOf(def, hitTold) : 1;
   const dealt = start?.dealt && perRay(start.dealt, rays);
   /** How many of them there are to aim: each ray or dart goes to one creature. */
@@ -305,11 +310,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   /** Who it's for: everyone, or one for each ray. */
   const aimedAt = shots > 1 && targets.length ? Array.from({ length: shots }, (_, i) => aimed(i)!) : targets;
   const conds = def && p ? condsOf(def, p) : draft.conds;
-  const immunities = useImmunities(gm && conds.length ? targets : []);
-  const immune = targets.flatMap((t) => {
-    const cant = conds.filter((c) => t.monsterId && immunities.get(t.monsterId)?.includes(c));
-    return cant.length ? [`${t.name} can't be ${listNames(cant)}`] : [];
-  });
+  const immune = useImmunities(gm && conds.length ? targets : [])(conds);
 
   const choose = (d: EffectDef, choice?: string) => {
     setDef(d);
@@ -327,21 +328,12 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
     // On whoever does it (Rage, Dodge)
     const doer = byKey.get(from ?? "");
     if (d.on === "self" && !picked.length && doer) setPicked([doer.key]);
-    if (from !== undefined || d.on === "self") return;
-    // One of this sheet's own spells is most likely its own; a place nobody has to be in (Alarm) is from the one it's added for
-    const own = store ? sheetCreature(creatures, store.id)?.key : picked.length === 1 ? picked[0] : undefined;
-    // ...and a cleric's sanctuary is the cleric's
-    const mine = !!store?.sheet?.spellGroups.some((g) => g.spells.some((s) => sameEffect(String(s.name ?? ""), d.name))) || (d.kind === "feature" && !!casterOfSheet(store).classes?.[(d.from ?? "").split(/[ (]/)[0].toLowerCase()]);
-    if (own && (mine || (d.on === "none" && !reachesInto(d, paramsOf(d, { pick: choice ?? d.picks?.[0] }))))) {
-      setFrom(own);
-      // Who made it isn't in it
-      if (d.on === "none") setPicked(picked.filter((k) => k !== own));
-    } else if (gm && d.kind === "spell") {
-      // For the GM it's from whoever's turn it is, if they're on the right side of it: friends for a blessing, foes for a curse
-      const up = creatures.find((c) => c.turn);
-      const fits = (t: Creature | undefined) => !t || (d.on === "foe" ? t.kind !== up!.kind : d.on !== "ally" || t.kind === up!.kind);
-      if (up && picked.every((k) => fits(byKey.get(k)))) setFrom(up.key);
-    }
+    if (from !== undefined) return;
+    const by = likelyFrom(d, targets, { creatures, store, gm, pick: choice });
+    if (!by) return;
+    setFrom(by.key);
+    // Who made it isn't in it
+    if (d.on === "none") setPicked(picked.filter((k) => k !== by.key));
   };
   const makeUp = (name: string) => {
     setDef(undefined);
@@ -422,11 +414,13 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
         when,
         rolled,
         source: source?.whose,
+        follows: asStarted?.follows,
       };
       // What a stat block says goes with it: nobody else can look it up
       if (made && p) Object.assign(cast, saidInFull(def, p, { note, rounds, countOn, when }));
       const put = async (c: Omit<Cast, "targets">, on: readonly Creature[]) => {
-        const r: Placed = await placeEffect({ ...c, targets: on.map((x) => x.whose) }, { role: app.player.role, store });
+        const full = { ...c, targets: on.map((x) => x.whose) };
+        const r: Placed = request && !c.place ? await answerWith(request, full) : await placeEffect(full, { role: app.player.role, store });
         if (r.undo) undo.push(r.undo);
         failed ||= !!r.failed;
         return r;
@@ -447,7 +441,8 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
         if (calls.length) {
           const open: string[] = [];
           for (const c of calls) {
-            let call = await openCall(c);
+            // (What comes of a player's own spell is told to them, unless that gives something away)
+            let call = await openCall(request && !secret && targets.every((t) => !t.hidden) ? { ...c, player: request.player } : c);
             // The DM's own spell: casting it is the attack
             if (c.attack?.bonus !== undefined && !c.harm?.dealt) {
               await rollAttacksOf(call.id);
@@ -459,6 +454,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
               if (call.done.hp?.length || call.done.made?.length) undo.push(() => undoCall(call.id));
             }
           }
+          if (request) await madeInstead(request, heading, { on: targets.map((t) => t.whose), secret, rolls: calls.some(decidesAnything) });
           if (open.length) {
             if (said.length) app.showToast(said.join(" "));
             onPlaced?.(p?.pick || undefined);
@@ -478,6 +474,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           }
         }
       }
+      if (request && !failed) await madeInstead(request, heading, { on: targets.map((t) => t.whose), secret });
       if (said.length) app.showToast(said.filter(Boolean).join(" "), failed ? "error" : "info", undo.length ? { label: "Undo", run: () => Promise.all(undo.map((u) => u())), done: `${heading} taken back.` } : undefined);
       if (!failed) onPlaced?.(p?.pick || undefined);
       onClose();
@@ -516,7 +513,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
 
   if (!def && !custom) {
     return (
-      <Dialog title={title ?? "Add an effect"} onClose={onClose} className="effect-dialog dialog-tall">
+      <Dialog title={title ?? (request ? "Put on something else" : "Add an effect")} onClose={onClose} className="effect-dialog dialog-tall">
         <EffectPicker section={section} onChoose={choose} onMake={makeUp} more={more} />
       </Dialog>
     );
@@ -535,6 +532,8 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
   const selected = creatures.filter((c) => c.token && selection.includes(c.token) && !targets.includes(c));
   const askNum = !asked && (def?.num !== undefined || hitNum);
   const heals = hit ? !!hit.heal : !!start?.dealt?.[0]?.full[0]?.heal;
+  /** A player's, with nothing to roll first: whoever has the say about them is asked. */
+  const asking = gm || instant || decided.save || decided.attack || decided.pool ? undefined : askingWords(targets);
   const goLabel = (() => {
     if (busy) return "One moment…";
     if (missing) return missing;
@@ -544,6 +543,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
     if (asked && decided.attack) return `${start?.dice ? "Roll to hit" : "Aim it at"} ${names(targets)}`;
     if (asked && decided.save) return targets.length === 1 ? `${targets[0].name} has to save` : `${targets.length} creatures have to save`;
     if (place && !targets.length) return "Put it there";
+    if (asking) return asking.button || "The GM isn't here";
     return `${asked || !(instant || decided.save || decided.attack || decided.pool) ? "Put it on" : def?.kind === "spell" ? "Cast it on" : "Use it on"} ${names(targets)}`;
   })();
   /** Who rolls what, for players: they only say who has to. */
@@ -580,7 +580,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
 
   return (
     <Dialog
-      title={title ?? (asked && def ? askedTitle(heading, { onlyPick: onlyPick && !!def.picks, place: def.on === "none" && !instant, attack: !!decided.attack, save: !!decided.save && instant, heals: heals && instant }) : "Add an effect")}
+      title={title ?? (request ? `Change what ${request.player?.name ?? "they"} asked for` : asked && def ? askedTitle(heading, { onlyPick: onlyPick && !!def.picks, place: def.on === "none" && !instant, attack: !!decided.attack, save: !!decided.save && instant, heals: heals && instant }) : "Add an effect")}
       onClose={onClose}
       className="effect-dialog"
       actions={
@@ -606,7 +606,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
             </button>
           ) : null}
           {nothing ? null : (
-            <button type="button" className="primary" disabled={!!missing || busy} onClick={() => void submit()}>
+            <button type="button" className="primary" disabled={!!missing || busy || asking?.button === ""} onClick={() => void submit()}>
               {goLabel}
             </button>
           )}
@@ -715,7 +715,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
             {grows ? ` at level ${p?.level}` : ""}.
           </p>
         ) : null}
-        {immune.length ? <p className="small warn-text ew-wide">{immune.join(". ")}, says the stat block.</p> : null}
+        {immune ? <p className="small warn-text ew-wide">{immune}</p> : null}
 
         {wantsSource && !asked ? sourceField : null}
 
@@ -751,6 +751,7 @@ export function EffectWindow({ creatures, targets: firstTargets = [], source: fi
           </>
         ) : null}
         {whoRolls && targets.length ? <p className="hint small ew-wide">{whoRolls}</p> : null}
+        {asking ? <p className="hint small ew-wide">{asking.hint}</p> : null}
 
         {!instant ? (
           <>

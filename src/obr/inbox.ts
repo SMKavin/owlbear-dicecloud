@@ -18,12 +18,14 @@ export interface SheetNote {
   end?: string[];
   /** Changes to one of them; null takes something off it (it has no end any more). */
   set?: { id: string } & { [K in "left" | "pick" | "dc" | "saves" | "conds"]?: OwnEffect[K] | null };
-  /** Concentrate on this; `null`: stop concentrating on `was`. */
-  conc?: { name: string | null; was?: string };
+  /** Concentrate on this (`again`: unless it's on something else by now); `null`: stop concentrating on `was`. */
+  conc?: { name: string | null; was?: string; again?: boolean };
   /** So many rounds went by outside a fight ("1 hour went by"). */
   pass?: { rounds: number; say?: string };
   /** Damage it took with no hit points left (or over and above them): failed death saves. `back`: so many of those are taken back. */
   struck?: { n: number; crit?: boolean; back?: number };
+  /** What its token said of it while it was somebody else's (dm/handOver.ts): what the sheet doesn't know of yet goes on it. */
+  had?: { fx?: OwnEffect[]; conc?: { name: string; at?: number } };
   /** What the player is told ("The GM ended Bob's concentration on Bless."). */
   say?: string;
 }

@@ -6,13 +6,13 @@ import type { Monster } from "../../dm/monster";
 import { MonsterInstance, readInstance, readLegacyLink } from "../../dm/instances";
 import { DEFAULT_DM_SETTINGS, DmSettings, loadDmSettings } from "../../dm/tokens";
 import { dmSet, notifyDm, onDm } from "../../dm/store";
-import { CombatState, FightEffectChip, FightView, combatantForToken, effectChips, fightView, onToken, ownOn } from "../../dm/combat";
+import { CombatState, FightEffectChip, FightView, combatantForToken, effectChips, fightView, hiddenOnes, onToken, ownOn } from "../../dm/combat";
 import { type On, situationKey } from "../../engine/situation";
 import { conditionsByToken } from "../../dm/conditions";
 import { EncounterSummary, readEncounters, summarizeEncounters } from "../../dm/encounterModel";
 import { LocationKey, locationKeys } from "../../obr/locationKeys";
 import { readFightLog, FightLogEntry } from "../../dm/fightLog";
-import { useScene } from "../sceneStore";
+import { type SceneSnapshot, useScene } from "../sceneStore";
 import { useApp } from "../context";
 
 export { useScene };
@@ -85,19 +85,23 @@ export interface OnToken {
 
 const NO_FIGHT: CombatState = { v: 2, id: "", rev: 0, started: false, round: 0, combatants: [], effects: [], createdAt: 0, updatedAt: 0 };
 
-/** What's on a monster's token now: effects (secret ones too), in the turn order or not, and conditions. */
+/** What's on a token now: effects, in the turn order or not, and conditions. For the GM secret ones too; players get what they may know. */
+export function tokenNow(scene: Pick<SceneSnapshot, "items" | "fight">, tokenId: string, gm = true): OnToken {
+  const token = scene.items.find((i) => i.id === tokenId);
+  if (!token) return { on: [], secret: [], effects: [], conditions: [] };
+  const conditions = conditionsByToken(scene.items).get(tokenId) ?? [];
+  const c = combatantForToken(scene.fight, tokenId);
+  const on = onToken(scene.fight, token, conditions, gm);
+  const open = new Set(gm ? onToken(scene.fight, token, conditions, false).map(situationKey) : []);
+  const hidden = !gm && scene.fight ? hiddenOnes(scene.fight, new Map(scene.items.map((i) => [i.id, i]))) : undefined;
+  const { effects, pictures } = effectChips(scene.fight ?? NO_FIGHT, c?.id ?? "", gm, ownOn(token), hidden);
+  return { on, secret: gm ? on.map(situationKey).filter((k) => !open.has(k)) : [], effects, conditions: conditions.filter((x) => !pictures.has(x)) };
+}
+
+/** What's on a monster's token now, kept current for the GM. */
 export function useOnToken(tokenId: string): OnToken {
-  const scene = useScene();
-  return useMemo(() => {
-    const token = scene.items.find((i) => i.id === tokenId);
-    if (!token) return { on: [], secret: [], effects: [], conditions: [] };
-    const conditions = conditionsByToken(scene.items).get(tokenId) ?? [];
-    const c = combatantForToken(scene.fight, tokenId);
-    const on = onToken(scene.fight, token, conditions, true);
-    const open = new Set(onToken(scene.fight, token, conditions, false).map(situationKey));
-    const { effects, pictures } = effectChips(scene.fight ?? NO_FIGHT, c?.id ?? "", true, ownOn(token));
-    return { on, secret: on.map(situationKey).filter((k) => !open.has(k)), effects, conditions: conditions.filter((x) => !pictures.has(x)) };
-  }, [scene.items, scene.fight, tokenId]);
+  const { items, fight } = useScene();
+  return useMemo(() => tokenNow({ items, fight }, tokenId), [items, fight, tokenId]);
 }
 
 export interface SceneMonster {

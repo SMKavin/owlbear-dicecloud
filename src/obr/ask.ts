@@ -107,6 +107,8 @@ export interface Cast {
   ask?: CastAsk;
   /** Only what it deals: a sword's blow, Fireball. Nothing of it stays on anyone. */
   strike?: boolean;
+  /** It comes with that attack (a smite's fire): the DM's record of it, which says whom it hit. */
+  follows?: string;
   /** One for each creature; for several rays, one for each ray. */
   targets: Whose[];
 }
@@ -118,6 +120,8 @@ export type AskWhat =
   | { op: "end"; effect: string; who?: Whose; all?: boolean; undone?: boolean }
   /** That was a slip of the finger: put it back. Only for whoever ended it. */
   | { op: "back"; effect: string }
+  /** What the player asked for and the DM (or the other player, see "may") hasn't decided yet: they don't want it any more. */
+  | { op: "unask"; call: string }
   /** The player's character attacked or cast a spell, or used something up. */
   | { op: "did"; who: Whose; what: Ending[]; used: string[] }
   /** The player rolled a save against an effect: something due, or an action to get rid of it. */
@@ -132,8 +136,10 @@ export type AskWhat =
   | { op: "endturn"; who: Whose }
   /** The player used their character's reaction, or has it back. */
   | { op: "reaction"; who: Whose; used: boolean }
-  /** For a player: how something of theirs went. */
-  | { op: "told"; text: string; good?: boolean }
+  /** For a player: how something of theirs went. `about`: the other player's answer to this (see playerAsks.ts). */
+  | { op: "told"; text: string; good?: boolean; about?: string }
+  /** For a character's player, while no GM is here: may this go on it? */
+  | { op: "may"; cast: Cast }
   /** For a character's player: something for its sheet. */
   | { op: "sheet"; character: string; note: Omit<SheetNote, "id" | "t"> };
 

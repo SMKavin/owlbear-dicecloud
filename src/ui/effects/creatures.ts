@@ -7,9 +7,11 @@ import { useEffect, useMemo, useState } from "react";
 import type { Item } from "@owlbear-rodeo/sdk";
 import { type CombatantKind, type FightView, imageOf, ownOn } from "../../dm/combat";
 import { readInstance } from "../../dm/instances";
+import { isAsked, sideFor } from "../../dm/requests";
 import type { Whose } from "../../obr/ask";
 import { readLink, readVitals } from "../../obr/ids";
-import { type PartyMember, getEveryone, onPartyChange } from "../../obr/party";
+import { type TableRules, readRules } from "../../obr/openCalls";
+import { type PartyMember, getEveryone, hasCharacter, onPartyChange } from "../../obr/party";
 import type { CharacterStore } from "../../sheet/store";
 import { useApp } from "../context";
 import { useFight, useScene } from "../dm/hooks";
@@ -30,6 +32,8 @@ export interface Creature {
   concentration?: string;
   /** Down. */
   out?: boolean;
+  /** Players don't see it. */
+  hidden?: boolean;
   /** GM: its stat block, for its save DC and what it's immune to. */
   monsterId?: string;
   /** It's this one's turn. */
@@ -41,9 +45,41 @@ export interface Creature {
   caster?: Caster;
   /** Spells it has on a place now (Moonbeam), and how much longer. */
   places?: { name: string; left?: number }[];
+  /** A token nobody knows more about, outside the turn order: it can only have conditions. */
+  plain?: boolean;
+  /** For a player: who's asked before something of theirs goes on it, the GM or (without one here) its player. `away`: nobody's here to ask. */
+  asks?: { who: string; away?: boolean };
 }
 
-export function creaturesHere(o: { items: readonly Item[]; view?: FightView; members: readonly PartyMember[]; role: "GM" | "PLAYER"; me: string; sheet?: { id: string; name: string } }): Creature[] {
+interface Here {
+  items: readonly Item[];
+  view?: FightView;
+  members: readonly PartyMember[];
+  role: "GM" | "PLAYER";
+  me: string;
+  sheet?: { id: string; name: string };
+  /** What the GM wants to be asked about. */
+  rule?: TableRules["effects"];
+}
+
+function asksFor(c: Creature, owner: string | undefined, { members, role, me, rule = "ask" }: Omit<Here, "items">): Creature["asks"] {
+  if (role === "GM" || c.mine) return undefined;
+  const { character } = c.whose;
+  const side = sideFor(me, { owner, character }, members);
+  // (Until it's known who is here, the GM is)
+  if (!members.length || members.some((m) => m.role === "GM")) return isAsked(rule, side) ? { who: "the GM" } : undefined;
+  if (side === "own") return undefined;
+  const player = character && members.find((m) => m.id !== me && hasCharacter(m, character));
+  return player ? { who: player.name } : { who: "the GM", away: true };
+}
+
+/** Any other token. */
+export function plainCreature(i: Item, here: Omit<Here, "items">): Creature {
+  const c: Creature = { key: i.id, whose: { token: i.id, name: i.name }, name: i.name, kind: "other", image: imageOf(i), fighting: false, mine: false, hidden: !i.visible || undefined, token: i.id, plain: true };
+  return { ...c, asks: asksFor(c, undefined, here) };
+}
+
+export function creaturesHere(o: Here): Creature[] {
   const out: Creature[] = [];
   const tokens = new Map(o.items.map((i) => [i.id, i]));
   const had = { tokens: new Set<string>(), characters: new Set<string>() };
@@ -58,6 +94,7 @@ export function creaturesHere(o: { items: readonly Item[]; view?: FightView; mem
       image: r.image,
       fighting: true,
       mine: !!link && link.ownerId === o.me,
+      hidden: token?.visible === false || undefined,
       token: r.tokenId,
       concentration: r.concentration,
       out: r.out || undefined,
@@ -85,6 +122,7 @@ export function creaturesHere(o: { items: readonly Item[]; view?: FightView; mem
       image: imageOf(i),
       fighting: false,
       mine: !!link && link.ownerId === o.me,
+      hidden: !i.visible || undefined,
       token: i.id,
       concentration: (o.role === "GM" ? inst?.concentration : undefined) ?? vitals?.conc,
       out: (!!inst && inst.hp <= 0) || undefined,
@@ -104,14 +142,13 @@ export function creaturesHere(o: { items: readonly Item[]; view?: FightView; mem
   };
   if (o.sheet) more(o.sheet.id, o.sheet.name, true);
   for (const m of o.members) for (const c of m.info?.characters ?? []) more(c.id, c.name, m.id === o.me, c.picture, c.concentration);
-  return out;
+  return out.map((c) => ({ ...c, asks: asksFor(c, readLink(tokens.get(c.token ?? "")?.metadata)?.ownerId, o) }));
 }
 
-/** The same, kept current. `store`: the sheet it's asked from. */
-export function useCreatures(store?: CharacterStore): Creature[] {
+/** Who's in the room, and how this table plays, kept current. */
+export function useHere(): Omit<Here, "items"> {
   const { player } = useApp();
-  const scene = useScene();
-  const { view } = useFight();
+  const { effects: rule } = readRules(useScene().metadata);
   const [members, setMembers] = useState<PartyMember[]>([]);
   useEffect(() => {
     let alive = true;
@@ -123,16 +160,30 @@ export function useCreatures(store?: CharacterStore): Creature[] {
       stop();
     };
   }, []);
+  return useMemo(() => ({ members, role: player.role, me: player.id, rule }), [members, player.role, player.id, rule]);
+}
+
+/** All of them, kept current. `store`: the sheet it's asked from. */
+export function useCreatures(store?: CharacterStore): Creature[] {
+  const { items } = useScene();
+  const { view } = useFight();
+  const here = useHere();
   const sheet = store?.editable && store.sheet ? store.sheet.name : undefined;
-  return useMemo(
-    () => creaturesHere({ items: scene.items, view, members, role: player.role, me: player.id, sheet: sheet && store ? { id: store.id, name: sheet } : undefined }),
-    [scene.items, view, members, player.role, player.id, sheet, store],
-  );
+  return useMemo(() => creaturesHere({ ...here, items, view, sheet: sheet && store ? { id: store.id, name: sheet } : undefined }), [here, items, view, sheet, store]);
 }
 
 /** The one somebody's words are about. */
 export const creatureOf = (creatures: readonly Creature[], who: Whose) =>
   creatures.find((c) => (who.combatant && c.whose.combatant === who.combatant) || (who.token && c.token === who.token) || (who.character && c.whose.character === who.character));
+
+/** Whose these tokens are, each creature once: a character may have two. A token nobody knows more about is a plain one. */
+export function creaturesOf(creatures: readonly Creature[], tokens: readonly Item[], here: Omit<Here, "items">): Creature[] {
+  const found = tokens.map((t) => {
+    const character = readLink(t.metadata)?.characterId;
+    return creatureOf(creatures, { token: t.id }) ?? (character ? creatureOf(creatures, { character }) : undefined) ?? plainCreature(t, here);
+  });
+  return [...new Map(found.map((c) => [c.key, c])).values()];
+}
 
 /** The one a sheet is of. */
 export const sheetCreature = (creatures: readonly Creature[], characterId: string | undefined) => (characterId ? creatures.find((c) => c.whose.character === characterId) : undefined);

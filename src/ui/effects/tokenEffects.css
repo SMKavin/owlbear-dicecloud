@@ -1,0 +1,244 @@
+/* The small window beside a token's menu (TokenEffects.tsx) */
+.te {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 8px;
+  background: var(--paper);
+}
+.te > * {
+  flex: none;
+}
+.te p {
+  margin: 0;
+}
+.te-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 34px;
+}
+.te-pics {
+  display: inline-flex;
+  flex: none;
+}
+.te-pics .fr-pic {
+  border-radius: 50%;
+  object-fit: cover;
+}
+.te-pics .fr-pic + .fr-pic {
+  margin-left: -11px;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.te-who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.te-who > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.te-who b {
+  font-size: 15px;
+}
+.te-search {
+  position: relative;
+}
+.te-search .icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-3);
+}
+.te-search input {
+  width: 100%;
+  font-size: 14px;
+  padding: 6px 10px 6px 32px;
+}
+/* What changes with what's typed scrolls in the middle: what's on it, and Undo, stay where they are */
+.te > .te-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 2px 4px;
+}
+.te-label {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.te-main [role="group"] > .te-label {
+  padding: 2px 6px 3px;
+}
+.te-main [role="group"] + [role="group"] > .te-label {
+  padding-top: 10px;
+}
+.te-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 5px 6px;
+}
+.te-row.first,
+.te-row:hover:not(:disabled),
+.te-row:focus-visible {
+  background: var(--hover);
+  border-color: var(--line);
+}
+.te-row.on {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+}
+.te-row.on:hover:not(:disabled),
+.te-row.on:focus-visible {
+  background: color-mix(in srgb, var(--primary) 32%, transparent);
+}
+.te-row.busy {
+  opacity: 0.6;
+}
+.te-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.te-row-head b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.te-row-aside {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+.te-row-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.te-row-text.warn-text {
+  color: var(--warn);
+}
+/* (Levels that begin alike differ in how they end) */
+.te-ask .te-row-text {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+/* (All six levels of exhaustion at once: each beside its number, not under it) */
+.te-row.level {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.te-row.level .te-row-head {
+  display: contents;
+}
+.te-row.level .te-row-head b {
+  flex: none;
+}
+.te-row.level .te-row-text {
+  flex: 1;
+}
+.te-row.level .te-row-aside {
+  order: 1;
+}
+.te-plain {
+  padding: 10px 6px 4px;
+}
+.te-ask-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.te-num {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.te-num input {
+  width: 64px;
+}
+.te-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-height: 64px;
+  overflow-y: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.te-now .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 3px 1px 9px;
+  font-size: 12.5px;
+}
+.te-now .chip.bad-one {
+  background: color-mix(in srgb, var(--bad) 20%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+}
+.te-now .chip.stays {
+  padding-right: 9px;
+}
+.te-now-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.te-now .chip-x {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 50%;
+}
+.te-now .chip-x:hover {
+  background: var(--hover);
+}
+.te-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+/* (Five long names are more than there's room for: pointing at them says it all) */
+.te-said {
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.te-foot .link-btn {
+  flex: none;
+}
+.te-foot.error .te-said {
+  color: var(--bad);
+}
+.te-more {
+  flex: none;
+  margin-left: auto;
+}

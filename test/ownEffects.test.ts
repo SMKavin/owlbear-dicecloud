@@ -21,6 +21,7 @@ import { situationOf } from "../src/sheet/onCharacter";
 import { type OwnEffect, afterRest, countDown, ownFrom, putOn } from "../src/sheet/ownEffects";
 import { CharacterStore, followTableRules, setIgnored } from "../src/sheet/store";
 import { DEFAULT_SETTINGS, writeJSON } from "../src/storage";
+import { onSheet } from "../src/ui/effects/place";
 
 const ID = "TestCreature12345";
 
@@ -205,6 +206,18 @@ describe("a list of effects", () => {
     // Its own side of a Hex on somebody isn't being hexed
     list = putOn(list, e("Hex", { id: "mine", pick: "Strength", mine: true, onto: "Goblin" }));
     expect(list).toHaveLength(4);
+  });
+
+  it("put on once more, and that undone: the one from before is there, with the time it had left", async () => {
+    const s = await makeStore();
+    const me = { character: ID, name: s.sheet!.name };
+    const cast = { name: "Bless", source: me, targets: [me] };
+    await onSheet(cast, s);
+    s.passTime(4);
+    const again = await onSheet(cast, s);
+    expect(s.effects.map((e) => [e.name, e.left])).toEqual([["Bless", 10]]);
+    await again.undo!();
+    expect([s.effects.map((e) => [e.name, e.left]), s.state.concentration?.name]).toEqual([[["Bless", 6]], "Bless"]);
   });
 
   it("counts down at the start or the end of a turn, once for each turn", () => {
@@ -461,6 +474,11 @@ describe("a player's browser and the turn order", () => {
     give(store, "Haste");
     expect(store.takeNotes([{ id: "n4", t: 4, conc: { name: null, was: "Bless" }, say: "The GM ended it." }])).toEqual([]);
     expect(store.state.concentration?.name).toBe("Haste");
+    // The DM took that back: it goes on with the old one only if there's nothing else by now
+    store.takeNotes([{ id: "n5", t: 5, conc: { name: "Bless", again: true } }]);
+    expect(store.state.concentration?.name).toBe("Haste");
+    store.takeNotes([{ id: "n6", t: 6, conc: { name: null } }, { id: "n7", t: 7, conc: { name: "Bless", again: true } }]);
+    expect(store.state.concentration?.name).toBe("Bless");
   });
 
   it("an effect that outlasts the fight goes on, with the hit points it gave", async () => {

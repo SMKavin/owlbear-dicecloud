@@ -36,11 +36,18 @@ export interface PartyCharacter {
 export interface PartyInfo {
   v: 1;
   characters: PartyCharacter[];
+  /** Ids of those there's no room for: their tokens are this player's as well. */
+  more?: string[];
   updatedAt: number;
 }
 
 /** Player metadata is shared with other extensions: keep this well under 4 kB. */
 const MAX_BYTES = 3000;
+/** So many characters are only named by their ids. */
+const MOST_MORE = 30;
+
+/** Whether a player has a character, whether there was room for it or not. */
+export const hasCharacter = (m: { info?: PartyInfo }, id: string): boolean => !!m.info && (m.info.characters.some((c) => c.id === id) || (Array.isArray(m.info.more) && m.info.more.includes(id)));
 
 export function readParty(metadata: Record<string, unknown> | undefined): PartyInfo | undefined {
   const info = metadata?.[PARTY_KEY] as PartyInfo | undefined;
@@ -48,7 +55,7 @@ export function readParty(metadata: Record<string, unknown> | undefined): PartyI
   return info;
 }
 
-/** Fit the info into the metadata budget: drop state of older characters first. */
+/** Fit the info into the metadata budget: drop state of older characters first, then all but their ids. */
 export function fitParty(info: PartyInfo): PartyInfo {
   const copy: PartyInfo = JSON.parse(JSON.stringify(info));
   for (const c of copy.characters) {
@@ -57,8 +64,9 @@ export function fitParty(info: PartyInfo): PartyInfo {
     if (c.picture && (c.picture.length > 400 || c.picture.startsWith("data:"))) delete c.picture;
     if (c.summary && c.summary.length > 120) c.summary = c.summary.slice(0, 120);
   }
+  if (copy.more) copy.more = copy.more.slice(0, MOST_MORE);
   const size = () => jsonBytes(copy);
-  while (copy.characters.length > 1 && size() > MAX_BYTES) copy.characters.pop();
+  while (copy.characters.length > 1 && size() > MAX_BYTES) copy.more = [copy.characters.pop()!.id, ...(copy.more ?? [])];
   return copy;
 }
 

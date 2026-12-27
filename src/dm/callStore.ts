@@ -12,13 +12,13 @@ import { type Dealt, type Shot, type Whose, ask } from "../obr/ask";
 import { inOwlbear, getPlayer, whenReady } from "../obr/env";
 import { CALLS_KEY, type OpenCall, readOpenCalls } from "../obr/openCalls";
 import { publishCard } from "../obr/rollLog";
-import { type PartyMember, getEveryone } from "../obr/party";
+import { type PartyMember, getEveryone, hasCharacter } from "../obr/party";
 import { readLink } from "../obr/ids";
 import { leaveNote, newNoteId } from "../obr/inbox";
 import { readBubbleStats, readHpNote, writeBubbleStats, writeHpNote } from "../obr/bubbles";
-import { type Call, type CallDone, type Called, type HpDone, askWords, avoided, halves, isDecided, judged, openCallOf, outcomeText, plainly, shareOf, toRoll } from "./calls";
+import { type Call, type CallDone, type Called, type HpDone, type Made, type Wanted, type WhoseAsk, answerText, askWords, avoided, halves, isDecided, judged, openCallOf, outcomeText, plainly, shareOf, toRoll } from "./calls";
 import { type Share, dealTo, hitEntries, rollScaled, shotsFrom } from "./casting";
-import { endConcentrationOn, rollSaves, rollSpellAttacks, sizeUp, struckAt } from "./fightStore";
+import { endConcentrationOn, loadCombat, rollSaves, rollSpellAttacks, sizeUp, struckAt, whoIs } from "./fightStore";
 import { changeInstanceOn, updateInstance } from "./instanceStore";
 import { neverTook, readInstance } from "./instances";
 import { putEffect, takeBack } from "./placing";
@@ -34,6 +34,8 @@ const DONE_MS = 5 * 60_000;
 const MOST = 30;
 /** Something went wrong in the middle of it (the browser was closed): it can be done again. */
 const BUSY_MS = 20_000;
+/** It's being settled right now. */
+export const isBusy = (c: Pick<Call, "busy">): boolean => !!c.busy && Date.now() - c.busy < BUSY_MS;
 
 let chain: Promise<unknown> = Promise.resolve();
 function alone<T>(fn: () => Promise<T>): Promise<T> {
@@ -99,7 +101,7 @@ export async function publishCalls(): Promise<void> {
 /** Who rolls for a character: the player who has it here. A player before the GM, who may have a copy of the sheet. */
 export function playerFor(character: string | undefined, owner: string | undefined, everyone: readonly Pick<PartyMember, "id" | "name" | "role" | "info">[]): { id: string; name: string } | undefined {
   if (!character) return undefined;
-  const have = everyone.filter((m) => m.info?.characters.some((c) => c.id === character));
+  const have = everyone.filter((m) => hasCharacter(m, character));
   // (Whoever linked its token and is here has it as well, though their browser hasn't said so yet)
   const best = have.find((m) => m.role === "PLAYER" && m.id === owner) ?? have.find((m) => m.role === "PLAYER") ?? have.find((m) => m.id === owner) ?? have[0] ?? everyone.find((m) => m.id === owner);
   return best && { id: best.id, name: best.name };
@@ -145,6 +147,20 @@ export async function openCall(n: NewCall): Promise<Call> {
   if (call.asked) await rollCall(call.id, "auto");
   else await settleIfClear(call.id);
   return (await loadCalls()).find((c) => c.id === call.id) ?? call;
+}
+
+/** Whose characters' tokens only the DM can say (handOver.ts): these questions, and no others. `about`: only what's asked about this one changes. */
+export async function askWhose(asks: readonly WhoseAsk[], about?: string): Promise<void> {
+  const key = (a: WhoseAsk | undefined) => JSON.stringify(a);
+  const wanted = asks.map(key);
+  const old = (list: readonly Call[]) => list.filter((c) => c.whose && (about === undefined || c.whose.character === about) && !wanted.includes(key(c.whose)));
+  const more = (list: readonly Call[]) => asks.filter((a) => !list.some((c) => key(c.whose) === key(a)));
+  const now = await loadCalls();
+  if (!old(now).length && !more(now).length) return;
+  await change((list) => {
+    for (const c of old(list)) list.splice(list.indexOf(c), 1);
+    for (const whose of more(list)) list.push({ id: newId("c"), at: Date.now(), room: roomNow(), title: whose.name, maybe: `Whose is ${whose.name}?`, who: [], whose });
+  });
 }
 
 /** How many hit points of creatures it reaches: the DM's own Sleep. */
@@ -247,7 +263,7 @@ export async function decide(id: string, i: number, what: Partial<Pick<Called, "
 }
 
 /** The DM changes something about it: its damage isn't taken off after all, or it waits. */
-export async function changeCall(id: string, what: Partial<Pick<Call, "keepHp" | "held" | "dc" | "quiet">>): Promise<void> {
+export async function changeCall(id: string, what: Partial<Pick<Call, "keepHp" | "held" | "dc" | "quiet" | "cast" | "joins">>): Promise<void> {
   await change((list) => {
     const call = list.find((c) => c.id === id);
     if (call && !call.done) Object.assign(call, what);
@@ -342,7 +358,7 @@ const each = (list: readonly string[]) => [...new Set(list)];
 export async function settleCall(id: string): Promise<CallDone | undefined> {
   const call = await change((list) => {
     const c = list.find((x) => x.id === id);
-    if (!c || c.done || (c.busy && Date.now() - c.busy < BUSY_MS)) return undefined;
+    if (!c || c.done || isBusy(c)) return undefined;
     c.busy = Date.now();
     return structuredClone(c);
   });
@@ -360,7 +376,7 @@ export async function settleCall(id: string): Promise<CallDone | undefined> {
       // What wasn't rolled any more counts as it was taken
       if (done) for (const w of c.who) delete w.player;
     });
-    if (done && call.player) void tellPlayer(call).catch(() => undefined);
+    if (done && call.player) void tellPlayer({ ...call, done }).catch(() => undefined);
     if (done && call.aura) await rememberSafe(call).catch(() => undefined);
   }
 }
@@ -462,10 +478,13 @@ async function carryOut(call: Call, settings: DmSettings): Promise<CallDone> {
   if (call.cast) {
     const got = gotBy(call);
     if (got.length) {
-      const put = await putEffect({ ...call.cast, ...(call.numFromHarm && total ? { num: total } : {}), targets: got });
-      if (put.on.length) done.lines.push(`${call.title} on ${names(put.on)}.`);
+      const put = await putEffect({ ...call.cast, ...(call.numFromHarm && total ? { num: total } : {}), targets: got }, call);
+      // (It goes on waiting, and the DM is told why)
+      if (call.request && !put.on.length && !harm) throw new Error(put.off.map((w) => `${w}.`).join(" "));
+      if (put.on.length) done.lines.push(`${call.cast.title ?? call.title} on ${names(put.on)}.`);
       done.lines.push(...put.off.map((w) => `${w}.`));
       done.made = put.made;
+      if (call.request) done.on = (await inSight(put.got)).map((w) => w.name ?? "someone");
     } else if (call.asked?.or) done.lines.push(`${names(call.who.map(nameOf))} held out against ${call.title}.`);
     else if (!harm) done.lines.push(call.who.every((w) => w.missed) ? `${call.title} missed.` : call.pool ? `${call.title} reached nobody.` : call.who.length > 1 ? `Everyone saved against ${call.title}.` : `${nameOf(call.who[0])} saved against ${call.title}.`);
   }
@@ -502,11 +521,75 @@ async function afterDamage(call: Call, done: CallDone): Promise<CallDone> {
   return done;
 }
 
-/** Tell the player how their spell or attack went: who it got, without any numbers. */
+/** Those of them players see. */
+export async function inSight(who: readonly Whose[]): Promise<Whose[]> {
+  const [items, state] = await Promise.all([sceneItems(), loadCombat()]);
+  return who.filter((w) => {
+    const c = state && whoIs(state, w);
+    const token = w.token ?? c?.tokenId;
+    return token ? items.find((i) => i.id === token)?.visible !== false : !c?.hidden;
+  });
+}
+
+/** Tell the player how their spell or attack went: who it got, without any numbers. What they asked for, they always hear of. */
 async function tellPlayer(call: Call) {
-  if (!call.player || call.plain || call.quiet || !(await loadDmSettings()).tellPlayers) return;
+  if (!call.player || call.plain || call.quiet) return;
+  if (call.request) return void (await ask(call.player.id, { op: "told", text: answerText(call), good: !call.done?.refused && !!call.done?.on?.length }));
+  if (!(await loadDmSettings()).tellPlayers) return;
   const text = outcomeText(call);
   if (text) await ask(call.player.id, { op: "told", text, good: call.who.some((w) => !avoided(call, w)) });
+}
+
+// ---------------------------------------------------------------------------
+// What a player asked for (requests.ts)
+// ---------------------------------------------------------------------------
+
+/** The DM says no. `ends`: what that ends, for Undo. */
+export async function refuseCall(id: string, ends: (call: Call) => Promise<Made[]>): Promise<void> {
+  const call = await change((list) => {
+    const c = list.find((x) => x.id === id);
+    if (!c?.request || c.done || isBusy(c)) return undefined;
+    c.done = { at: Date.now(), lines: [`You said no to ${c.title} on ${names(each(c.who.map(nameOf)))}.`], refused: true };
+    return structuredClone(c);
+  });
+  if (!call) return;
+  void tellPlayer(call).catch(() => undefined);
+  await alsoMade(id, await ends(call));
+}
+
+/** Something else that came of it, for its Undo. */
+export async function alsoMade(id: string, made: readonly Made[]): Promise<void> {
+  if (!made.length) return;
+  await change((list) => {
+    const c = list.find((x) => x.id === id);
+    if (c?.done) c.done.made = [...(c.done.made ?? []), ...plainly(made)];
+  });
+}
+
+/** The DM made something else of it, and that's done. If it can't be, it's as the player asked for it. */
+export async function settleAs(id: string, as: Wanted): Promise<CallDone | undefined> {
+  const found = await change((list) => {
+    const c = list.find((x) => x.id === id);
+    if (!c?.request || c.done || isBusy(c)) return false;
+    c.wanted ??= wantedOf(c);
+    Object.assign(c, wantedOf(as));
+    return true;
+  });
+  if (!found) throw new Error("That isn't asked any more.");
+  let done: CallDone | undefined;
+  try {
+    done = await settleCall(id);
+    return done;
+  } finally {
+    if (!done) await change((list) => asAsked(list.find((x) => x.id === id)));
+  }
+}
+
+const wantedOf = ({ title, source, dc, who, cast, harm, secret, joins, apart }: Wanted): Wanted => structuredClone({ title, source, dc, who, cast, harm, secret, joins, apart });
+function asAsked(c: Call | undefined) {
+  if (!c?.wanted) return;
+  Object.assign(c, c.wanted);
+  delete c.wanted;
 }
 
 // ---------------------------------------------------------------------------
@@ -557,8 +640,12 @@ export async function undoCall(id: string): Promise<void> {
     // Something that only told what happened by itself is over with
     if (!c.who.length || c.then === "fortitude") list.splice(list.indexOf(c), 1);
     else {
+      const again = c.done?.made?.some((m) => m.on === "focus");
       delete c.done;
       c.held = true;
+      asAsked(c);
+      // (Whoever cast it concentrates on it from now on again)
+      if (again && c.cast) delete c.cast.since;
     }
   });
 }

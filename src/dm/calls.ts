@@ -13,6 +13,8 @@ import type { Cast, Dealt, Harm, Shot, Whose } from "../obr/ask";
 import type { OpenCall } from "../obr/openCalls";
 import { type Ability, type EffectDef, type Hit, type Params, diceAt, findDef, hitOf, isInstant, paramsOf, saveOf, titleOf } from "../rules";
 import type { Advantage } from "../engine/rollCard";
+import type { OwnEffect } from "../sheet/ownEffects";
+import type { Ended } from "./fightStore";
 import { reachedBy } from "./reach";
 
 /** What they roll. */
@@ -68,7 +70,31 @@ export interface HpDone {
 }
 
 /** Where an effect went, to take it back. */
-export type Made = { on: "fight"; id: string } | { on: "monster"; token: string; id: string } | { on: "sheet"; token?: string; character: string; player?: string; id: string };
+export type Made =
+  /** `who`: only these joined it, by their ids in the turn order. */
+  | { on: "fight"; id: string; who?: string[] }
+  /** Not where it went, but what it took the place of in the turn order: the spell its caster held before. */
+  | { on: "instead"; of: Ended }
+  /** `was`: what it took the place of there, the same one from before or another level of it. */
+  | { on: "monster"; token: string; id: string; was?: OwnEffect[] }
+  | { on: "sheet"; token?: string; character: string; player?: string; id: string; was?: OwnEffect[] }
+  /** A condition on a token without a sheet or a stat block. */
+  | { on: "condition"; token: string; key: string }
+  /** Not an effect: whoever it's from concentrates on it now, as their sheet was told. */
+  | { on: "held"; source: Whose; player: string; name: string }
+  /** ...or stopped concentrating on it, as the DM said no. */
+  | { on: "focus"; source: Whose; player: string; name: string };
+
+/** Whose a character is, when only the DM can say (handOver.ts). */
+export interface WhoseAsk {
+  character: string;
+  /** What it's called. */
+  name: string;
+  /** Whose its token is so far: the DM's, a player's who isn't here, or one's who doesn't have the character any more. */
+  from: { id: string; name?: string; is: "dm" | "away" | "without" };
+  /** Those who have it. */
+  to: { id: string; name: string }[];
+}
 
 export interface CallDone {
   at: number;
@@ -76,6 +102,10 @@ export interface CallDone {
   lines: string[];
   made?: Made[];
   hp?: HpDone[];
+  /** What a player asked for: who it's on now, as far as players see them. */
+  on?: string[];
+  /** The DM said no. */
+  refused?: boolean;
   undone?: boolean;
 }
 
@@ -121,6 +151,15 @@ export interface Call {
   was?: number;
   /** It came by itself (an aura, a troll's regeneration), and only the DM can say whether it applies: "Only if they can see it." Nobody is asked before that. */
   maybe?: string;
+  /** A player wants this on somebody who isn't theirs: the DM puts it on them, changes it, or says no (requests.ts). `maybe` is what the DM is told. */
+  request?: boolean;
+  /** ...and on their own character it is already: that effect of the turn order, which the others join. `apart`: beside it, as the DM changed something about it. */
+  joins?: string;
+  apart?: boolean;
+  /** ...and the DM made something else of it: what the player had asked for. */
+  wanted?: Wanted;
+  /** Not a roll: whose a character's tokens are. */
+  whose?: WhoseAsk;
   /** An aura: how near they are to it. */
   near?: number;
   /** ...and what's remembered of whoever saves: they're safe from it for a day. */
@@ -135,6 +174,9 @@ export interface Call {
   busy?: number;
   done?: CallDone;
 }
+
+/** What a request is about: the DM may change all of it. */
+export type Wanted = Pick<Call, "title" | "source" | "dc" | "who" | "cast" | "harm" | "secret" | "joins" | "apart">;
 
 /** What has to be known before something is on somebody, or hurts them. */
 export interface Parts {
@@ -273,8 +315,13 @@ export function onSpared(harm: Pick<Harm, "half" | "by">, shot: Shot, missed: bo
 /** Whether a save halves its damage: that's what Evasion is about. */
 export const halves = (harm: Harm | undefined): boolean => harm?.by === "save" && (!!harm.half || !!harm.dealt?.some((s) => s.spared?.length));
 
-/** For players' browsers: what of it their characters still have to roll. Nothing of anybody else, and no DC if they aren't told. */
+/** For players' browsers: what of it their characters still have to roll, or that it waits for the DM's yes. Nothing of anybody else, and no DC if they aren't told. */
 export function openCallOf(call: Call, showDc: boolean): OpenCall | undefined {
+  // (As the player asked for it: what the DM makes of it isn't for them yet)
+  if (call.request && call.player && !call.done) {
+    const { title, source, who } = call.wanted ?? call;
+    return plainly({ id: call.id, at: call.at, title, from: source?.name, who: [], waits: { p: call.player.id, on: who.map((w) => ({ n: w.whose.name ?? "someone", t: w.whose.token, c: w.whose.character })) } });
+  }
   if (call.done || call.maybe || !(call.asked || call.rest)) return undefined;
   const who = toRoll(call).flatMap(({ w }) => (w.player && w.whose.character ? [{ p: w.player.id, c: w.whose.character, n: w.whose.name ?? "Your character" }] : []));
   // Two rays on the same one: one roll at a time
@@ -340,6 +387,19 @@ export function outcomeText(call: Call): string | undefined {
   if (!parts.length) return undefined;
   return `${call.title}${call.attack || !(call.asked || call.pool) ? " " : ": "}${parts.join("; ")}.`;
 }
+
+/** What a player hears of what they asked the DM for. */
+export function answerText(call: Pick<Call, "title" | "who" | "wanted" | "secret" | "done">): string {
+  const { title, who } = call.wanted ?? call;
+  const asked = `${title} on ${whoOf({ who })}`;
+  if (call.done?.refused) return `The GM says no to ${asked}.`;
+  const on = call.done?.on ?? [];
+  if (call.secret || !on.length) return `The GM takes it from here: ${asked}.`;
+  return `The GM put ${call.title} on ${listed([...new Set(on)])}${call.title === title ? "" : ` instead of ${title}`}.`;
+}
+
+/** "Goblin 2 and Goblin 3": those it's about, each once. */
+export const whoOf = (call: Pick<Call, "who">): string => listed([...new Set(call.who.map((w) => w.whose.name ?? "someone"))]);
 
 /** What a call is called: the spell with its choice. */
 export const callTitle = (cast: Pick<Cast, "name" | "pick" | "title">): string => cast.title ?? titleOf(cast.name, cast.pick);

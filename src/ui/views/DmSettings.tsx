@@ -1,4 +1,4 @@
-/** The GM's settings: who rolls saves, what's done by itself, and the DM tools. They're kept in the GM's browser. */
+/** The GM's settings: who rolls saves, which effects of players wait, what's done by itself, and the DM tools. They're kept in the GM's browser. */
 import { type ReactNode, useEffect, useRef } from "react";
 import type { DmSettings } from "../../dm/tokens";
 import { Section } from "../components";
@@ -52,6 +52,24 @@ export function SavesSettings() {
   );
 }
 
+/** Whether what players put on others waits for the GM's yes. */
+export function PlayerEffectsSettings() {
+  const [dm, saveDm] = useDmSettings();
+  return (
+    <Section title="Players' effects on others">
+      <p className="hint">What players put on their own character is on at once. When they want something on a monster or on somebody else's character, you get a card on the turn order page: add it, change it or say no.</p>
+      <label className="setting-row">
+        <span>Effects on others</span>
+        <select value={dm.playerEffects} onChange={(e) => saveDm({ ...dm, playerEffects: e.target.value as DmSettings["playerEffects"] })} aria-label="Players' effects on others">
+          <option value="ask">Wait for me</option>
+          <option value="monsters">Only those on monsters wait for me</option>
+          <option value="free">Are on at once</option>
+        </select>
+      </label>
+    </Section>
+  );
+}
+
 type Switch = { [K in keyof DmSettings]: DmSettings[K] extends boolean ? K : never }[keyof DmSettings];
 
 /** Everything that's done by itself, each with a switch. */
@@ -81,6 +99,12 @@ export const AUTOMATION: { title: string; of: { key: Switch; label: string; hint
       { key: "monsterTraits", label: "Regeneration, Undead Fortitude, Relentless and Evasion", hint: "A troll heals at the start of its turn unless it took fire or acid, a zombie saves to stay up, and Evasion counts against a fireball." },
       { key: "downMarks", label: "Cross out monsters that are down, on the map", hint: "Everyone sees it, except on hidden ones." },
       { key: "dropAt0", label: "Characters at 0 hit points are unconscious", hint: "Unconscious and Prone go on their sheet and token, damage counts as a failed death save, and healing wakes them." },
+    ],
+  },
+  {
+    title: "Tokens",
+    of: [
+      { key: "handOver", label: "A token belongs to the player who has its character", hint: "Also if you linked it, or if they're back with another Owlbear login. Their sheet keeps its hit points, and they hear when it's their turn. If two players have the character, or its player isn't here, you're asked. You can always change it on the Party page." },
     ],
   },
   { title: "After a fight", of: [{ key: "xp", label: "Work out the experience points", hint: "What the monsters that went down are worth, and each character's share. Players only see it if you tell them." }] },

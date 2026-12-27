@@ -19,7 +19,7 @@ const SECTIONS: { id: Section; label: string }[] = [
 
 /** Shown before anything is typed, after the ones used last. */
 const COMMON = ["Prone", "Poisoned", "Restrained", "Grappled", "Frightened", "Stunned", "Blinded", "Charmed", "Exhaustion", "Bless", "Bane", "Hex", "Hunter's Mark", "Haste", "Faerie Fire", "Hold Person", "Shield of Faith", "Mage Armor", "Rage", "Dodge", "Half cover", "Invisibility"];
-const RECENT_KEY = "effects.recent";
+export const RECENT_KEY = "effects.recent";
 const RECENT = 6;
 /** Rows at a time: the whole library would be slow to draw. */
 const PAGE = 40;

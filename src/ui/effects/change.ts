@@ -4,12 +4,10 @@
  * its player's sheet, or on the monster).
  */
 import OBR from "@owlbear-rodeo/sdk";
-import type { FightEffectChip } from "../../dm/combat";
+import { type FightEffectChip, ownOn } from "../../dm/combat";
 import { changeEffect, endEffect, endMonsterEffects, freeFrom, giveMonster, putBack, setMonsterEffect, tellSheet, tryToEnd } from "../../dm/fightStore";
-import { readInstance } from "../../dm/instances";
 import { NoAnswer, THE_GM, type Whose, ask } from "../../obr/ask";
 import { inOwlbear } from "../../obr/env";
-import { readVitals } from "../../obr/ids";
 import type { SheetNote } from "../../obr/inbox";
 import { titleOf } from "../../rules";
 import type { CharacterStore } from "../../sheet/store";
@@ -56,7 +54,7 @@ export type Undo = () => Promise<unknown>;
 const keptOn = async (holder: Holder, id: string) => {
   if (!holder.token || !inOwlbear) return undefined;
   const [item] = await OBR.scene.items.getItems([holder.token]);
-  return item && (readInstance(item)?.fx ?? readVitals(item.metadata)?.fx)?.find((e) => e.id === id);
+  return ownOn(item).find((e) => e.id === id);
 };
 
 /** End it: for the one it's shown on, or for everyone it's on. Returns how to undo that, where it can be. */

@@ -23,6 +23,7 @@ import { tellBackground } from "../../obr/frames";
 import { type ClickKeys, useApp, useStore } from "../context";
 import { useSituation } from "../hooks";
 import { DueRow } from "../DueRow";
+import { WaitsForYes } from "../effects/Asked";
 import { useDueRolls } from "../dueRolls";
 import { getSceneSnapshot } from "../sceneStore";
 import { useAfterRoll } from "../effects/AfterRoll";
@@ -353,6 +354,7 @@ export function SheetView({
               ) : null}
             </DueRow>
           ))}
+      {viewer ? null : <WaitsForYes store={store} />}
 
       <div className="vitals">
         {hp ? (
