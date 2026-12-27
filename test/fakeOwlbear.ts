@@ -6,6 +6,8 @@
  * message.
  */
 import type { Item } from "@owlbear-rodeo/sdk";
+// (The SDK brings it along)
+import { produce } from "immer";
 
 export interface FakePlayer {
   id: string;
@@ -199,10 +201,10 @@ class Table {
         updateItems: async (what: unknown, fn: (drafts: Item[]) => void) => {
           if (!this.sceneReady) throw new Error("No scene");
           await Promise.resolve();
-          const drafts = copy(this.pick(what));
-          fn(drafts);
+          // (As the SDK does it: what was read out of a draft can't be used any more afterwards)
+          const next = copy(produce(this.pick(what), (drafts) => fn(drafts as Item[])));
           this.writes += 1;
-          const changed = new Map(drafts.map((d) => [d.id, d]));
+          const changed = new Map(next.map((d) => [d.id, d]));
           this.items = freeze(this.items.map((i) => changed.get(i.id) ?? i));
           this.tellItems();
         },

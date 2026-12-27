@@ -96,15 +96,16 @@ interface Given extends Change {
 /** What a token says of its character is from today's game for so long. */
 const TODAY = 12 * 3600_000;
 
-/** Make this the player whose token it is. On an Owlbear draft. */
-function giveTo(metadata: Record<string, unknown>, link: TokenLink, { to, said = link.said }: Change): Given {
+/** Make this the player whose token it is. On an Owlbear draft, of which nothing may be kept: it's gone afterwards. */
+function giveTo(metadata: Record<string, unknown>, link: TokenLink, change: Change): Given {
+  const { to, said = link.said } = change;
   metadata[LINK_KEY] = JSON.parse(JSON.stringify({ ...link, ownerId: to.id, ownerName: to.name, said })) as TokenLink;
   const v = readVitals(metadata);
-  if (!v) return { link, to, old: [] };
+  if (!v) return { ...change, old: [] };
   // Their sheet writes its own numbers there. What was on it so far is for that sheet to look at first: a spell from last month isn't on anybody now
   const today = Date.now() - v.updatedAt < TODAY;
   leaveNote(metadata, { id: newNoteId(), t: Date.now(), had: today ? { fx: v.fx, conc: v.conc ? { name: v.conc, at: v.concAt } : undefined } : {} });
-  return { link, to, hp: v.hp, old: today ? [] : (v.fx ?? []).flatMap((e) => (e.left === undefined && !e.conc && e.id !== AT_ZERO ? [titleOf(e.name, e.pick)] : [])) };
+  return { ...change, hp: v.hp, old: today ? [] : (v.fx ?? []).flatMap((e) => (e.left === undefined && !e.conc && e.id !== AT_ZERO ? [titleOf(e.name, e.pick)] : [])) };
 }
 
 /** Give tokens to players, unless somebody else has changed their links meanwhile. Returns those it did, each character once. */
