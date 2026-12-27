@@ -263,8 +263,8 @@ export function SheetView({
       ? "Saving to DiceCloud…"
       : status.live === "live"
         ? store.canWrite
-          ? "Live: changes sync with DiceCloud both ways"
-          : "Live: updates from DiceCloud appear automatically"
+          ? "Connected: what you change here changes in DiceCloud too, and the other way round"
+          : "Connected: what changes in DiceCloud shows up here by itself"
         : status.refreshError
           ? `Couldn't refresh: ${status.refreshError}`
           : `Loaded from DiceCloud ${status.lastFetched ? new Date(status.lastFetched).toLocaleTimeString() : ""}`;

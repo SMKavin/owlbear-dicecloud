@@ -42,7 +42,7 @@ function Gives({ gives, nothing }: { gives: RestGives; nothing: string }) {
       {gives.back.map((r) => (
         <div className="rest-line" key={r.name}>
           {r.name}
-          <b>{r.now === undefined ? "new" : `${r.now} → ${r.then}`}</b>
+          <b>{r.now === undefined ? "ready again" : `${r.now} → ${r.then}`}</b>
         </div>
       ))}
       {gives.full.length ? <div className="rest-more">Full already: {list(gives.full)}</div> : null}
@@ -104,6 +104,7 @@ export function RestDialog({ store, moments, onClose }: { store: CharacterStore;
           <div className="rest-name">
             <Icon name="hourglass" size={17} /> {propTitle(m)}
           </div>
+          <div className="rest-more">Some things come back at this time instead of with a rest.</div>
           <Gives gives={restGives(store, m.variableName!, m)} nothing="Nothing on this character comes back then." />
           <button type="button" className="rest-take" onClick={(e) => pass(m, e)}>
             {propTitle(m)}

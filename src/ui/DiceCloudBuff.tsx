@@ -3,9 +3,9 @@
  * switches and buttons in it, and ending it.
  */
 import { useState } from "react";
-import { activeCopies, onCharacter } from "../dicecloud/effects";
+import { activeCopies, changesTheSheet, onCharacter } from "../dicecloud/effects";
 import { propTitle } from "../dicecloud/normalize";
-import type { DCProp } from "../dicecloud/types";
+import type { CharacterData, DCProp } from "../dicecloud/types";
 import { appliedByAction, canOfferEnd, effectBlockedBecause } from "../engine/effects";
 import { sentences } from "../engine/format";
 import { situationLines } from "../engine/situation";
@@ -33,6 +33,9 @@ export function useEndBuffs(store: CharacterStore, on: OnCharacter): (buffs: rea
 
 /** What DiceCloud says about a buff. */
 export const textOf = (buff: DCProp | undefined): string | undefined => buff?.description?.value || buff?.description?.text || undefined;
+
+/** More than one of a buff: DiceCloud adds up the numbers of each. */
+export const timesOver = (char: CharacterData, group: readonly DCProp[]) => `It's on ${group.length} times in DiceCloud${changesTheSheet(char, group[0]) ? `, so it counts ${group.length} times` : ""}.`;
 
 export function BuffWindow({ store, on, buff, onClose }: { store: CharacterStore; on: OnCharacter; buff: DCProp; onClose: () => void }) {
   const char = store.char!;
@@ -72,7 +75,7 @@ export function BuffWindow({ store, on, buff, onClose }: { store: CharacterStore
         ) : undefined
       }
     >
-      {count > 1 ? <p className="blocked-reason">This effect was added {count} times, so it counts {count} times.</p> : null}
+      {count > 1 ? <p className="blocked-reason">{timesOver(char, removable)}</p> : null}
       {stuck ? <p className="blocked-reason">{stuck}. Nothing in it can be used right now.</p> : null}
       <Markdown text={textOf(buff) || sentences(situationLines({ name })) || "No description."} />
       <Cards of={buff} />

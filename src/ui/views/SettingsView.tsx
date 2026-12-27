@@ -212,7 +212,7 @@ export function SettingsView({ onBack, onImport, activeId, focus }: { onBack: ()
       </Section>
 
       <Section title="Sync">
-        {toggle("writeBack", "Save changes back to DiceCloud", account ? "HP, spell slots, resources, uses, items, rests and toggles go to your DiceCloud sheet." : "Needs a DiceCloud login. Without one, changes are tracked in Owlbear only.")}
+        {toggle("writeBack", "Save changes back to DiceCloud", account ? "HP, spell slots, resources, uses, items, effects, rests and toggles go to your DiceCloud sheet." : "Needs a DiceCloud login. Without one, changes are tracked in Owlbear only.")}
         {toggle("syncBubbles", "Show HP and AC on the linked token", "Works with the Stat Bubbles for D&D extension. HP changes the GM makes there come back to your sheet.")}
         {toggle("syncInitiative", "Also send initiative rolls to Owlbear's Initiative Tracker extension")}
         {inOwlbear && activeId ? (

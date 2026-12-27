@@ -25,7 +25,7 @@ export function Switch({ store, toggle }: { store: CharacterStore; toggle: DCPro
       role="switch"
       aria-checked={on}
       disabled={!store.canWrite || !flippable}
-      title={!flippable ? "DiceCloud works out whether this is on" : store.canWrite ? `Turn it ${on ? "off" : "on"}` : "Log in to DiceCloud (in Settings) to switch this from Owlbear"}
+      title={!flippable ? "DiceCloud works out whether this is on" : store.canWrite ? `Turn it ${on ? "off" : "on"}` : store.editable ? "Log in to DiceCloud (in Settings) to switch this from Owlbear" : "Only its player can switch this"}
       onClick={() => store.flipToggle(toggle)}
     >
       <span className="mini-switch" aria-hidden />
@@ -44,6 +44,13 @@ export function EventButton({ store, event }: { store: CharacterStore; event: DC
   );
 }
 
+/** What a button's text works out for this character, if anything: "This omen's roll is: 14." */
+export function workedOut(event: DCProp): string {
+  const { text, value } = event.summary ?? {};
+  const line = text?.split("\n").findIndex((l) => l.includes("{")) ?? -1;
+  return line < 0 ? "" : plainText(value?.split("\n")[line]);
+}
+
 /** The switches and buttons that sit in something. */
 export function Controls({ store, of }: { store: CharacterStore; of: DCProp }) {
   const held = useContext(PlacesContext).at.get(of._id);
@@ -52,9 +59,15 @@ export function Controls({ store, of }: { store: CharacterStore; of: DCProp }) {
   return (
     <div className="dc-controls">
       {held?.switches.map((t) => <Switch key={t._id} store={store} toggle={t} />)}
-      {buttons.map((e) => (
-        <EventButton key={e._id} store={store} event={e} />
-      ))}
+      {buttons.map((e) => {
+        const says = workedOut(e);
+        if (!says) return <EventButton key={e._id} store={store} event={e} />;
+        return (
+          <div key={e._id} className="dc-says">
+            <EventButton store={store} event={e} /> {says}
+          </div>
+        );
+      })}
     </div>
   );
 }

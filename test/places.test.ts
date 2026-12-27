@@ -14,6 +14,8 @@ import { placesOf } from "../src/sheet/places";
 import { restGives } from "../src/sheet/resting";
 import { CharacterStore } from "../src/sheet/store";
 import { DEFAULT_SETTINGS, deleteSnapshot } from "../src/storage";
+import { workedOut } from "../src/ui/Controls";
+import { timesOver } from "../src/ui/DiceCloudBuff";
 import { plainText } from "../src/ui/Markdown";
 
 const ID = "TestCreature12345";
@@ -147,6 +149,21 @@ describe("what a rest gives back", () => {
   });
 });
 
-it("a short text without DiceCloud's formatting signs", () => {
-  expect(plainText("Your Armor Class equals **15**, and _more_ [here](https://example.com).\n\n- One\n- Two")).toBe("Your Armor Class equals 15, and more here. One Two");
+describe("what a player reads", () => {
+  it("has none of DiceCloud's formatting signs", () => {
+    expect(plainText("Your Armor Class equals **15**, and _more_ [here](https://example.com).\n\n- One\n- Two")).toBe("Your Armor Class equals 15, and more here. One Two");
+  });
+
+  it("is what a button is worth right now, if its text works that out", () => {
+    const worth = (text: string, value: string) => workedOut({ ...event("Omen"), summary: { text, value } } as unknown as DCProp);
+    expect(worth("Take it before the roll.\n\nThis omen is: **{omen1}**.", "Take it before the roll.\n\nThis omen is: **14**.")).toBe("This omen is: 14.");
+    expect([worth("Midnight comes.", "Midnight comes."), workedOut(event("Omen") as unknown as DCProp)]).toEqual(["", ""]);
+  });
+
+  it("is how often a buff counts only where it counts at all", async () => {
+    const twice = (name: string) => [1, 2].map((n) => ({ _id: `${name} ${n}`, type: "buff", name }));
+    const { char } = await make(...twice("Barkskin"), ...twice("Reminder"), numbers("Barkskin 1"));
+    const said = (name: string) => timesOver(char!, char!.props.filter((p) => p.type === "buff" && p.name === name));
+    expect([said("Barkskin"), said("Reminder")]).toEqual(["It's on 2 times in DiceCloud, so it counts 2 times.", "It's on 2 times in DiceCloud."]);
+  });
 });

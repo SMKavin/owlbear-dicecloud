@@ -4,7 +4,7 @@
  * its turn, and a button to add more.
  */
 import { createContext, useContext, useMemo, useState } from "react";
-import { onCharacter } from "../dicecloud/effects";
+import { changesTheSheet, onCharacter } from "../dicecloud/effects";
 import { ancestors, propTitle } from "../dicecloud/normalize";
 import type { DCProp } from "../dicecloud/types";
 import type { Advantage } from "../engine/rollCard";
@@ -28,7 +28,7 @@ import { Todos } from "./effects/Todos";
 import { leftText } from "./effects/words";
 import { Icon } from "./Icon";
 import { Cards, Controls, PlacesContext, Switch } from "./Controls";
-import { BuffWindow, textOf } from "./DiceCloudBuff";
+import { BuffWindow, textOf, timesOver } from "./DiceCloudBuff";
 import { plainText } from "./Markdown";
 import { NOTHING_ON, type OnCharacter, ignoredOn, setIgnored } from "./situation";
 import "./onCharacter.css";
@@ -37,7 +37,7 @@ import "./onCharacter.css";
 export const OnCharacterContext = createContext<OnCharacter & { scores?: Partial<Record<Ability, number>> }>(NOTHING_ON);
 
 /** One thing that's on the character: what it is, how long it lasts, what it does, and a button to be rid of it. */
-function EffectRow({ name, about, does, tone, concentrating, note, aside, onOpen, end }: { name: string; about?: readonly string[]; does?: string; tone?: "good" | "bad"; concentrating?: boolean; /** Why it doesn't count here. */ note?: string; /** Worth knowing, but nothing's wrong. */ aside?: string; onOpen?: () => void; end?: { label: string; title: string; run: () => Promise<void> } }) {
+function EffectRow({ name, about, does, tone, concentrating, note, onOpen, end }: { name: string; about?: readonly string[]; does?: string; tone?: "good" | "bad"; concentrating?: boolean; /** Why it doesn't count here. */ note?: string; onOpen?: () => void; end?: { label: string; title: string; run: () => Promise<void> } }) {
   const app = useApp();
   const [busy, setBusy] = useState(false);
   const main = (
@@ -53,7 +53,6 @@ function EffectRow({ name, about, does, tone, concentrating, note, aside, onOpen
         </span>
         {does ? <span className="er-does">{does}</span> : null}
         {note ? <span className="er-note">{note}</span> : null}
-        {aside ? <span className="er-aside">{aside}</span> : null}
     </>
   );
   return (
@@ -86,8 +85,6 @@ function EffectRow({ name, about, does, tone, concentrating, note, aside, onOpen
     </li>
   );
 }
-
-const timesOver = (group: readonly DCProp[]) => `It's on ${group.length} times in DiceCloud, so it counts ${group.length} times.`;
 
 /** Good for whoever has it, or bad: by who the library says it's for. */
 function toneOf(on: Parameters<typeof situationKey>[0]): "good" | "bad" | undefined {
@@ -137,7 +134,8 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
     if (keys.has(situationKey(x)) || !changesNumbers(x) || on.onSheet.includes(situationKey(x))) return undefined;
     return app.settings.fightEffects ? "Not counted here: you switched that off." : "Not counted: that's off in Settings.";
   };
-  const inTheNumbers = (x: Parameters<typeof situationKey>[0]) => (on.onSheet.includes(situationKey(x)) && !keys.has(situationKey(x)) && changesNumbers(x) ? "DiceCloud has it too: the sheet's numbers include it." : undefined);
+  /** More than one of it in DiceCloud, each with its numbers. */
+  const doubled = (group: readonly DCProp[] | undefined) => (group && group.length > 1 && changesTheSheet(store.char!, group[0]) ? timesOver(store.char!, group) : undefined);
   const gone = (text: string, undo: Undo | undefined, back: string) => app.showToast(text, "info", undo && { label: "Undo", run: async () => void (await undo()), done: back });
   return (
     <section className="effects-box on-character" aria-label={`Effects on ${who}`}>
@@ -187,7 +185,6 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
             // (On a place it does nothing to whoever it's kept with, but it says what it does there)
             const lines = situationLines(e.place ? { ...e.on, mine: undefined } : e.on, e.dc);
             const stop = !!e.mine && e.concentration;
-            const there = elsewhere ? undefined : buffFor(e);
             return (
               <EffectRow
                 key={e.id}
@@ -196,8 +193,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
                 concentrating={stop}
                 tone={elsewhere ? undefined : toneOf(e.on)}
                 does={sentences(lines) || e.note || plainText(textOf(buffFor(e)?.[0]))}
-                note={there && there.length > 1 ? timesOver(there) : elsewhere ? undefined : notCounted(e.on)}
-                aside={elsewhere || (there && there.length > 1) ? undefined : inTheNumbers(e.on)}
+                note={elsewhere ? undefined : (doubled(buffFor(e)) ?? notCounted(e.on))}
                 onOpen={() => setOpen({ effect: e.id })}
                 end={
                   canEnd
@@ -228,7 +224,7 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
                 // (A spell on an enemy is with its caster there, as a reminder: that's nothing bad)
                 tone={tone === "bad" && findDef(name)?.def.kind !== "condition" ? undefined : tone}
                 does={plainText(textOf(b)) || sentences(situationLines({ name }))}
-                note={group.length > 1 ? timesOver(group) : undefined}
+                note={doubled(group)}
                 onOpen={() => setOpen({ buff: b._id })}
                 end={
                   store.canWrite && onCharacter(store.char!, b)
@@ -257,7 +253,6 @@ export function EffectsBox({ store, on }: { store: CharacterStore; on: OnCharact
               tone="bad"
               does={sentences(situationLines(c))}
               note={notCounted(c)}
-              aside={inTheNumbers(c)}
               onOpen={() => setOpen({ condition: c })}
               end={
                 canEnd
@@ -315,7 +310,7 @@ function Leftovers({ store, on, said }: { store: CharacterStore; on: OnCharacter
   return (
     <div className="leftovers">
       <p>
-        {is} <b>{inWords(names)}</b> {names.length > 1 ? "are" : "is"} still on in DiceCloud, from before.
+        {is} <b>{inWords(names)}</b> {names.length > 1 ? "are" : "is"} still on your DiceCloud sheet, probably from an earlier game.
       </p>
       <span className="row gap-s">
         <button
@@ -344,7 +339,7 @@ function InDiceCloud({ store, group }: { store: CharacterStore; group: readonly 
     <>
       {group.length > 1 ? (
         <p className="blocked-reason">
-          {timesOver(group)}{" "}
+          {timesOver(store.char!, group)}{" "}
           {extra.length ? (
             <button type="button" className="link-btn" onClick={() => store.endEffect(extra)}>
               Remove extra copies
